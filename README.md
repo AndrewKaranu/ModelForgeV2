@@ -1,0 +1,10 @@
+# ModelForge
+
+ModelForge is being developed as a local browser workbench for preparing datasets, fine-tuning language models with Unsloth, and evaluating the results. The new workbench currently has a runnable browser shell and a local API. The Streamlit application is still available through `app.py`.
+
+- [Setup and verification](docs/development.md)
+- [Architecture](docs/architecture.md)
+- [First implementation cycle](docs/tasks/first-cycle.md)
+- [Task and review template](docs/tasks/template.md)
+
+The [original ModelForge repository](https://github.com/AndrewKaranu/ModelForge) is also a source for legacy workflows and migration requirements.

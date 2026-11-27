@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "modelforge"
+version = "0.1.0"
+description = "Local controller for the ModelForge workbench"
+requires-python = ">=3.12,<3.13"
+dependencies = ["fastapi>=0.165,<1", "pydantic>=2,<3", "uvicorn>=0.34,<1"]
+
+[dependency-groups]
+dev = ["httpx2>=2,<3"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["packages/modelforge"]
