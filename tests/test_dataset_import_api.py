@@ -112,6 +112,17 @@ class DatasetImportApiTests(TestCase):
         self.assertEqual(response.json(), FIXTURE["publishedVersion"])
         self.service.publish_import.assert_awaited_with("import-1", PublishImportRequest(**payload), "attempt-2")
 
+    def test_publish_conflict_schema_describes_only_conflict_codes(self):
+        schema = self.client.get("/openapi.json").json()
+        responses = schema["paths"]["/api/datasets/imports/{import_id}/publish"]["post"]["responses"]
+        conflict = responses["409"]["content"]["application/json"]["schema"]
+        self.assertEqual(conflict["discriminator"]["mapping"], {
+            "import_not_ready": "#/components/schemas/ImportConflictError",
+            "exclusion_confirmation_required": "#/components/schemas/ImportConflictError",
+            "idempotency_conflict": "#/components/schemas/ImportConflictError",
+            "import_already_published": "#/components/schemas/PublishedImportError",
+        })
+
     def test_publish_conflicts_distinguish_changed_inputs_from_a_recoverable_version(self):
         payload = FIXTURE["publishRequest"]
         manifest = DatasetManifest.model_validate_json(json.dumps(FIXTURE["publishedVersion"]))

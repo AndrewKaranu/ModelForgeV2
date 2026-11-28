@@ -395,8 +395,8 @@
               "import_expired",
               "import_not_ready",
               "exclusion_confirmation_required",
-              "no_valid_rows",
               "idempotency_conflict",
+              "no_valid_rows",
               "dataset_version_not_found",
               "save_failed"
             ],
@@ -413,6 +413,30 @@
           "message"
         ],
         "title": "ImportApiError",
+        "type": "object"
+      },
+      "ImportConflictError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "import_not_ready",
+              "exclusion_confirmation_required",
+              "idempotency_conflict"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ImportConflictError",
         "type": "object"
       },
       "ImportFailed": {
@@ -1164,23 +1188,16 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "dataset_version_not_found": "#/components/schemas/ImportApiError",
-                      "exclusion_confirmation_required": "#/components/schemas/ImportApiError",
-                      "idempotency_conflict": "#/components/schemas/ImportApiError",
+                      "exclusion_confirmation_required": "#/components/schemas/ImportConflictError",
+                      "idempotency_conflict": "#/components/schemas/ImportConflictError",
                       "import_already_published": "#/components/schemas/PublishedImportError",
-                      "import_expired": "#/components/schemas/ImportApiError",
-                      "import_not_found": "#/components/schemas/ImportApiError",
-                      "import_not_ready": "#/components/schemas/ImportApiError",
-                      "invalid_request": "#/components/schemas/ImportApiError",
-                      "no_valid_rows": "#/components/schemas/ImportApiError",
-                      "payload_too_large": "#/components/schemas/ImportApiError",
-                      "save_failed": "#/components/schemas/ImportApiError"
+                      "import_not_ready": "#/components/schemas/ImportConflictError"
                     },
                     "propertyName": "code"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ImportApiError"
+                      "$ref": "#/components/schemas/ImportConflictError"
                     },
                     {
                       "$ref": "#/components/schemas/PublishedImportError"

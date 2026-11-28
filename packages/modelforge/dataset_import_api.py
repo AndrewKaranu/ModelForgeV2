@@ -99,15 +99,20 @@ class DatasetVersionRowsPage(_ApiModel):
     next_offset: NonNegativeInt | None
 
 
+ImportConflictCode = Literal["import_not_ready", "exclusion_confirmation_required", "idempotency_conflict"]
 ImportApiErrorCode = Literal[
     "invalid_request", "payload_too_large", "import_not_found", "import_expired",
-    "import_not_ready", "exclusion_confirmation_required",
-    "no_valid_rows", "idempotency_conflict", "dataset_version_not_found", "save_failed",
+    ImportConflictCode, "no_valid_rows", "dataset_version_not_found", "save_failed",
 ]
 
 
 class ImportApiError(_ApiModel):
     code: ImportApiErrorCode
+    message: NonBlank
+
+
+class ImportConflictError(_ApiModel):
+    code: ImportConflictCode
     message: NonBlank
 
 
@@ -118,7 +123,7 @@ class PublishedImportError(_ApiModel):
     version_id: NonBlank
 
 
-PublishConflict = Annotated[ImportApiError | PublishedImportError, Field(discriminator="code")]
+PublishConflict = Annotated[ImportConflictError | PublishedImportError, Field(discriminator="code")]
 
 
 ERROR_STATUS: dict[ImportApiErrorCode, int] = {
