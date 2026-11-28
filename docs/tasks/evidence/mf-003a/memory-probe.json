@@ -1,0 +1,22 @@
+{
+  "note": "Random tokens; optimizer is plain AdamW, not adamw_8bit, so this overstates optimizer memory.",
+  "gpu_memory_mib": 8191,
+  "results": [
+    {
+      "seq_len": 1024,
+      "batch": 4,
+      "ok": true,
+      "loss_finite": true,
+      "peak_allocated_mib": 1730,
+      "peak_reserved_mib": 1848
+    },
+    {
+      "seq_len": 2048,
+      "batch": 4,
+      "ok": true,
+      "loss_finite": true,
+      "peak_allocated_mib": 2282,
+      "peak_reserved_mib": 2500
+    }
+  ]
+}

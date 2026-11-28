@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "dataset_id": "ds_mf003a_validation",
+  "version_id": "dsv_mf003a_validation_1",
+  "version_number": 1,
+  "parent_version_id": null,
+  "name": "MF-003a spike validation",
+  "created_at": "2026-11-28T00:00:00Z",
+  "sources": [
+    {
+      "source_id": "validation-source",
+      "filename": "spike-validation.messages.jsonl",
+      "format": "messages_jsonl",
+      "artifact": {
+        "sha256": "50d064958e68deec5c2b983daf72ee1db83f49826d10f152adf028e1617ee5cc",
+        "size_bytes": 6427
+      }
+    }
+  ],
+  "shards": [
+    {
+      "artifact": {
+        "sha256": "82add90e7996d512ac85a859aada409ee6dafa42869d9f05fcb59f7c892d963a",
+        "size_bytes": 7689
+      },
+      "row_count": 16
+    }
+  ],
+  "validation": {
+    "total_rows": 16,
+    "accepted_rows": 16,
+    "rejected_rows": 0
+  },
+  "rejection_report": null
+}

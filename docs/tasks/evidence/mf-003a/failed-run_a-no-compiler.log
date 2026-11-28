@@ -1,0 +1,332 @@
+W1128 04:13:45.088000 313 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1128 04:13:45.127000 313 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/__init__.py:2315: UserWarning: WARNING: Unsloth should be imported before [transformers, peft] to ensure all optimizations are applied. Your code may run slower or encounter memory issues without these optimizations.
+
+Please restructure your imports with 'import unsloth' at the top of your file.
+  from ._gpu_init import *
+~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/_vendored/fla/utils/_device.py:100: UserWarning: Triton is not supported on current platform, roll back to CPU.
+  _cpu_device_warning()
+~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/_vendored/fla/utils/_device.py:167: UserWarning: Triton is not supported on current platform, roll back to CPU.
+  _cpu_device_warning()
+🦥 Unsloth: Will patch your computer to enable 2x faster free finetuning.
+Unsloth: xformers does not load with torch 2.14.1+cu130, using PyTorch attention (UNSLOTH_ENABLE_LOGGING=1 for the fix).
+🦥 Unsloth Zoo will now patch everything to make training faster!
+==((====))==  Unsloth 2026.11.12: Fast Llama patching. Transformers: 5.17.0.
+   \\   /|    NVIDIA GeForce RTX 3070 Ti. Num GPUs = 1. Max memory: 8.0 GB. Platform: Linux.
+O^O/ \_/ \    Torch: 2.14.1+cu130. CUDA: 8.6. CUDA Toolkit: 13.0. Triton: 3.8.0
+\        /    Bfloat16 = TRUE. FA [Xformers = None. FA2 = False]
+ "-____-"     Free license: http://github.com/unslothai/unsloth
+Unsloth: Fast downloading is enabled - ignore downloading bars which are red colored!
+~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[unsloth_zoo_downloads.hf_xet_fallback|WARNING]Download for 'unsloth/Llama-3.2-1B-Instruct-bnb-4bit' hit a transient Xet transport error -- retrying with HF_HUB_DISABLE_XET=1: RuntimeError: Task error: File reconstruction error: CAS Client Error: Format error: I/O error: error decoding response body
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/146 [00:00<?, ?it/s]Loading weights:   1%|          | 1/146 [00:00<01:01,  2.37it/s]Loading weights:  12%|█▏        | 17/146 [00:00<00:03, 42.08it/s]Loading weights:  37%|███▋      | 54/146 [00:00<00:00, 128.62it/s]Loading weights:  62%|██████▏   | 90/146 [00:00<00:00, 190.56it/s]Loading weights:  81%|████████  | 118/146 [00:00<00:00, 185.79it/s]Loading weights: 100%|██████████| 146/146 [00:00<00:00, 149.28it/s]
+Unsloth: Will load unsloth/Llama-3.2-1B-Instruct-bnb-4bit as a legacy tokenizer.
+Unsloth 2026.11.12 patched 16 layers with 16 QKV layers, 16 O layers and 16 MLP layers.
+Ignoring clean_up_tokenization_spaces=True for BPE tokenizer TokenizersBackend. The clean_up_tokenization post-processing step is designed for WordPiece tokenizers and is destructive for BPE (it strips spaces before punctuation). Set clean_up_tokenization_spaces=False to suppress this warning, or set clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to force cleanup anyway.
+==((====))==  Unsloth - 2x faster free finetuning | Num GPUs used = 1
+   \\   /|    Num examples = 96 | Num Epochs = 3 | Total steps = 30
+O^O/ \_/ \    Batch size per device = 4 | Gradient accumulation steps = 2
+\        /    Data Parallel GPUs = 1 | Total batch size (4 x 2 x 1) = 8
+ "-____-"     Trainable parameters = 11,272,192 of 1,247,086,592 (0.90% trained)
+Unsloth: compiling each transformer block as one region (LlamaDecoderLayer).
+  0%|          | 0/30 [00:00<?, ?it/s]Unsloth: Will smartly offload gradients to save VRAM!
+Unsloth: LlamaDecoderLayer block compile failed (RuntimeError: Failed to find C compiler. Please specify via CC environment variable or set triton.knobs.build.impl.); retrying with flex_attention outside the block.
+Unsloth: LlamaDecoderLayer block compile failed (RuntimeError: Failed to find C compiler. Please specify via CC environment variable or set triton.knobs.build.impl.); keeping the stock forward for this layer.
+Traceback (most recent call last):
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_block_compile.py", line 2844, in forward
+    out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_block_compile.py", line 2593, in run
+    out = _run(self, hidden_states, args, kwargs, mode)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_block_compile.py", line 2683, in _run
+    return compiled(self, hidden_states, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py", line 1278, in compile_wrapper
+    raise e.remove_dynamo_frames() from None  # see TORCHDYNAMO_VERBOSE=1
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/compile_fx.py", line 1192, in _compile_fx_inner
+    raise InductorError(e, currentframe()).with_traceback(
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/compile_fx.py", line 1169, in _compile_fx_inner
+    mb_compiled_graph = fx_codegen_and_compile(
+                        ^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/compile_fx.py", line 2001, in fx_codegen_and_compile
+    return scheme.codegen_and_compile(gm, example_inputs, inputs_to_check, graph_kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/compile_fx.py", line 1749, in codegen_and_compile
+    compiled_module = graph.compile_to_module()
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/graph.py", line 3060, in compile_to_module
+    return self._compile_to_module()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/graph.py", line 3066, in _compile_to_module
+    self.codegen_with_cpp_wrapper() if self.cpp_wrapper else self.codegen()
+                                                             ^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/graph.py", line 3002, in codegen
+    self.scheduler.codegen()
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/scheduler.py", line 10015, in codegen
+    self._codegen_partitions()
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/scheduler.py", line 10167, in _codegen_partitions
+    self._codegen(partition)
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/scheduler.py", line 10363, in _codegen
+    self.get_backend(device).codegen_node(node)
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/cuda_combined_scheduling.py", line 205, in codegen_node
+    return self._triton_scheduling.codegen_node(node)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/simd.py", line 3070, in codegen_node
+    return self._codegen_nodes(nodes, coalesce_analysis)  # type: ignore[arg-type]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/simd.py", line 3041, in _codegen_nodes
+    return self.codegen_node_schedule(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/simd.py", line 3167, in codegen_node_schedule
+    src_code = kernel.codegen_kernel()
+               ^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/triton.py", line 7327, in codegen_kernel
+    **self.inductor_meta_common(),
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_inductor/codegen/triton.py", line 6968, in inductor_meta_common
+    "backend_hash": torch.utils._triton.triton_hash_with_backend(),
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/utils/_triton.py", line 278, in triton_hash_with_backend
+    backend = triton_backend()
+              ^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/utils/_triton.py", line 248, in triton_backend
+    target = driver.active.get_current_target()
+             ^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 39, in active
+    self._active = self.default
+                   ^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 33, in default
+    self._default = _create_driver()
+                    ^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 21, in _create_driver
+    return active_drivers[0]()
+           ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/backends/nvidia/driver.py", line 342, in __init__
+    self.utils = CudaUtils()  # TODO: make static
+                 ^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/backends/nvidia/driver.py", line 101, in __init__
+    mod = compile_module_from_file(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 196, in compile_module_from_file
+    return _compile_so_from_file(src_path, name, library_dirs, include_dirs, libraries, ccflags, load_module=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 165, in _compile_so_from_file
+    return _compile_so(src=src, src_path=src_path, name=name, library_dirs=library_dirs, include_dirs=include_dirs,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 149, in _compile_so
+    so = _build(name, src_path, tmpdir, library_dirs or [], include_dirs or [], libraries or [], ccflags or [],
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 66, in _build
+    cc = _find_compiler(language)
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 32, in _find_compiler
+    raise RuntimeError(
+torch._inductor.exc.InductorError: RuntimeError: Failed to find C compiler. Please specify via CC environment variable or set triton.knobs.build.impl.
+
+Set TORCHDYNAMO_VERBOSE=1 for the internal stack trace (please do this especially if you're reporting a bug to PyTorch). For even more developer context, set TORCH_LOGS="+dynamo"
+
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "~/mf-003a/src/runtimes/unsloth/mf003a_spike.py", line 709, in <module>
+    main()
+  File "~/mf-003a/src/runtimes/unsloth/mf003a_spike.py", line 705, in main
+    commands[args.command](args)
+  File "~/mf-003a/src/runtimes/unsloth/mf003a_spike.py", line 539, in train
+    run_training("run_a")
+  File "~/mf-003a/src/runtimes/unsloth/mf003a_spike.py", line 514, in run_training
+    result = trainer.train(resume_from_checkpoint=str(OUT / resume_from) if resume_from else None)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/fast_grad_params.py", line 220, in wrapped
+    return train(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/dequant_cache.py", line 1030, in scoped_train
+    return train(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_utils.py", line 4561, in wrapper
+    output = original(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_gc_train_scope.py", line 120, in train
+    return original_train(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/transformers/trainer.py", line 1520, in train
+    return inner_training_loop(
+           ^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 88, in _fast_inner_training_loop
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/transformers/trainer.py", line 1842, in _run_epoch
+    tr_loss_step = self.training_step(model, inputs, num_items_in_batch)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_utils.py", line 6907, in _unsloth_training_step_settling_fallbacks
+    return _training_step_before_settle(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 40, in _unsloth_training_step
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_utils.py", line 6327, in _unsloth_pre_compute_loss
+    outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 41, in compute_loss
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1889, in _call_impl
+    return inner()
+           ^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1837, in inner
+    result = forward_call(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/accelerate/utils/operations.py", line 926, in forward
+    return model_forward(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/accelerate/utils/operations.py", line 914, in __call__
+    return convert_to_fp32(self.model_forward(*args, **kwargs))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/amp/autocast_mode.py", line 44, in decorate_autocast
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_compile.py", line 54, in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py", line 1548, in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 2504, in PeftModel_fast_forward
+    return self.base_model(
+           ^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1794, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/peft/tuners/tuners_utils.py", line 370, in forward
+    return self.model(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1889, in _call_impl
+    return inner()
+           ^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1837, in inner
+    result = forward_call(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 3706, in gated
+    return fast(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 2264, in _CausalLM_fast_forward
+    outputs = _run_backbone(
+              ^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 2162, in _run_backbone
+    return model(**kwargs)
+           ^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1889, in _call_impl
+    return inner()
+           ^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1837, in inner
+    result = forward_call(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 3706, in gated
+    return fast(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 1832, in LlamaModel_fast_forward
+    layer_outputs = decoder_layer(
+                    ^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/temporary_patches/misc.py", line 2955, in __call__
+    return original(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/transformers/modeling_layers.py", line 108, in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_compile.py", line 54, in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py", line 1548, in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/utils/checkpoint.py", line 606, in checkpoint
+    return _checkpoint_impl(
+           ^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/utils/checkpoint.py", line 662, in _checkpoint_impl
+    return CheckpointFunction.apply(function, preserve, *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/gradient_checkpointing.py", line 2009, in apply
+    return super().apply(run_function, preserve_rng_state, *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth_zoo/gradient_checkpointing.py", line 2222, in forward
+    outputs = run_function(*args)
+              ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1794, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_block_compile.py", line 2825, in forward
+    forward(
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/_block_compile.py", line 2875, in forward
+    return original(self, hidden_states, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 3706, in gated
+    return fast(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/models/llama.py", line 1350, in LlamaDecoderLayer_fast_forward
+    hidden_states = fast_rms_layernorm(
+                    ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/rms_layernorm.py", line 1149, in fast_rms_layernorm
+    return Fast_RMS_Layernorm.apply(X, W, eps, gemma, save_output, reuse_grad)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/rms_layernorm.py", line 990, in forward
+    Y, r = _rms_forward(X, W, eps, gemma, _eager_kernel)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/rms_layernorm.py", line 769, in _rms_forward
+    _launch(
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/rms_layernorm.py", line 593, in _launch
+    launch(fn, grid, args, n_tensors, constexprs, device.index, **options)
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/unsloth/kernels/triton_launch.py", line 107, in launch
+    compiled = kernel[grid](*args, **constexprs, **options)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/jit.py", line 374, in <lambda>
+    return lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/jit.py", line 731, in run
+    device = driver.active.get_current_device()
+             ^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 39, in active
+    self._active = self.default
+                   ^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 33, in default
+    self._default = _create_driver()
+                    ^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/driver.py", line 21, in _create_driver
+    return active_drivers[0]()
+           ^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/backends/nvidia/driver.py", line 342, in __init__
+    self.utils = CudaUtils()  # TODO: make static
+                 ^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/backends/nvidia/driver.py", line 101, in __init__
+    mod = compile_module_from_file(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 196, in compile_module_from_file
+    return _compile_so_from_file(src_path, name, library_dirs, include_dirs, libraries, ccflags, load_module=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 165, in _compile_so_from_file
+    return _compile_so(src=src, src_path=src_path, name=name, library_dirs=library_dirs, include_dirs=include_dirs,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 149, in _compile_so
+    so = _build(name, src_path, tmpdir, library_dirs or [], include_dirs or [], libraries or [], ccflags or [],
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 66, in _build
+    cc = _find_compiler(language)
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/mf-003a/src/runtimes/unsloth/.venv/lib/python3.12/site-packages/triton/runtime/build.py", line 32, in _find_compiler
+    raise RuntimeError(
+RuntimeError: Failed to find C compiler. Please specify via CC environment variable or set triton.knobs.build.impl.
+  0%|          | 0/30 [00:14<?, ?it/s]

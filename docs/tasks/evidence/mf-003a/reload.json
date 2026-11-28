@@ -1,0 +1,49 @@
+{
+  "adapter_config_base_model": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+  "adapter_config_revision": null,
+  "loaded_base_revision": "fcecd050a91025151bbf518e41a5577c356efdce",
+  "rows": 12,
+  "tuned_exact_match": 12,
+  "base_exact_match": 2,
+  "examples": [
+    {
+      "row_id": "validation-1",
+      "expected": "{\"order\": 5405, \"city\": \"Nairobi\", \"issue\": \"wrong_item\"}",
+      "tuned": "{\"order\": 5405, \"city\": \"Nairobi\", \"issue\": \"wrong_item\"}",
+      "base": "I'm not capable of directly accessing or manipulating external systems, including shipping companies or logistics providers. However, I can guide you through the process of how to log an error like this.\n\nIf you're in a position to do so, you can contact the shipping company's customer service or the logistics provider's customer service to",
+      "tuned_matches": true,
+      "base_matches": false
+    },
+    {
+      "row_id": "validation-2",
+      "expected": "{\"order\": 891, \"city\": \"Oslo\", \"issue\": \"damaged\"}",
+      "tuned": "{\"order\": 891, \"city\": \"Oslo\", \"issue\": \"damaged\"}",
+      "base": "Here's a JSON representation of the customer support ticket:\n\n```json\n{\n    \"order\": {\n        \"id\": 891,\n        \"customer_id\": 123,\n        \"order_date\": \"2023-07-26T14:30:00Z\",\n        \"total\": 100.00,",
+      "tuned_matches": true,
+      "base_matches": false
+    },
+    {
+      "row_id": "validation-3",
+      "expected": "{\"order\": 8413, \"city\": \"Toronto\", \"issue\": \"damaged\"}",
+      "tuned": "{\"order\": 8413, \"city\": \"Toronto\", \"issue\": \"damaged\"}",
+      "base": "{\"order\": 8413, \"city\": \"Toronto\", \"issue\": \"damaged\"}",
+      "tuned_matches": true,
+      "base_matches": true
+    },
+    {
+      "row_id": "validation-5",
+      "expected": "{\"order\": 4043, \"city\": \"Oslo\", \"issue\": \"wrong_item\"}",
+      "tuned": "{\"order\": 4043, \"city\": \"Oslo\", \"issue\": \"wrong_item\"}",
+      "base": "I'm happy to help, but I need to clarify that I'm a large language model, I don't have the capability to directly interact with shipping companies or track packages. However, I can guide you through the process of logging the issue.\n\nAssuming you have the order number and the shipping company's contact information,",
+      "tuned_matches": true,
+      "base_matches": false
+    }
+  ],
+  "verification": {
+    "verified_at": "2026-11-28T09:42:16.401553+00:00",
+    "method": "clean_reload_generate",
+    "passed": true,
+    "prompt_sha256": "3776c10040aadd26bb87dd8033bc690943a82fdaf9d9cfcdfd31843739181f5e",
+    "output_sha256": "27c90e05c9048ab6d3371096cdc3d29673afef68112a7150a33a95fc620080fd"
+  }
+}

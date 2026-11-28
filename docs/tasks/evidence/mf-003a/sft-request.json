@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "method": "sft_lora",
+  "recipe": {
+    "recipe_id": "llama-3.2-1b-instruct-qlora",
+    "recipe_version": 1
+  },
+  "train_dataset": {
+    "dataset_id": "ds_mf003a_train",
+    "version_id": "dsv_mf003a_train_1",
+    "manifest": {
+      "sha256": "4553aacf33e95644aad96cc778914a523133d28401d9ceb901f85451f9145773",
+      "size_bytes": 832
+    }
+  },
+  "validation_dataset": {
+    "dataset_id": "ds_mf003a_validation",
+    "version_id": "dsv_mf003a_validation_1",
+    "manifest": {
+      "sha256": "00df89bfcd1d08503f236b8d149dcc32d202c7bf7c0971098ea7d912f583f33f",
+      "size_bytes": 855
+    }
+  },
+  "settings": {
+    "epochs": null,
+    "max_steps": null,
+    "learning_rate": null,
+    "per_device_batch_size": null,
+    "gradient_accumulation_steps": null,
+    "warmup_steps": null,
+    "lora_r": null,
+    "lora_alpha": null,
+    "lora_dropout": null,
+    "quantization": null,
+    "max_seq_length": null,
+    "seed": null,
+    "loss_target": null,
+    "packing": null,
+    "eval_every_steps": null,
+    "save_every_steps": null,
+    "keep_checkpoints": null
+  },
+  "output_label": "mf-003a spike",
+  "acknowledge_unverified_recipe": true
+}

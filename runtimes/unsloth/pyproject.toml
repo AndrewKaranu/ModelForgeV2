@@ -1,0 +1,19 @@
+[project]
+name = "modelforge-unsloth-runtime"
+version = "0.1.0"
+description = "Pinned Unsloth SFT training runtime for ModelForge workers (Linux x86_64 + NVIDIA)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "unsloth==2026.11.12",
+    "unsloth-zoo==2026.11.12",
+    "modelforge",
+]
+
+[tool.uv]
+package = false
+# Triton compiles a CUDA helper at runtime and needs Python.h; uv-managed CPython ships headers.
+python-preference = "only-managed"
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+modelforge = { path = "../..", editable = true }
