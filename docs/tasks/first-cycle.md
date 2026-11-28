@@ -10,7 +10,7 @@ Track live status and work ownership in [ModelForgeV2 Issues](https://github.com
 |---|---|---|---|
 | [MF-000a](https://github.com/AndrewKaranu/ModelForgeV2/issues/1) Repository bootstrap | Codex with Andrew | Confirm canonical checkout | Preserve the old app and add the web and Python scaffold, shared instructions, documented setup and checks, CPU CI, and a task queue. A clean checkout runs the documented CPU checks without a GPU. |
 | [MF-001a](https://github.com/AndrewKaranu/ModelForgeV2/issues/2) Legacy parity inventory | Claude Code | Source snapshots available | Map both repositories' UI actions and data formats to acceptance cases. Identify missing remote-backend source. Preserve unknowns explicitly. Write docs/parity.md; no application changes. |
-| [MF-001b](https://github.com/AndrewKaranu/ModelForgeV2/issues/3) First user journey | Andrew in Cursor | Source/plan available | Specify import, preview, invalid-row handling, save, and reopen states with a small example dataset. A sketch is sufficient before contracts exist. |
+| [MF-001b](https://github.com/AndrewKaranu/ModelForgeV2/issues/3) First user journey | Andrew in Cursor | Source/plan available | The [dataset import journey](mf-001b-dataset-import-journey.md) specifies preview, invalid-row handling, save, and reopen states with conversation and legacy Alpaca examples. |
 
 MF-001a and MF-001b may proceed while bootstrap runs because they do not require competing application implementations. One agent writes each document. Andrew identifies available GPU hardware and access during this wave; lack of a GPU does not block the CPU slice.
 
