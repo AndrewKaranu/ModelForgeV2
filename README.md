@@ -4,6 +4,7 @@ ModelForge is being developed as a local browser workbench for preparing dataset
 
 - [Setup and verification](docs/development.md)
 - [Architecture](docs/architecture.md)
+- [Overhaul plan](docs/overhaul-plan.md)
 - [First implementation cycle](docs/tasks/first-cycle.md)
 - [Task and review template](docs/tasks/template.md)
 
