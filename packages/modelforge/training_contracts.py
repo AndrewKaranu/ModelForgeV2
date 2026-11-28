@@ -1,6 +1,7 @@
 """Versioned data shared by SFT requests, training workers, jobs, and run views."""
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from typing import Annotated, Any, Literal, Self
@@ -290,9 +291,46 @@ class ResolvedSftConfig(_Contract):
         expected = list(SETTING_FIELDS) + (["precision"] if self.precision else [])
         if [r.field for r in self.resolutions] != expected:
             raise ValueError("Resolutions must list every setting once, in schema order")
+        for resolution in self.resolutions:
+            _check_resolution(resolution, self)
         if self.config_sha256 != self.fingerprint():
             raise ValueError("config_sha256 does not match the resolved configuration")
         return self
+
+
+OPTIONAL_SETTINGS = frozenset({"epochs", "max_steps", "eval_every_steps"})
+
+
+def _same(a: Any, b: Any) -> bool:
+    return type(a) is type(b) and a == b
+
+
+def _check_resolution(resolution: SettingResolution, config: ResolvedSftConfig) -> None:
+    """Resolution notes are display data, so they are checked against applied values.
+
+    The fingerprint deliberately excludes them, so this is their only integrity check.
+    """
+    name, source = resolution.field, resolution.source
+    if name == "precision":
+        applied, allowed = config.precision, {"hardware"}
+    else:
+        applied = getattr(config.settings, name)
+        allowed = {"requested", "recipe_default"} | ({"not_applicable"} if name in OPTIONAL_SETTINGS else set())
+    if source not in allowed:
+        raise ValueError(f"{name} cannot be resolved from {source}")
+    if not _same(resolution.resolved, applied):
+        raise ValueError(f"The {name} resolution does not match the applied value")
+    if source == "requested" and not _same(resolution.requested, applied):
+        raise ValueError(f"The requested {name} does not match the applied value")
+    if source == "recipe_default":
+        if resolution.requested is not None:
+            raise ValueError(f"{name} was requested, so it cannot come from the recipe default")
+        if not _same(applied, getattr(config.recipe.defaults, name)):
+            raise ValueError(f"{name} does not match the recipe default")
+    if source == "not_applicable" and applied is not None:
+        raise ValueError(f"{name} is not applicable, so it cannot have a value")
+    if source == "hardware" and resolution.requested is not None:
+        raise ValueError(f"{name} is chosen by hardware and cannot be requested")
 
 
 class ConfigIssue(_Contract):
@@ -568,13 +606,25 @@ class RunEventSequenceError(ValueError):
         super().__init__(f"Event {index}: {message}")
 
 
+PAYLOAD_STATES: Mapping[str, frozenset[RunState]] = {
+    "metric": frozenset({"running", "finalizing"}),
+    "checkpoint_saved": frozenset({"running", "finalizing"}),
+    "artifact_ready": frozenset({"finalizing"}),
+}
+
+
 def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
     """Check an ordered event log and return the run's current state.
 
-    A new attempt may start only when an interrupted run is queued again.
+    A new attempt may start only when an interrupted run is queued again, and its ID must
+    never have been used by the run before. Training payloads are accepted only in the
+    states that can produce them. A run succeeds only after its current attempt has
+    announced a ready artifact while finalizing.
     """
     state: RunState | None = None
     attempt: str | None = None
+    used_attempts: set[str] = set()
+    artifact_ready = False
     for index, event in enumerate(events):
         if event.run_id != events[0].run_id:
             raise RunEventSequenceError("run_id_mismatch", index, "Events belong to different runs")
@@ -587,15 +637,32 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
             raise RunEventSequenceError("invalid_transition", index, "The first event must queue the run")
         starts_attempt = change is not None and change.from_state in (None, "interrupted")
         if starts_attempt and change.to_state == "queued":
-            if event.attempt_id == attempt:
-                raise RunEventSequenceError("attempt_not_renewed", index, "Requeueing needs a new attempt")
+            if event.attempt_id in used_attempts:
+                raise RunEventSequenceError(
+                    "attempt_not_renewed", index, f"Attempt ID {event.attempt_id} was already used by this run"
+                )
             attempt = event.attempt_id
+            used_attempts.add(attempt)
+            artifact_ready = False
         elif event.attempt_id != attempt:
             raise RunEventSequenceError("attempt_changed", index, "The attempt changed without requeueing")
+        allowed_states = PAYLOAD_STATES.get(event.payload.type)
+        if allowed_states is not None and state not in allowed_states:
+            raise RunEventSequenceError(
+                "payload_not_allowed", index, f"A {event.payload.type} event cannot occur while {state}"
+            )
+        if event.payload.type == "artifact_ready":
+            if artifact_ready:
+                raise RunEventSequenceError("duplicate_artifact", index, "The attempt already has an artifact")
+            artifact_ready = True
         if change is not None:
             if change.from_state != state:
                 raise RunEventSequenceError(
                     "invalid_transition", index, f"Expected a change from {state}, got {change.from_state}"
+                )
+            if change.to_state == "succeeded" and not artifact_ready:
+                raise RunEventSequenceError(
+                    "success_without_artifact", index, "A run succeeds only after its attempt commits an artifact"
                 )
             state = change.to_state
     return state
@@ -605,6 +672,8 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
 
 ADAPTER_FILES = frozenset({"adapter_config.json", "adapter_model.safetensors"})
 TRAINER_STATE_FILES = frozenset({"optimizer.pt", "scheduler.pt", "trainer_state.json"})
+# The Hugging Face trainer writes rng_state.pth for one process, or rng_state_<rank>.pth per rank.
+RNG_STATE_FILE = re.compile(r"^rng_state(_\d+)?\.pth$")
 
 
 class CheckpointManifest(_Contract):
@@ -630,19 +699,34 @@ class CheckpointManifest(_Contract):
             raise ValueError(f"Checkpoint is missing adapter files: {sorted(missing)}")
         if self.kind == "resumable":
             missing = TRAINER_STATE_FILES - paths
-            if not any(p.startswith("rng_state") for p in paths):
-                missing = missing | {"rng_state*.pth"}
+            if not any(RNG_STATE_FILE.match(p) for p in paths):
+                missing = missing | {"rng_state.pth or rng_state_<rank>.pth"}
             if missing:
                 raise ValueError(f"A resumable checkpoint is missing: {sorted(missing)}")
         return self
 
 
-def can_resume(checkpoint: CheckpointManifest, config: ResolvedSftConfig) -> bool:
-    """Resume only an exact match. Anything else is a new run from the adapter weights."""
+def same_runtime(a: RuntimeFingerprint, b: RuntimeFingerprint) -> bool:
+    """Whether two runtimes can share optimizer, scheduler, and RNG state.
+
+    GPU model and driver may differ; bitwise reproduction across hardware is not promised.
+    """
+    digests_match = a.image_digest is None or b.image_digest is None or a.image_digest == b.image_digest
+    return a.runtime_id == b.runtime_id and a.packages == b.packages and digests_match
+
+
+def can_resume(checkpoint: CheckpointManifest, config: ResolvedSftConfig, worker: RuntimeFingerprint) -> bool:
+    """Resume only an exact match. Anything else is a new run from the adapter weights.
+
+    The config, training dataset, and pinned runtime must all match: the checkpoint's
+    recorded runtime, the runtime the recipe requires, and the candidate worker's runtime.
+    """
     return (
         checkpoint.kind == "resumable"
         and checkpoint.config_sha256 == config.config_sha256
         and checkpoint.train_dataset == config.train_dataset
+        and checkpoint.runtime.runtime_id == config.recipe.runtime_id
+        and same_runtime(checkpoint.runtime, worker)
     )
 
 
@@ -689,8 +773,9 @@ class ModelArtifactManifest(_Contract):
         if missing := ADAPTER_FILES - paths:
             raise ValueError(f"Adapter artifact is missing: {sorted(missing)}")
         for path in paths:
-            name = path.rsplit("/", 1)[-1]
-            if path.startswith("checkpoint-") or name in TRAINER_STATE_FILES or name.startswith("rng_state"):
+            *directories, name = path.split("/")
+            nested_checkpoint = any(part.startswith("checkpoint-") for part in directories)
+            if nested_checkpoint or name in TRAINER_STATE_FILES or name.startswith("rng_state"):
                 raise ValueError(f"Training state does not belong in a model artifact: {path}")
         if self.resolved_config.precision is None:
             raise ValueError("A trained artifact needs a resolved precision")

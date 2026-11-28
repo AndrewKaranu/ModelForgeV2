@@ -229,6 +229,32 @@ class ResolutionTests(TestCase):
             with self.subTest(edit=list(edit)), self.assertRaises(ValidationError):
                 ResolvedSftConfig.model_validate_json(json.dumps({**raw, **edit}))
 
+    def test_resolution_notes_must_match_applied_settings(self):
+        # Review finding: a note could claim lora_r=1 from hardware while 32 was applied,
+        # because notes are excluded from the fingerprint.
+        raw = load("resolved-config.json")
+        default = load("recipe-llama32-1b-qlora.json")["defaults"]
+
+        def with_note(field, **changes):
+            notes = [{**r, **changes} if r["field"] == field else r for r in raw["resolutions"]]
+            return {**raw, "resolutions": notes}
+
+        bad = {
+            "wrong value and source": with_note("lora_r", source="hardware", resolved=1),
+            "wrong value": with_note("lora_r", resolved=1),
+            "hardware source": with_note("lora_r", source="hardware"),
+            "requested mismatch": with_note("lora_r", requested=64),
+            "fake default": with_note("lora_r", source="recipe_default", requested=None),
+            "not applicable with value": with_note("lora_r", source="not_applicable"),
+            "precision requested": with_note("precision", requested="fp16"),
+            "precision not from hardware": with_note("precision", source="requested", requested="bf16"),
+            "int for float": with_note("learning_rate", requested=1, resolved=1),
+        }
+        for label, payload in bad.items():
+            with self.subTest(case=label), self.assertRaises(ValidationError):
+                ResolvedSftConfig.model_validate_json(json.dumps(payload))
+        self.assertNotEqual(raw["settings"]["lora_r"], default["lora_r"])
+
 
 class RunStateTests(TestCase):
     def test_transition_table(self):
@@ -287,6 +313,65 @@ class RunStateTests(TestCase):
         with self.assertRaises(RunEventSequenceError):
             validate_run_events(log[3:])
 
+    @staticmethod
+    def renumber(log):
+        return [e.model_copy(update={"sequence": i + 1}) for i, e in enumerate(log)]
+
+    def expect_code(self, log, code):
+        with self.assertRaises(RunEventSequenceError) as raised:
+            validate_run_events(log)
+        self.assertEqual(raised.exception.code, code)
+
+    def test_success_requires_an_artifact_committed_while_finalizing(self):
+        # Review finding: a run reached succeeded with no artifact, and an artifact was
+        # accepted while the run was still queued.
+        done = events("run-events-succeeded.jsonl")
+        ready = next(i for i, e in enumerate(done) if e.payload.type == "artifact_ready")
+        self.expect_code(self.renumber(done[:ready] + done[ready + 1:]), "success_without_artifact")
+        self.expect_code(self.renumber([done[0], done[ready]]), "payload_not_allowed")
+        running = next(i for i, e in enumerate(done) if e.payload.type == "state_changed"
+                       and e.payload.to_state == "running")
+        self.expect_code(self.renumber(done[:running + 1] + [done[ready]]), "payload_not_allowed")
+        self.expect_code(self.renumber(done[:ready + 1] + [done[ready]] + done[ready + 1:]), "duplicate_artifact")
+        checkpoint = next(e for e in done if e.payload.type == "checkpoint_saved")
+        self.expect_code(self.renumber(done[:2] + [checkpoint]), "payload_not_allowed")
+
+    def test_artifact_from_an_earlier_attempt_does_not_count(self):
+        done = events("run-events-succeeded.jsonl")
+        ready = next(i for i, e in enumerate(done) if e.payload.type == "artifact_ready")
+        err = {"code": "worker_disconnected", "message": "lost", "retryable": True}
+        change = lambda attempt, f, t, **extra: RunEvent.model_validate_json(json.dumps({
+            "schema_version": 1, "run_id": "run_a", "attempt_id": attempt, "sequence": 1,
+            "at": "2026-11-28T11:00:00+00:00",
+            "payload": {"type": "state_changed", "from_state": f, "to_state": t, **extra},
+        }))
+        retry = [
+            change("att_a1", "finalizing", "interrupted", error=err),
+            change("att_a2", "interrupted", "queued"),
+            change("att_a2", "queued", "validating"),
+            change("att_a2", "validating", "running"),
+            change("att_a2", "running", "finalizing"),
+            change("att_a2", "finalizing", "succeeded"),
+        ]
+        self.expect_code(self.renumber(done[:ready + 1] + retry), "success_without_artifact")
+
+    def test_attempt_ids_are_never_reused(self):
+        # Review finding: requeueing A -> B -> A passed because only the previous ID was checked.
+        err = {"code": "worker_disconnected", "message": "lost", "retryable": True}
+        change = lambda attempt, f, t, **extra: RunEvent.model_validate_json(json.dumps({
+            "schema_version": 1, "run_id": "r", "attempt_id": attempt, "sequence": 1,
+            "at": "2026-11-28T10:00:00+00:00",
+            "payload": {"type": "state_changed", "from_state": f, "to_state": t, **extra},
+        }))
+        cycle = lambda attempt, first: [
+            change(attempt, None if first else "interrupted", "queued"),
+            change(attempt, "queued", "validating"),
+            change(attempt, "validating", "interrupted", error=err),
+        ]
+        self.assertEqual(validate_run_events(self.renumber(cycle("A", True) + cycle("B", False))), "interrupted")
+        self.expect_code(self.renumber(cycle("A", True) + cycle("B", False) + cycle("A", False)),
+                         "attempt_not_renewed")
+
 
 class CheckpointAndArtifactTests(TestCase):
     def setUp(self):
@@ -294,23 +379,44 @@ class CheckpointAndArtifactTests(TestCase):
         self.resumable = CheckpointManifest.model_validate_json(text("checkpoint-resumable.json"))
 
     def test_resume_requires_an_exact_match(self):
-        self.assertTrue(can_resume(self.resumable, self.config))
+        worker = self.resumable.runtime
+        self.assertTrue(can_resume(self.resumable, self.config, worker))
         weights = CheckpointManifest.model_validate_json(text("checkpoint-weights-only.json"))
-        self.assertFalse(can_resume(weights, self.config))
+        self.assertFalse(can_resume(weights, self.config, worker))
         other_config = self.resumable.model_copy(update={"config_sha256": "f" * 64})
-        self.assertFalse(can_resume(other_config, self.config))
+        self.assertFalse(can_resume(other_config, self.config, worker))
         other_data = self.resumable.model_copy(update={
             "train_dataset": self.resumable.train_dataset.model_copy(update={"version_id": "dsv_support_2"})
         })
-        self.assertFalse(can_resume(other_data, self.config))
+        self.assertFalse(can_resume(other_data, self.config, worker))
+
+    def test_resume_requires_the_pinned_runtime(self):
+        # Review finding: a checkpoint written by another runtime passed on config and dataset alone.
+        worker = self.resumable.runtime
+        other = worker.model_copy(update={"runtime_id": "other-runtime", "packages": {**worker.packages, "torch": "9"}})
+        written_elsewhere = self.resumable.model_copy(update={"runtime": other})
+        self.assertFalse(can_resume(written_elsewhere, self.config, other))
+        self.assertFalse(can_resume(written_elsewhere, self.config, worker))
+        newer_torch = worker.model_copy(update={"packages": {**worker.packages, "torch": "9"}})
+        self.assertFalse(can_resume(self.resumable, self.config, newer_torch))
+        other_image = worker.model_copy(update={"image_digest": "a" * 64})
+        pinned = self.resumable.model_copy(update={"runtime": worker.model_copy(update={"image_digest": "b" * 64})})
+        self.assertFalse(can_resume(pinned, self.config, other_image))
+        other_gpu = worker.model_copy(update={"gpu_name": "NVIDIA GeForce RTX 4090", "gpu_memory_mib": 24576})
+        self.assertTrue(can_resume(self.resumable, self.config, other_gpu))
 
     def test_checkpoint_files_are_complete_and_contained(self):
         raw = load("checkpoint-resumable.json")
         drop = lambda name: [f for f in raw["files"] if f["path"] != name]
         first = raw["files"][0]
+        rng = next(f for f in raw["files"] if f["path"] == "rng_state.pth")
         bad = [
             drop("optimizer.pt"),
             drop("rng_state.pth"),
+            # Review finding: any rng_state-prefixed path used to satisfy the requirement.
+            drop("rng_state.pth") + [{**rng, "path": "rng_state-notes.txt"}],
+            drop("rng_state.pth") + [{**rng, "path": "rng_state.pth.bak"}],
+            drop("rng_state.pth") + [{**rng, "path": "sub/rng_state.pth"}],
             drop("adapter_model.safetensors"),
             raw["files"] + [first],
             raw["files"] + [{**first, "path": "../secrets.env"}],
@@ -323,6 +429,8 @@ class CheckpointAndArtifactTests(TestCase):
                 CheckpointManifest.model_validate_json(json.dumps({**raw, "files": files}))
         weights_only = {**raw, "kind": "weights_only", "files": drop("optimizer.pt")}
         CheckpointManifest.model_validate_json(json.dumps(weights_only))
+        per_rank = drop("rng_state.pth") + [{**rng, "path": "rng_state_0.pth"}, {**rng, "path": "rng_state_1.pth"}]
+        CheckpointManifest.model_validate_json(json.dumps({**raw, "files": per_rank}))
 
     def test_artifact_requires_reload_evidence_and_clean_contents(self):
         raw = load("model-artifact.json")
@@ -331,6 +439,9 @@ class CheckpointAndArtifactTests(TestCase):
             {"verification": None},
             {"verification": {**raw["verification"], "passed": False}},
             {"files": raw["files"] + [{**first, "path": "checkpoint-96/optimizer.pt"}]},
+            # Review finding: checkpoint folders were only detected at the start of the path.
+            {"files": raw["files"] + [{**first, "path": "sub/checkpoint-10/adapter_model.safetensors"}]},
+            {"files": raw["files"] + [{**first, "path": "a/b/checkpoint-1/x.bin"}]},
             {"files": raw["files"] + [{**first, "path": "trainer_state.json"}]},
             {"files": [f for f in raw["files"] if f["path"] != "adapter_config.json"]},
             {"metrics": {**raw["metrics"], "final_eval_loss": None}},

@@ -41,7 +41,12 @@ Each `SettingResolution` source is one of the following:
 
 Loss is computed on assistant turns only (`loss_target: assistant_only`). This is the only value in version 1. Another option needs an explicit schema change.
 
-The fingerprint excludes resolution notes and the request hash. A value set explicitly therefore matches the same value taken from the recipe default. Changing any applied setting, the recipe, a dataset version, or the precision changes the fingerprint.
+The fingerprint excludes resolution notes and the request hash. A value set explicitly therefore matches the same value taken from the recipe default. Changing any applied setting, the recipe, a dataset version, or the precision changes the fingerprint. Because the notes are outside the fingerprint, each one is validated on its own:
+- its resolved value must equal the applied value, with the same JSON type
+- a `requested` note must match what was applied
+- a `recipe_default` note must match the recipe default and have no requested value
+- only `epochs`, `max_steps`, and `eval_every_steps` can be `not_applicable`, and then only with no value
+- only precision comes from `hardware`
 
 ## Run states
 
@@ -68,23 +73,30 @@ stateDiagram-v2
     interrupted --> cancelled
 ```
 
-`check_transition()` enforces this table. `succeeded`, `failed`, and `cancelled` are terminal. A transition to `failed` or `interrupted` must carry a `RunError` with a stable code and a `retryable` flag. A transition to `cancelled` may carry one, and other transitions can't. An interrupted run never becomes successful or failed without evidence. It goes back to `queued` as a new attempt, or someone fails or cancels it explicitly. `validate_run_events()` checks a whole log and returns the current state. It enforces contiguous sequence numbers, a single run ID, legal state changes, a new attempt ID exactly when an interrupted run is requeued, and no events after a terminal state.
+`check_transition()` enforces this table. `succeeded`, `failed`, and `cancelled` are terminal. A transition to `failed` or `interrupted` must carry a `RunError` with a stable code and a `retryable` flag. A transition to `cancelled` may carry one, and other transitions can't. An interrupted run never becomes successful or failed without evidence. It goes back to `queued` as a new attempt, or someone fails or cancels it explicitly. `validate_run_events()` checks a whole log and returns the current state. It enforces:
+- contiguous sequence numbers and a single run ID
+- legal state changes, and no events after a terminal state
+- an attempt ID that is new to the run exactly when an interrupted run is requeued; an attempt ID is never reused
+- `metric` and `checkpoint_saved` events only while `running` or `finalizing`, and `artifact_ready` only while `finalizing`, at most once per attempt
+- a transition to `succeeded` only after the *current* attempt has announced its artifact; an artifact from an earlier attempt doesn't count
 
 ## Resume versus restart
 
-`can_resume()` is true only for a `resumable` checkpoint whose config fingerprint and training dataset both match the configuration exactly. In any other case, a run that starts from earlier weights is a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
+`can_resume(checkpoint, config, worker)` is true only for a `resumable` checkpoint whose config fingerprint and training dataset both match exactly. Its recorded runtime must also be the runtime the recipe pins and the same as the candidate worker's: same runtime ID and package versions, and the same image digest when both record one. A different GPU model or driver is allowed. In any other case, a run that starts from earlier weights is a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
+
+A resumable checkpoint must contain `optimizer.pt`, `scheduler.pt`, `trainer_state.json`, the adapter files, and RNG state named exactly `rng_state.pth` or `rng_state_<rank>.pth` at the top level.
 
 ## Model artifacts
 
 An artifact is ready only after the worker reloads the saved files cleanly and generates from a fixed prompt. `verification.passed` must be `true`. An artifact rejects:
-- `checkpoint-*` folders and trainer state, so publishing an adapter doesn't upload optimizer state
+- `checkpoint-*` folders at any depth, and trainer state files, so publishing an adapter doesn't upload optimizer state
 - a resolved configuration without precision
 - a runtime that differs from the recipe's
 - a missing final evaluation loss when a validation dataset was used
 
 ## Boundaries for review
 
-- **MF-006a:** this contract defines `run_id`, `attempt_id`, event payloads, and transition rules. MF-006a issues attempt IDs, persists events, enforces idempotent submission, and rejects stale finalization. It may add a fencing token to its own envelope. Event sequence numbers are per run, not per attempt.
+- **MF-006a:** this contract defines `run_id`, `attempt_id`, event payloads, and transition rules. MF-006a issues attempt IDs, allocates sequence numbers, persists events, deduplicates submissions, and rejects stale finalization with a fencing token in its own envelope. It must persist the artifact pointer and the transition to `succeeded` under the same fence, so a stale attempt can't mark a run successful. Event sequence numbers are per run, not per attempt.
 - **MF-003a:** replaces the placeholder recipe values with a measured, pinned recipe for the RTX 3070 Ti, records the real `RuntimeFingerprint`, and implements `dataset_incompatible` preflight checks and supervised-token inspection.
 - **MF-007c:** renders `ResolvedSftConfig.resolutions` to show requested versus resolved values, and shows `WorkerContact` separately from run state.
 
