@@ -100,10 +100,15 @@ class ConversationContractTests(TestCase):
     def test_tool_result_cannot_precede_or_resolve_the_same_call_twice(self):
         payload = conversation_input(json.loads(self.chat_lines[1]), "chat-file", 2)
         user, assistant, result, final_reply = payload["messages"]
-        for messages in ([user, result, assistant, final_reply], [user, assistant, result, result, final_reply]):
+        for messages, result_index in (
+            ([user, result, assistant, final_reply], 1),
+            ([user, assistant, result, result, final_reply], 3),
+        ):
             with self.subTest(messages=messages), self.assertRaises(ValidationError) as raised:
                 ConversationRow.model_validate_json(json.dumps({**payload, "messages": messages}))
-            self.assertEqual(raised.exception.errors()[0]["type"], "unmatched_tool_result")
+            issue = raised.exception.errors()[0]
+            self.assertEqual(issue["type"], "unmatched_tool_result")
+            self.assertEqual(issue["loc"], ("messages", result_index, "tool_call_id"))
 
     def test_tool_arguments_reject_nonfinite_values_before_serialization(self):
         with self.assertRaises(ValidationError):

@@ -6,17 +6,25 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .dataset_import_api import DatasetImportService, dataset_import_router
+
 
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
 
 
-def create_app(web_dist: Path | None = None) -> FastAPI:
+def create_app(
+    web_dist: Path | None = None, *, dataset_imports: DatasetImportService | None = None,
+) -> FastAPI:
     app = FastAPI(title="ModelForge")
 
     @app.get("/api/health")
     def health() -> HealthResponse:
         return HealthResponse()
+
+    if dataset_imports is not None:
+        app.state.dataset_imports = dataset_imports
+        app.include_router(dataset_import_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():

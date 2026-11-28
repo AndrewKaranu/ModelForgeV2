@@ -36,6 +36,7 @@ Run the same checks defined in the GitHub Actions workflow.
 ```sh
 uv run --locked python -m unittest discover -s tests -v
 npm --prefix apps/web run typecheck
+npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 

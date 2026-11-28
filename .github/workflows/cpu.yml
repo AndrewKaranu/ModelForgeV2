@@ -20,10 +20,21 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-          cache-dependency-path: apps/web/package-lock.json
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            tools/api-codegen/package-lock.json
       - run: npm ci
         working-directory: apps/web
+      - name: Check generated dataset import API
+        run: |
+          uv run --locked python scripts/export_dataset_import_openapi.py
+          npm --prefix tools/api-codegen ci
+          npm --prefix tools/api-codegen run generate
+          git diff --exit-code -- contracts/dataset-import.openapi.json apps/web/src/api/generated
+          test -z "$(git ls-files --others --exclude-standard -- apps/web/src/api/generated)"
       - run: npm run typecheck
+        working-directory: apps/web
+      - run: npm test
         working-directory: apps/web
       - run: npm run build
         working-directory: apps/web
