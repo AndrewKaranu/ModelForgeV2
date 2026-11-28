@@ -20,7 +20,7 @@ MF-001a and MF-001b may proceed while bootstrap runs because they do not require
 |---|---|---|---|
 | [MF-002a](https://github.com/AndrewKaranu/ModelForgeV2/issues/4) Dataset and artifact contracts | Codex; Claude reviews | MF-000a, MF-001a, MF-001b | Canonical conversation rows, source IDs, validation errors, immutable dataset manifest, and artifact checksum. Valid, invalid, multi-turn and tool examples serialize without losing information. |
 | [MF-002b](https://github.com/AndrewKaranu/ModelForgeV2/issues/5) Import API contract | Codex; Cursor consumer review | MF-002a | The [dataset import API](mf-002b-dataset-import-api.md) defines typed responses and errors and links to the generated client and fixtures. |
-| [MF-002c](https://github.com/AndrewKaranu/ModelForgeV2/issues/6) Training and run contracts | Codex; Claude reviews | MF-002a | Minimal SFT training spec, model recipe, run states/events, checkpoint and model-artifact manifest. Define unknown/unsupported settings and requested/resolved config. Avoid designing all future RL schemas now. |
+| [MF-002c](https://github.com/AndrewKaranu/ModelForgeV2/issues/6) Training and run contracts | Claude Code; Codex reviews | MF-002a | Minimal SFT training spec, model recipe, run states/events, checkpoint and model-artifact manifest. Define unknown/unsupported settings and requested/resolved config. Avoid designing all future RL schemas now. |
 
 Shared contracts have one writer. Merge them before implementations depend on them. A schema fixture is a contract example, not a working backend.
 

@@ -1,0 +1,40 @@
+{
+  "request": {
+    "schema_version": 1,
+    "method": "sft_lora",
+    "recipe": {
+      "recipe_id": "llama-3.2-1b-instruct-qlora",
+      "recipe_version": 1
+    },
+    "train_dataset": {
+      "dataset_id": "ds_support",
+      "version_id": "dsv_support_1",
+      "manifest": {
+        "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+        "size_bytes": 27
+      }
+    },
+    "acknowledge_unverified_recipe": true,
+    "dataset_path": "/tmp/train.jsonl",
+    "settings": {
+      "use_qlora": true
+    }
+  },
+  "expected_issues": [
+    {
+      "code": "unknown_setting",
+      "message": "Unknown setting: settings.use_qlora",
+      "field_path": [
+        "settings",
+        "use_qlora"
+      ]
+    },
+    {
+      "code": "unknown_setting",
+      "message": "Unknown setting: dataset_path",
+      "field_path": [
+        "dataset_path"
+      ]
+    }
+  ]
+}

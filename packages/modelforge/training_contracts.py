@@ -1,0 +1,783 @@
+"""Versioned data shared by SFT requests, training workers, jobs, and run views."""
+
+import json
+from collections.abc import Mapping, Sequence
+from hashlib import sha256
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    NonNegativeFloat,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
+
+from .dataset_contracts import ArtifactRef, JsonValue, NonBlank, Sha256Digest, _Contract
+
+GitRevision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+Quantization = Literal["none", "4bit"]
+LossTarget = Literal["assistant_only"]
+Precision = Literal["bf16", "fp16"]
+RunState = Literal[
+    "queued",
+    "validating",
+    "running",
+    "finalizing",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "interrupted",
+]
+TERMINAL_STATES: frozenset[RunState] = frozenset({"succeeded", "failed", "cancelled"})
+ALLOWED_TRANSITIONS: Mapping[RunState | None, frozenset[RunState]] = {
+    None: frozenset({"queued"}),
+    "queued": frozenset({"validating", "failed", "cancelled"}),
+    "validating": frozenset({"running", "failed", "cancelled", "interrupted"}),
+    "running": frozenset({"finalizing", "failed", "cancelled", "interrupted"}),
+    "finalizing": frozenset({"succeeded", "failed", "cancelled", "interrupted"}),
+    "interrupted": frozenset({"queued", "failed", "cancelled"}),
+    "succeeded": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
+def _canonical_sha256(payload: Any) -> str:
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+def _relative_path(value: str) -> str:
+    parts = value.split("/")
+    if "\\" in value or value.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        raise ValueError("Artifact file paths must be relative POSIX paths without '.' or '..'")
+    return value
+
+
+ArtifactPath = Annotated[str, AfterValidator(_relative_path)]
+
+
+# ==================== References ====================
+
+
+class DatasetVersionRef(_Contract):
+    """An exact committed dataset version, pinned by its manifest bytes."""
+
+    dataset_id: NonBlank
+    version_id: NonBlank
+    manifest: ArtifactRef
+
+
+class BaseModelRef(_Contract):
+    """A model repository pinned to an immutable commit, never a branch or tag."""
+
+    repo_id: NonBlank
+    revision: GitRevision
+
+
+class RecipeRef(_Contract):
+    recipe_id: NonBlank
+    recipe_version: PositiveInt
+
+
+class RuntimeFingerprint(_Contract):
+    """The software and hardware that actually executed a step."""
+
+    runtime_id: NonBlank
+    packages: Annotated[dict[NonBlank, NonBlank], Field(min_length=1)]
+    cuda_version: NonBlank | None = None
+    driver_version: NonBlank | None = None
+    gpu_name: NonBlank | None = None
+    gpu_memory_mib: PositiveInt | None = None
+    image_digest: Sha256Digest | None = None
+
+
+class ArtifactFile(_Contract):
+    path: ArtifactPath
+    artifact: ArtifactRef
+
+
+def _check_unique_paths(files: tuple[ArtifactFile, ...]) -> set[str]:
+    paths = [f.path for f in files]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Artifact file paths must be unique")
+    return set(paths)
+
+
+# ==================== Settings and recipes ====================
+
+
+class _TrainingLength(_Contract):
+    epochs: PositiveInt | None = None
+    max_steps: PositiveInt | None = None
+
+
+class SftSettings(_TrainingLength):
+    """Every SFT setting with a concrete value. Exactly one of epochs or max_steps is set."""
+
+    learning_rate: PositiveFloat
+    per_device_batch_size: PositiveInt
+    gradient_accumulation_steps: PositiveInt
+    warmup_steps: NonNegativeInt
+    lora_r: PositiveInt
+    lora_alpha: PositiveInt
+    lora_dropout: Annotated[float, Field(ge=0, lt=1)]
+    quantization: Quantization
+    max_seq_length: PositiveInt
+    seed: NonNegativeInt
+    loss_target: LossTarget
+    packing: bool
+    eval_every_steps: PositiveInt | None = None
+    save_every_steps: PositiveInt
+    keep_checkpoints: PositiveInt
+
+    @model_validator(mode="after")
+    def check_training_length(self) -> Self:
+        if (self.epochs is None) == (self.max_steps is None):
+            raise ValueError("Exactly one of epochs or max_steps must be set")
+        return self
+
+
+SETTING_FIELDS: tuple[str, ...] = tuple(SftSettings.model_fields)
+
+
+class SftSettingsRequest(_Contract):
+    """Requested settings. A missing or null field means: use the recipe default."""
+
+    epochs: PositiveInt | None = None
+    max_steps: PositiveInt | None = None
+    learning_rate: PositiveFloat | None = None
+    per_device_batch_size: PositiveInt | None = None
+    gradient_accumulation_steps: PositiveInt | None = None
+    warmup_steps: NonNegativeInt | None = None
+    lora_r: PositiveInt | None = None
+    lora_alpha: PositiveInt | None = None
+    lora_dropout: Annotated[float, Field(ge=0, lt=1)] | None = None
+    quantization: Quantization | None = None
+    max_seq_length: PositiveInt | None = None
+    seed: NonNegativeInt | None = None
+    loss_target: LossTarget | None = None
+    packing: bool | None = None
+    eval_every_steps: PositiveInt | None = None
+    save_every_steps: PositiveInt | None = None
+    keep_checkpoints: PositiveInt | None = None
+
+
+class ModelRecipe(_Contract):
+    """A tested combination of model, tokenizer, template, runtime, and limits.
+
+    Recipes ship with ModelForge as data. They are not user input.
+    """
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    recipe_id: NonBlank
+    recipe_version: PositiveInt
+    status: Literal["verified", "unverified"]
+    display_name: NonBlank
+    base_model: BaseModelRef
+    tokenizer_revision: GitRevision
+    chat_template_sha256: Sha256Digest
+    supports_system_role: bool
+    supports_tools: bool
+    supports_packing: bool
+    lora_target_modules: Annotated[tuple[NonBlank, ...], Field(min_length=1)]
+    allowed_quantization: Annotated[tuple[Quantization, ...], Field(min_length=1)]
+    max_seq_length_limit: PositiveInt
+    runtime_id: NonBlank
+    defaults: SftSettings
+
+    @property
+    def ref(self) -> RecipeRef:
+        return RecipeRef(recipe_id=self.recipe_id, recipe_version=self.recipe_version)
+
+    @model_validator(mode="after")
+    def check_defaults_fit(self) -> Self:
+        if len(set(self.allowed_quantization)) != len(self.allowed_quantization):
+            raise ValueError("Allowed quantization values must be unique")
+        if self.defaults.quantization not in self.allowed_quantization:
+            raise ValueError("The default quantization must be allowed by the recipe")
+        if self.defaults.max_seq_length > self.max_seq_length_limit:
+            raise ValueError("The default sequence length exceeds the recipe limit")
+        if self.defaults.packing and not self.supports_packing:
+            raise ValueError("The recipe cannot default to packing it does not support")
+        return self
+
+
+# ==================== Requests and resolution ====================
+
+
+class SftRequest(_Contract):
+    """What a user or client asked for. Unknown fields are rejected."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    method: Literal["sft_lora"]
+    recipe: RecipeRef
+    train_dataset: DatasetVersionRef
+    validation_dataset: DatasetVersionRef | None = None
+    settings: SftSettingsRequest = SftSettingsRequest()
+    output_label: NonBlank | None = None
+    acknowledge_unverified_recipe: bool = False
+
+    @model_validator(mode="after")
+    def check_datasets(self) -> Self:
+        if self.validation_dataset is not None and (
+            self.validation_dataset.version_id == self.train_dataset.version_id
+            and self.validation_dataset.dataset_id == self.train_dataset.dataset_id
+        ):
+            raise PydanticCustomError(
+                "validation_overlaps_training",
+                "The validation dataset must be a different version from the training dataset",
+            )
+        return self
+
+
+ResolutionSource = Literal["requested", "recipe_default", "not_applicable", "hardware"]
+
+
+class SettingResolution(_Contract):
+    field: NonBlank
+    source: ResolutionSource
+    requested: JsonValue = None
+    resolved: JsonValue = None
+
+
+class ResolvedSftConfig(_Contract):
+    """The exact configuration a worker must apply, with the origin of each value."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    method: Literal["sft_lora"]
+    request_sha256: Sha256Digest
+    recipe: ModelRecipe
+    train_dataset: DatasetVersionRef
+    validation_dataset: DatasetVersionRef | None = None
+    settings: SftSettings
+    effective_batch_size: PositiveInt
+    precision: Precision | None = None
+    resolutions: tuple[SettingResolution, ...]
+    config_sha256: Sha256Digest
+
+    def fingerprint(self) -> str:
+        """Hash of everything that changes training behavior.
+
+        Resolution notes and the request hash are excluded, so an explicit value and the
+        same value taken from the recipe default produce the same fingerprint.
+        """
+        return _canonical_sha256(
+            self.model_dump(mode="json", exclude={"config_sha256", "resolutions", "request_sha256"})
+        )
+
+    @model_validator(mode="after")
+    def check_consistency(self) -> Self:
+        s, recipe = self.settings, self.recipe
+        if self.effective_batch_size != s.per_device_batch_size * s.gradient_accumulation_steps:
+            raise ValueError("Effective batch size must equal batch size times accumulation steps")
+        if s.quantization not in recipe.allowed_quantization:
+            raise ValueError("Resolved quantization is not allowed by the recipe")
+        if s.max_seq_length > recipe.max_seq_length_limit:
+            raise ValueError("Resolved sequence length exceeds the recipe limit")
+        if s.packing and not recipe.supports_packing:
+            raise ValueError("Resolved packing is not supported by the recipe")
+        if s.eval_every_steps is not None and self.validation_dataset is None:
+            raise ValueError("Evaluation cadence requires a validation dataset")
+        expected = list(SETTING_FIELDS) + (["precision"] if self.precision else [])
+        if [r.field for r in self.resolutions] != expected:
+            raise ValueError("Resolutions must list every setting once, in schema order")
+        for resolution in self.resolutions:
+            _check_resolution(resolution, self)
+        if self.config_sha256 != self.fingerprint():
+            raise ValueError("config_sha256 does not match the resolved configuration")
+        return self
+
+
+OPTIONAL_SETTINGS = frozenset({"epochs", "max_steps", "eval_every_steps"})
+
+
+def _same(a: Any, b: Any) -> bool:
+    return type(a) is type(b) and a == b
+
+
+def _check_resolution(resolution: SettingResolution, config: ResolvedSftConfig) -> None:
+    """Resolution notes are display data, so they are checked against applied values.
+
+    The fingerprint deliberately excludes them, so this is their only integrity check.
+    """
+    name, source = resolution.field, resolution.source
+    if name == "precision":
+        applied, allowed = config.precision, {"hardware"}
+    else:
+        applied = getattr(config.settings, name)
+        allowed = {"requested", "recipe_default"} | ({"not_applicable"} if name in OPTIONAL_SETTINGS else set())
+    if source not in allowed:
+        raise ValueError(f"{name} cannot be resolved from {source}")
+    if not _same(resolution.resolved, applied):
+        raise ValueError(f"The {name} resolution does not match the applied value")
+    if source == "requested" and (applied is None or not _same(resolution.requested, applied)):
+        raise ValueError(f"{name} needs a non-null requested value matching the applied value")
+    if source == "recipe_default":
+        if resolution.requested is not None:
+            raise ValueError(f"{name} was requested, so it cannot come from the recipe default")
+        if not _same(applied, getattr(config.recipe.defaults, name)):
+            raise ValueError(f"{name} does not match the recipe default")
+    if source == "not_applicable" and (applied is not None or resolution.requested is not None):
+        raise ValueError(f"{name} is not applicable, so it cannot have a requested or applied value")
+    if source == "hardware" and resolution.requested is not None:
+        raise ValueError(f"{name} is chosen by hardware and cannot be requested")
+
+
+class ConfigIssue(_Contract):
+    code: Literal[
+        "unknown_setting",
+        "unsupported_setting",
+        "invalid_value",
+        "recipe_not_found",
+        "recipe_version_mismatch",
+        "unverified_recipe_not_acknowledged",
+        "dataset_incompatible",
+    ]
+    message: NonBlank
+    field_path: tuple[str | NonNegativeInt, ...] = ()
+
+
+class SftConfigError(ValueError):
+    """A request that cannot be resolved. Carries every issue found, not just the first."""
+
+    def __init__(self, issues: Sequence[ConfigIssue]):
+        self.issues = tuple(issues)
+        super().__init__("; ".join(issue.message for issue in self.issues))
+
+
+def parse_sft_request(raw: str | bytes) -> SftRequest:
+    """Parse request JSON, translating schema errors into stable issue codes."""
+    try:
+        return SftRequest.model_validate_json(raw)
+    except ValidationError as exc:
+        issues = []
+        for error in exc.errors():
+            path = tuple(error["loc"])
+            if error["type"] == "extra_forbidden":
+                name = ".".join(str(part) for part in path)
+                issues.append(ConfigIssue(
+                    code="unknown_setting", message=f"Unknown setting: {name}", field_path=path,
+                ))
+            else:
+                issues.append(ConfigIssue(code="invalid_value", message=error["msg"], field_path=path))
+        raise SftConfigError(issues) from exc
+
+
+def resolve_sft_request(request: SftRequest, recipes: Mapping[str, ModelRecipe]) -> ResolvedSftConfig:
+    """Fill defaults from the recipe and reject anything the recipe cannot honor.
+
+    Values are never clamped or silently changed. Hardware-dependent precision stays
+    unset until worker preflight; see `finalize_precision`.
+    """
+    recipe = recipes.get(request.recipe.recipe_id)
+    if recipe is None:
+        raise SftConfigError([ConfigIssue(
+            code="recipe_not_found",
+            message=f"Recipe {request.recipe.recipe_id} is not available",
+            field_path=("recipe", "recipe_id"),
+        )])
+    if recipe.recipe_version != request.recipe.recipe_version:
+        raise SftConfigError([ConfigIssue(
+            code="recipe_version_mismatch",
+            message=(
+                f"Recipe {recipe.recipe_id} is at version {recipe.recipe_version}, "
+                f"not {request.recipe.recipe_version}"
+            ),
+            field_path=("recipe", "recipe_version"),
+        )])
+
+    issues: list[ConfigIssue] = []
+    if recipe.status == "unverified" and not request.acknowledge_unverified_recipe:
+        issues.append(ConfigIssue(
+            code="unverified_recipe_not_acknowledged",
+            message="This recipe has not been verified; acknowledge it to continue",
+            field_path=("acknowledge_unverified_recipe",),
+        ))
+
+    asked, defaults = request.settings, recipe.defaults
+    values: dict[str, Any] = {}
+    resolutions: list[SettingResolution] = []
+
+    def take(name: str, source: ResolutionSource | None = None, value: Any = None) -> None:
+        requested = getattr(asked, name)
+        if source is None:
+            source = "requested" if requested is not None else "recipe_default"
+            value = requested if requested is not None else getattr(defaults, name)
+        values[name] = value
+        resolutions.append(SettingResolution(
+            field=name, source=source, requested=requested, resolved=value,
+        ))
+
+    def issue(code: str, name: str, message: str) -> None:
+        issues.append(ConfigIssue(code=code, message=message, field_path=("settings", name)))
+
+    for name in SETTING_FIELDS:
+        if name in ("epochs", "max_steps"):
+            if asked.epochs is not None and asked.max_steps is not None:
+                if name == "max_steps":
+                    issue("invalid_value", name, "Set epochs or max_steps, not both")
+                take(name, "requested", getattr(asked, name))
+            elif asked.epochs is not None or asked.max_steps is not None:
+                chosen = getattr(asked, name)
+                take(name, "requested" if chosen is not None else "not_applicable", chosen)
+            else:
+                take(name)
+        elif name == "eval_every_steps":
+            if request.validation_dataset is None:
+                if asked.eval_every_steps is not None:
+                    issue("invalid_value", name, "Evaluation cadence requires a validation dataset")
+                take(name, "not_applicable", None)
+            else:
+                take(name)
+        else:
+            take(name)
+
+    if values["quantization"] not in recipe.allowed_quantization:
+        issue("unsupported_setting", "quantization",
+              f"Quantization {values['quantization']} is not supported by {recipe.recipe_id}")
+    if values["max_seq_length"] > recipe.max_seq_length_limit:
+        issue("unsupported_setting", "max_seq_length",
+              f"Sequence length is limited to {recipe.max_seq_length_limit} for {recipe.recipe_id}")
+    if values["packing"] and not recipe.supports_packing:
+        issue("unsupported_setting", "packing",
+              f"Packing has not been verified with loss masking for {recipe.recipe_id}")
+    if issues:
+        raise SftConfigError(issues)
+
+    settings = SftSettings.model_validate(values)
+    draft: dict[str, Any] = dict(
+        schema_version=1,
+        method=request.method,
+        request_sha256=_canonical_sha256(request.model_dump(mode="json")),
+        recipe=recipe,
+        train_dataset=request.train_dataset,
+        validation_dataset=request.validation_dataset,
+        settings=settings,
+        effective_batch_size=settings.per_device_batch_size * settings.gradient_accumulation_steps,
+        precision=None,
+        resolutions=tuple(resolutions),
+    )
+    return _with_fingerprint(draft)
+
+
+def finalize_precision(config: ResolvedSftConfig, precision: Precision) -> ResolvedSftConfig:
+    """Record the precision chosen by worker preflight. This changes the fingerprint."""
+    if config.precision is not None:
+        raise ValueError("Precision has already been resolved")
+    draft = dict(config)
+    draft["precision"] = precision
+    draft["resolutions"] = config.resolutions + (SettingResolution(
+        field="precision", source="hardware", resolved=precision,
+    ),)
+    del draft["config_sha256"]
+    return _with_fingerprint(draft)
+
+
+def _with_fingerprint(draft: dict[str, Any]) -> ResolvedSftConfig:
+    unsigned = ResolvedSftConfig.model_construct(**draft, config_sha256="0" * 64)
+    return ResolvedSftConfig.model_validate({**draft, "config_sha256": unsigned.fingerprint()})
+
+
+# ==================== Run states and events ====================
+
+
+def check_transition(from_state: RunState | None, to_state: RunState) -> None:
+    """Raise `invalid_transition` unless the run may move between these states."""
+    if to_state not in ALLOWED_TRANSITIONS[from_state]:
+        raise PydanticCustomError(
+            "invalid_transition",
+            "A run cannot move from {from_state} to {to_state}",
+            {"from_state": str(from_state), "to_state": to_state},
+        )
+
+
+ConnectionHealth = Literal["connected", "stale", "disconnected"]
+
+
+class WorkerContact(_Contract):
+    """Worker connectivity, tracked separately from run state."""
+
+    worker_id: NonBlank
+    health: ConnectionHealth
+    last_contact_at: AwareDatetime
+
+
+class RunError(_Contract):
+    code: Literal[
+        "config_invalid",
+        "dataset_unavailable",
+        "dataset_checksum_mismatch",
+        "out_of_memory",
+        "worker_disconnected",
+        "runtime_error",
+        "artifact_invalid",
+        "cancelled_by_user",
+    ]
+    message: NonBlank
+    retryable: bool
+
+
+class StateChanged(_Contract):
+    type: Literal["state_changed"]
+    from_state: RunState | None
+    to_state: RunState
+    error: RunError | None = None
+
+    @model_validator(mode="after")
+    def check_change(self) -> Self:
+        check_transition(self.from_state, self.to_state)
+        needs_error = self.to_state in ("failed", "interrupted")
+        allows_error = needs_error or self.to_state == "cancelled"
+        if needs_error and self.error is None:
+            raise ValueError(f"A transition to {self.to_state} needs an error")
+        if self.error is not None and not allows_error:
+            raise ValueError(f"A transition to {self.to_state} cannot carry an error")
+        return self
+
+
+class MetricPoint(_Contract):
+    type: Literal["metric"]
+    step: NonNegativeInt
+    epoch: NonNegativeFloat
+    loss: NonNegativeFloat | None = None
+    eval_loss: NonNegativeFloat | None = None
+    learning_rate: NonNegativeFloat | None = None
+    grad_norm: NonNegativeFloat | None = None
+    supervised_tokens: NonNegativeInt | None = None
+    peak_vram_mib: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def require_measurement(self) -> Self:
+        measured = ("loss", "eval_loss", "learning_rate", "grad_norm", "supervised_tokens", "peak_vram_mib")
+        if all(getattr(self, name) is None for name in measured):
+            raise ValueError("A metric event needs at least one measurement")
+        return self
+
+
+class LogLine(_Contract):
+    type: Literal["log"]
+    stream: Literal["stdout", "stderr", "system"]
+    text: str
+
+
+class CheckpointSaved(_Contract):
+    type: Literal["checkpoint_saved"]
+    checkpoint_id: NonBlank
+    global_step: PositiveInt
+    manifest: ArtifactRef
+
+
+class ArtifactReady(_Contract):
+    type: Literal["artifact_ready"]
+    artifact_id: NonBlank
+    manifest: ArtifactRef
+
+
+EventPayload = Annotated[
+    StateChanged | MetricPoint | LogLine | CheckpointSaved | ArtifactReady,
+    Field(discriminator="type"),
+]
+
+
+class RunEvent(_Contract):
+    """One persisted event. `sequence` starts at 1 and increases by 1 per run."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    run_id: NonBlank
+    attempt_id: NonBlank
+    sequence: PositiveInt
+    at: AwareDatetime
+    payload: EventPayload
+
+
+class RunEventSequenceError(ValueError):
+    def __init__(self, code: str, index: int, message: str):
+        self.code, self.index = code, index
+        super().__init__(f"Event {index}: {message}")
+
+
+PAYLOAD_STATES: Mapping[str, frozenset[RunState]] = {
+    "metric": frozenset({"running", "finalizing"}),
+    "checkpoint_saved": frozenset({"running", "finalizing"}),
+    "artifact_ready": frozenset({"finalizing"}),
+}
+
+
+def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
+    """Check an ordered event log and return the run's current state.
+
+    A new attempt may start only when an interrupted run is queued again, and its ID must
+    never have been used by the run before. Training payloads are accepted only in the
+    states that can produce them. A run succeeds only after its current attempt has
+    announced a ready artifact while finalizing.
+    """
+    state: RunState | None = None
+    attempt: str | None = None
+    used_attempts: set[str] = set()
+    artifact_ready = False
+    for index, event in enumerate(events):
+        if event.run_id != events[0].run_id:
+            raise RunEventSequenceError("run_id_mismatch", index, "Events belong to different runs")
+        if event.sequence != index + 1:
+            raise RunEventSequenceError("sequence_gap", index, "Sequence numbers must be 1, 2, 3, ...")
+        if state in TERMINAL_STATES:
+            raise RunEventSequenceError("event_after_terminal", index, f"The run already {state}")
+        change = event.payload if isinstance(event.payload, StateChanged) else None
+        if state is None and change is None:
+            raise RunEventSequenceError("invalid_transition", index, "The first event must queue the run")
+        starts_attempt = change is not None and change.from_state in (None, "interrupted")
+        if starts_attempt and change.to_state == "queued":
+            if event.attempt_id in used_attempts:
+                raise RunEventSequenceError(
+                    "attempt_not_renewed", index, f"Attempt ID {event.attempt_id} was already used by this run"
+                )
+            attempt = event.attempt_id
+            used_attempts.add(attempt)
+            artifact_ready = False
+        elif event.attempt_id != attempt:
+            raise RunEventSequenceError("attempt_changed", index, "The attempt changed without requeueing")
+        allowed_states = PAYLOAD_STATES.get(event.payload.type)
+        if allowed_states is not None and state not in allowed_states:
+            raise RunEventSequenceError(
+                "payload_not_allowed", index, f"A {event.payload.type} event cannot occur while {state}"
+            )
+        if event.payload.type == "artifact_ready":
+            if artifact_ready:
+                raise RunEventSequenceError("duplicate_artifact", index, "The attempt already has an artifact")
+            artifact_ready = True
+        if change is not None:
+            if change.from_state != state:
+                raise RunEventSequenceError(
+                    "invalid_transition", index, f"Expected a change from {state}, got {change.from_state}"
+                )
+            if change.to_state == "succeeded" and not artifact_ready:
+                raise RunEventSequenceError(
+                    "success_without_artifact", index, "A run succeeds only after its attempt commits an artifact"
+                )
+            state = change.to_state
+    return state
+
+
+# ==================== Checkpoints and model artifacts ====================
+
+ADAPTER_FILES = frozenset({"adapter_config.json", "adapter_model.safetensors"})
+TRAINER_STATE_FILES = frozenset({"optimizer.pt", "scheduler.pt", "trainer_state.json"})
+
+
+class CheckpointManifest(_Contract):
+    """Files saved at one training step and the configuration they belong to."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    checkpoint_id: NonBlank
+    run_id: NonBlank
+    attempt_id: NonBlank
+    global_step: PositiveInt
+    epoch: NonNegativeFloat
+    created_at: AwareDatetime
+    kind: Literal["resumable", "weights_only"]
+    config_sha256: Sha256Digest
+    train_dataset: DatasetVersionRef
+    runtime: RuntimeFingerprint
+    files: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def check_files(self) -> Self:
+        paths = _check_unique_paths(self.files)
+        if missing := ADAPTER_FILES - paths:
+            raise ValueError(f"Checkpoint is missing adapter files: {sorted(missing)}")
+        if self.kind == "resumable":
+            required = TRAINER_STATE_FILES | {"rng_state.pth"}
+            missing = required - paths
+            if missing:
+                raise ValueError(f"A resumable checkpoint is missing: {sorted(missing)}")
+        return self
+
+
+def same_runtime(a: RuntimeFingerprint, b: RuntimeFingerprint) -> bool:
+    """Whether two runtimes can share optimizer, scheduler, and RNG state.
+
+    GPU model and driver may differ; bitwise reproduction across hardware is not promised.
+    """
+    digests_match = a.image_digest is None or b.image_digest is None or a.image_digest == b.image_digest
+    return a.runtime_id == b.runtime_id and a.packages == b.packages and digests_match
+
+
+def can_resume(checkpoint: CheckpointManifest, config: ResolvedSftConfig, worker: RuntimeFingerprint) -> bool:
+    """Resume only an exact match. Anything else is a new run from the adapter weights.
+
+    The checkpoint must match the finalized config and training dataset.
+    Its runtime must satisfy the recipe's runtime ID and match the worker's runtime.
+    """
+    return (
+        checkpoint.kind == "resumable"
+        and config.precision is not None
+        and checkpoint.config_sha256 == config.config_sha256
+        and checkpoint.train_dataset == config.train_dataset
+        and checkpoint.runtime.runtime_id == config.recipe.runtime_id
+        and same_runtime(checkpoint.runtime, worker)
+    )
+
+
+class TrainingMetrics(_Contract):
+    global_steps: PositiveInt
+    supervised_tokens: PositiveInt
+    final_train_loss: NonNegativeFloat
+    final_eval_loss: NonNegativeFloat | None = None
+    peak_vram_mib: PositiveInt | None = None
+
+
+class ReloadVerification(_Contract):
+    """Evidence that the saved files load cleanly and generate before the artifact is ready."""
+
+    verified_at: AwareDatetime
+    method: Literal["clean_reload_generate"]
+    passed: Literal[True]
+    prompt_sha256: Sha256Digest
+    output_sha256: Sha256Digest
+
+
+class ModelArtifactManifest(_Contract):
+    """A ready LoRA adapter, everything needed to load it, and how it was produced."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    artifact_id: NonBlank
+    kind: Literal["lora_adapter"]
+    run_id: NonBlank
+    attempt_id: NonBlank
+    created_at: AwareDatetime
+    resolved_config: ResolvedSftConfig
+    runtime: RuntimeFingerprint
+    metrics: TrainingMetrics
+    verification: ReloadVerification
+    files: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
+
+    @property
+    def base_model(self) -> BaseModelRef:
+        return self.resolved_config.recipe.base_model
+
+    @model_validator(mode="after")
+    def check_artifact(self) -> Self:
+        paths = _check_unique_paths(self.files)
+        if missing := ADAPTER_FILES - paths:
+            raise ValueError(f"Adapter artifact is missing: {sorted(missing)}")
+        for path in paths:
+            *directories, name = path.split("/")
+            nested_checkpoint = any(part.startswith("checkpoint-") for part in directories)
+            if nested_checkpoint or name in TRAINER_STATE_FILES or name.startswith("rng_state"):
+                raise ValueError(f"Training state does not belong in a model artifact: {path}")
+        if self.resolved_config.precision is None:
+            raise ValueError("A trained artifact needs a resolved precision")
+        if (self.resolved_config.validation_dataset is None) != (self.metrics.final_eval_loss is None):
+            raise ValueError("Final evaluation loss is required exactly when a validation dataset was used")
+        if self.runtime.runtime_id != self.resolved_config.recipe.runtime_id:
+            raise ValueError("The artifact was produced by a different runtime than the recipe requires")
+        return self

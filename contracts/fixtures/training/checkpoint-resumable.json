@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "checkpoint_id": "ckpt_run_b_32",
+  "run_id": "run_b",
+  "attempt_id": "att_b1",
+  "global_step": 32,
+  "epoch": 1.0,
+  "created_at": "2026-11-28T10:32:00Z",
+  "kind": "resumable",
+  "config_sha256": "6332736ef05ca3a1c3ab6d1d947cc22ec49c28f7a214bbe21b7d896467bfd85d",
+  "train_dataset": {
+    "dataset_id": "ds_support",
+    "version_id": "dsv_support_1",
+    "manifest": {
+      "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+      "size_bytes": 27
+    }
+  },
+  "runtime": {
+    "runtime_id": "mf-train-placeholder",
+    "packages": {
+      "unsloth": "placeholder",
+      "trl": "placeholder",
+      "transformers": "placeholder",
+      "peft": "placeholder",
+      "torch": "placeholder",
+      "datasets": "placeholder"
+    },
+    "cuda_version": "placeholder",
+    "driver_version": "placeholder",
+    "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+    "gpu_memory_mib": 8192,
+    "image_digest": null
+  },
+  "files": [
+    {
+      "path": "adapter_config.json",
+      "artifact": {
+        "sha256": "f54a3829b5a600b9233e7250146a06120fff58f756629c3128b40d8fce03fdc2",
+        "size_bytes": 41
+      }
+    },
+    {
+      "path": "adapter_model.safetensors",
+      "artifact": {
+        "sha256": "9ab5ea93cfe5a5452d0e8fe65d52faf17031d255c3fc5d92b71c05fe124a1482",
+        "size_bytes": 47
+      }
+    },
+    {
+      "path": "optimizer.pt",
+      "artifact": {
+        "sha256": "b145a9757f2f7d5b4deadc186b36e3faf11fb0cd8dbf0062696165b3638f66ee",
+        "size_bytes": 34
+      }
+    },
+    {
+      "path": "scheduler.pt",
+      "artifact": {
+        "sha256": "be74b6aaad275529c706c0594ce89c1fab982179876563481271af04194964d0",
+        "size_bytes": 34
+      }
+    },
+    {
+      "path": "rng_state.pth",
+      "artifact": {
+        "sha256": "8c2e8be57c84c241b3fb18e47543e0e48bcb99951e4303faa7c79c6f941e1b01",
+        "size_bytes": 35
+      }
+    },
+    {
+      "path": "trainer_state.json",
+      "artifact": {
+        "sha256": "8ad3ab2f0a907c0b45509e396974498569b765be2247bf00f55c9bf1f5db03e8",
+        "size_bytes": 40
+      }
+    }
+  ]
+}

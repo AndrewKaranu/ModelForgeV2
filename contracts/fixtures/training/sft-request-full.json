@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "method": "sft_lora",
+  "recipe": {
+    "recipe_id": "llama-3.2-1b-instruct-qlora",
+    "recipe_version": 1
+  },
+  "train_dataset": {
+    "dataset_id": "ds_support",
+    "version_id": "dsv_support_1",
+    "manifest": {
+      "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+      "size_bytes": 27
+    }
+  },
+  "validation_dataset": {
+    "dataset_id": "ds_support_heldout",
+    "version_id": "dsv_heldout_1",
+    "manifest": {
+      "sha256": "17904402ea6dcdecdd99f75441a24c5ac7e8075923f1efbf2d8eacf9c3cce918",
+      "size_bytes": 32
+    }
+  },
+  "settings": {
+    "max_steps": 96,
+    "learning_rate": 0.0001,
+    "per_device_batch_size": 2,
+    "gradient_accumulation_steps": 4,
+    "warmup_steps": 10,
+    "lora_r": 32,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "quantization": "4bit",
+    "max_seq_length": 2048,
+    "seed": 7,
+    "loss_target": "assistant_only",
+    "packing": false,
+    "eval_every_steps": 32,
+    "save_every_steps": 32,
+    "keep_checkpoints": 3
+  },
+  "output_label": "support-assistant-r32",
+  "acknowledge_unverified_recipe": true
+}
