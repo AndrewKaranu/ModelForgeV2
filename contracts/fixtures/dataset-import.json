@@ -1,0 +1,327 @@
+{
+  "validating": {
+    "import_id": "import-1",
+    "state": "validating"
+  },
+  "ready": {
+    "import_id": "import-1",
+    "state": "ready",
+    "source": {
+      "source_id": "source-1",
+      "filename": "mf-001b-mixed-conversations.jsonl",
+      "format": "messages_jsonl",
+      "artifact": {
+        "sha256": "ba9274c51ef0f4541728a90217572c43138530e460098052c19d9784aac366d8",
+        "size_bytes": 1586
+      }
+    },
+    "validation": {
+      "total_rows": 5,
+      "accepted_rows": 2,
+      "rejected_rows": 3
+    },
+    "expires_at": "2026-11-29T15:00:00Z"
+  },
+  "failed": {
+    "import_id": "import-2",
+    "state": "failed",
+    "error": {
+      "code": "ambiguous_format",
+      "message": "Select Messages JSONL or Alpaca JSONL and upload again."
+    }
+  },
+  "acceptedPage": {
+    "rows": [
+      {
+        "status": "accepted",
+        "row": {
+          "row_id": "row-1",
+          "source": {
+            "source_id": "source-1",
+            "line_number": 1
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "What is the return window for a desk lamp?"
+            },
+            {
+              "role": "assistant",
+              "content": "You have 30 days from delivery.",
+              "tool_calls": []
+            },
+            {
+              "role": "user",
+              "content": "Can I return it in store?"
+            },
+            {
+              "role": "assistant",
+              "content": "Yes. Bring the lamp and your order receipt.",
+              "tool_calls": []
+            }
+          ],
+          "tools": []
+        }
+      },
+      {
+        "status": "accepted",
+        "row": {
+          "row_id": "row-2",
+          "source": {
+            "source_id": "source-1",
+            "line_number": 2
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Where is example order MF-1001?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_order_1",
+                  "name": "lookup_order",
+                  "arguments": {
+                    "order_id": "MF-1001"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "call_order_1",
+              "content": "{\"status\":\"shipped\"}"
+            },
+            {
+              "role": "assistant",
+              "content": "Example order MF-1001 has shipped.",
+              "tool_calls": []
+            }
+          ],
+          "tools": [
+            {
+              "name": "lookup_order",
+              "description": "Find the status of an example order.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "order_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "order_id"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "next_offset": null
+  },
+  "rejectedPage": {
+    "rows": [
+      {
+        "status": "rejected",
+        "row": {
+          "source": {
+            "source_id": "source-1",
+            "line_number": 3
+          },
+          "issues": [
+            {
+              "code": "missing_assistant_response",
+              "message": "This row needs an assistant response.",
+              "field_path": []
+            }
+          ],
+          "raw_text": "{\"messages\":[{\"role\":\"user\",\"content\":\"Can I exchange a desk lamp?\"}]}"
+        }
+      },
+      {
+        "status": "rejected",
+        "row": {
+          "source": {
+            "source_id": "source-1",
+            "line_number": 4
+          },
+          "issues": [
+            {
+              "code": "unmatched_tool_result",
+              "message": "Tool result call_unknown has no matching call.",
+              "field_path": []
+            }
+          ],
+          "raw_text": "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup_order\",\"description\":\"Find the status of an example order.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"order_id\":{\"type\":\"string\"}},\"required\":[\"order_id\"]}}}],\"messages\":[{\"role\":\"user\",\"content\":\"Where is example order MF-1002?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_order_2\",\"type\":\"function\",\"function\":{\"name\":\"lookup_order\",\"arguments\":\"{\\\"order_id\\\":\\\"MF-1002\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call_unknown\",\"content\":\"{\\\"status\\\":\\\"shipped\\\"}\"},{\"role\":\"assistant\",\"content\":\"Example order MF-1002 has shipped.\"}]}"
+        }
+      },
+      {
+        "status": "rejected",
+        "row": {
+          "source": {
+            "source_id": "source-1",
+            "line_number": 5
+          },
+          "issues": [
+            {
+              "code": "invalid_json",
+              "message": "This line is not valid JSON.",
+              "field_path": []
+            }
+          ],
+          "raw_text": "{\"messages\":"
+        }
+      }
+    ],
+    "next_offset": null
+  },
+  "publishRequest": {
+    "name": "Returns",
+    "allow_excluded_rows": true
+  },
+  "publishedVersion": {
+    "schema_version": 1,
+    "dataset_id": "returns",
+    "version_id": "returns-v1",
+    "version_number": 1,
+    "parent_version_id": null,
+    "name": "Returns",
+    "created_at": "2026-11-28T15:00:00Z",
+    "sources": [
+      {
+        "source_id": "source-1",
+        "filename": "mf-001b-mixed-conversations.jsonl",
+        "format": "messages_jsonl",
+        "artifact": {
+          "sha256": "ba9274c51ef0f4541728a90217572c43138530e460098052c19d9784aac366d8",
+          "size_bytes": 1586
+        }
+      }
+    ],
+    "shards": [
+      {
+        "artifact": {
+          "sha256": "669ae1edd7068730ee2285b72ef0fa27c3125c495fde0bd19fcf09170ba59f0e",
+          "size_bytes": 1017
+        },
+        "row_count": 2
+      }
+    ],
+    "validation": {
+      "total_rows": 5,
+      "accepted_rows": 2,
+      "rejected_rows": 3
+    },
+    "rejection_report": {
+      "sha256": "09ad6fabb7f6117db04e149a37b08c2a39b92a2ed0cd44140f1c9cb5f323cef7",
+      "size_bytes": 1333
+    }
+  },
+  "datasets": {
+    "datasets": [
+      {
+        "dataset_id": "returns",
+        "name": "Returns",
+        "latest_version_id": "returns-v1"
+      }
+    ],
+    "next_offset": null
+  },
+  "versionRows": {
+    "rows": [
+      {
+        "row_id": "row-1",
+        "source": {
+          "source_id": "source-1",
+          "line_number": 1
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is the return window for a desk lamp?"
+          },
+          {
+            "role": "assistant",
+            "content": "You have 30 days from delivery.",
+            "tool_calls": []
+          },
+          {
+            "role": "user",
+            "content": "Can I return it in store?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes. Bring the lamp and your order receipt.",
+            "tool_calls": []
+          }
+        ],
+        "tools": []
+      },
+      {
+        "row_id": "row-2",
+        "source": {
+          "source_id": "source-1",
+          "line_number": 2
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": "Where is example order MF-1001?"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_order_1",
+                "name": "lookup_order",
+                "arguments": {
+                  "order_id": "MF-1001"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_order_1",
+            "content": "{\"status\":\"shipped\"}"
+          },
+          {
+            "role": "assistant",
+            "content": "Example order MF-1001 has shipped.",
+            "tool_calls": []
+          }
+        ],
+        "tools": [
+          {
+            "name": "lookup_order",
+            "description": "Find the status of an example order.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "order_id"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "next_offset": null
+  },
+  "confirmExclusion": {
+    "code": "exclusion_confirmation_required",
+    "message": "Confirm saving the two valid rows and excluding three invalid rows."
+  },
+  "saveFailed": {
+    "code": "save_failed",
+    "message": "The dataset could not be saved. Retry using the same attempt."
+  }
+}

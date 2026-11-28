@@ -26,6 +26,7 @@ def _non_blank(value: str) -> str:
 
 NonBlank = Annotated[str, AfterValidator(_non_blank)]
 Sha256Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+DatasetFormat = Literal["messages_jsonl", "alpaca_jsonl"]
 type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | bool | int | FiniteFloat | None
 
 
@@ -47,7 +48,7 @@ class ArtifactRef(_Contract):
 class DatasetSource(_Contract):
     source_id: NonBlank
     filename: NonBlank
-    format: Literal["messages_jsonl", "alpaca_jsonl"]
+    format: DatasetFormat
     artifact: ArtifactRef
 
 
