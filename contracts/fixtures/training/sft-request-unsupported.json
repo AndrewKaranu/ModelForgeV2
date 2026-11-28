@@ -1,0 +1,57 @@
+{
+  "request": {
+    "schema_version": 1,
+    "method": "sft_lora",
+    "recipe": {
+      "recipe_id": "llama-3.2-1b-instruct-qlora",
+      "recipe_version": 1
+    },
+    "train_dataset": {
+      "dataset_id": "ds_support",
+      "version_id": "dsv_support_1",
+      "manifest": {
+        "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+        "size_bytes": 27
+      }
+    },
+    "acknowledge_unverified_recipe": false,
+    "settings": {
+      "quantization": "none",
+      "max_seq_length": 8192,
+      "packing": true
+    }
+  },
+  "expected_issues": [
+    {
+      "code": "unverified_recipe_not_acknowledged",
+      "message": "This recipe has not been verified; acknowledge it to continue",
+      "field_path": [
+        "acknowledge_unverified_recipe"
+      ]
+    },
+    {
+      "code": "unsupported_setting",
+      "message": "Quantization none is not supported by llama-3.2-1b-instruct-qlora",
+      "field_path": [
+        "settings",
+        "quantization"
+      ]
+    },
+    {
+      "code": "unsupported_setting",
+      "message": "Sequence length is limited to 4096 for llama-3.2-1b-instruct-qlora",
+      "field_path": [
+        "settings",
+        "max_seq_length"
+      ]
+    },
+    {
+      "code": "unsupported_setting",
+      "message": "Packing has not been verified with loss masking for llama-3.2-1b-instruct-qlora",
+      "field_path": [
+        "settings",
+        "packing"
+      ]
+    }
+  ]
+}

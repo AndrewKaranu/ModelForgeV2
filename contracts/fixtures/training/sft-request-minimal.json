@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "method": "sft_lora",
+  "recipe": {
+    "recipe_id": "llama-3.2-1b-instruct-qlora",
+    "recipe_version": 1
+  },
+  "train_dataset": {
+    "dataset_id": "ds_support",
+    "version_id": "dsv_support_1",
+    "manifest": {
+      "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+      "size_bytes": 27
+    }
+  },
+  "acknowledge_unverified_recipe": true
+}

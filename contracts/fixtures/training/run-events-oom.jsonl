@@ -1,0 +1,5 @@
+{"schema_version":1,"run_id":"run_c","attempt_id":"att_c1","sequence":1,"at":"2026-11-28T10:00:00Z","payload":{"type":"state_changed","from_state":null,"to_state":"queued","error":null}}
+{"schema_version":1,"run_id":"run_c","attempt_id":"att_c1","sequence":2,"at":"2026-11-28T10:00:30Z","payload":{"type":"state_changed","from_state":"queued","to_state":"validating","error":null}}
+{"schema_version":1,"run_id":"run_c","attempt_id":"att_c1","sequence":3,"at":"2026-11-28T10:01:00Z","payload":{"type":"state_changed","from_state":"validating","to_state":"running","error":null}}
+{"schema_version":1,"run_id":"run_c","attempt_id":"att_c1","sequence":4,"at":"2026-11-28T10:01:30Z","payload":{"type":"metric","step":4,"epoch":0.125,"loss":2.41,"eval_loss":null,"learning_rate":null,"grad_norm":null,"supervised_tokens":null,"peak_vram_mib":8010}}
+{"schema_version":1,"run_id":"run_c","attempt_id":"att_c1","sequence":5,"at":"2026-11-28T10:02:00Z","payload":{"type":"state_changed","from_state":"running","to_state":"failed","error":{"code":"out_of_memory","message":"CUDA ran out of memory at step 5 with batch 4 and 4096-token sequences","retryable":false}}}

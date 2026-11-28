@@ -1,0 +1,352 @@
+import json
+import runpy
+from itertools import product
+from pathlib import Path
+from unittest import TestCase
+
+from pydantic import ValidationError
+
+from modelforge.dataset_contracts import ArtifactRef
+from modelforge.training_contracts import (
+    ALLOWED_TRANSITIONS,
+    TERMINAL_STATES,
+    CheckpointManifest,
+    ModelArtifactManifest,
+    ModelRecipe,
+    ResolvedSftConfig,
+    RunEvent,
+    RunEventSequenceError,
+    SETTING_FIELDS,
+    SftConfigError,
+    SftRequest,
+    can_resume,
+    check_transition,
+    finalize_precision,
+    parse_sft_request,
+    resolve_sft_request,
+    validate_run_events,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "contracts" / "fixtures" / "training"
+STATES = [s for s in ALLOWED_TRANSITIONS if s is not None]
+
+
+def text(name):
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def load(name):
+    return json.loads(text(name))
+
+
+def events(name):
+    return [RunEvent.model_validate_json(line) for line in text(name).splitlines()]
+
+
+class TrainingFixtureTests(TestCase):
+    def test_fixtures_match_the_generator(self):
+        generated = runpy.run_path(str(ROOT / "scripts" / "generate_training_fixtures.py"))["build_fixtures"]()
+        self.assertEqual(sorted(generated), sorted(p.name for p in FIXTURES.iterdir()))
+        for name, expected in generated.items():
+            with self.subTest(fixture=name):
+                self.assertEqual(text(name), expected)
+
+    def test_documents_round_trip_byte_for_byte(self):
+        models = {
+            "recipe-llama32-1b-qlora.json": ModelRecipe,
+            "resolved-config.json": ResolvedSftConfig,
+            "checkpoint-resumable.json": CheckpointManifest,
+            "checkpoint-weights-only.json": CheckpointManifest,
+            "model-artifact.json": ModelArtifactManifest,
+        }
+        for name, model in models.items():
+            with self.subTest(fixture=name):
+                parsed = model.model_validate_json(text(name))
+                self.assertEqual(parsed.model_dump_json(indent=2) + "\n", text(name))
+                self.assertEqual(model.model_validate_json(parsed.model_dump_json()), parsed)
+
+    def test_run_event_logs_round_trip_and_reach_their_states(self):
+        expected = {
+            "run-events-succeeded.jsonl": "succeeded",
+            "run-events-oom.jsonl": "failed",
+            "run-events-interrupted.jsonl": "running",
+        }
+        for name, state in expected.items():
+            with self.subTest(fixture=name):
+                log = events(name)
+                self.assertEqual("".join(e.model_dump_json() + "\n" for e in log), text(name))
+                self.assertEqual(validate_run_events(log), state)
+
+    def test_event_references_match_the_manifest_bytes(self):
+        ready = [e.payload for e in events("run-events-succeeded.jsonl") if e.payload.type == "artifact_ready"]
+        self.assertEqual(ready[0].manifest, ArtifactRef.from_bytes(text("model-artifact.json").encode()))
+        saved = [e.payload for e in events("run-events-interrupted.jsonl") if e.payload.type == "checkpoint_saved"]
+        self.assertEqual(saved[0].manifest, ArtifactRef.from_bytes(text("checkpoint-resumable.json").encode()))
+
+    def test_failure_and_interruption_carry_typed_errors(self):
+        failed = events("run-events-oom.jsonl")[-1].payload
+        self.assertEqual((failed.to_state, failed.error.code, failed.error.retryable),
+                         ("failed", "out_of_memory", False))
+        log = events("run-events-interrupted.jsonl")
+        cut = next(e.payload for e in log if e.payload.type == "state_changed" and e.payload.to_state == "interrupted")
+        self.assertEqual((cut.error.code, cut.error.retryable), ("worker_disconnected", True))
+        self.assertEqual(sorted({e.attempt_id for e in log}), ["att_b1", "att_b2"])
+
+
+class ResolutionTests(TestCase):
+    def setUp(self):
+        self.recipe = ModelRecipe.model_validate_json(text("recipe-llama32-1b-qlora.json"))
+        self.recipes = {self.recipe.recipe_id: self.recipe}
+
+    def resolve(self, payload):
+        return resolve_sft_request(parse_sft_request(json.dumps(payload)), self.recipes)
+
+    def issues(self, payload):
+        with self.assertRaises(SftConfigError) as raised:
+            self.resolve(payload)
+        return [(i.code, i.field_path) for i in raised.exception.issues]
+
+    def test_minimal_request_takes_every_value_from_the_recipe(self):
+        config = self.resolve(load("sft-request-minimal.json"))
+        # Without a validation dataset the recipe's evaluation cadence does not apply.
+        self.assertEqual(config.settings, self.recipe.defaults.model_copy(update={"eval_every_steps": None}))
+        sources = {r.field: r.source for r in config.resolutions}
+        self.assertEqual(sources.pop("eval_every_steps"), "not_applicable")
+        self.assertEqual(set(sources.values()), {"recipe_default"})
+        self.assertIsNone(config.settings.eval_every_steps)
+        self.assertIsNone(config.precision)
+        self.assertEqual(config.effective_batch_size, 8)
+
+    def test_full_request_records_requested_values_and_hardware_precision(self):
+        config = finalize_precision(self.resolve(load("sft-request-full.json")), "bf16")
+        self.assertEqual(config, ResolvedSftConfig.model_validate_json(text("resolved-config.json")))
+        by_field = {r.field: r for r in config.resolutions}
+        self.assertEqual([r.field for r in config.resolutions], [*SETTING_FIELDS, "precision"])
+        self.assertEqual((by_field["max_steps"].source, by_field["max_steps"].resolved), ("requested", 96))
+        self.assertEqual(by_field["epochs"].source, "not_applicable")
+        self.assertEqual(by_field["precision"].source, "hardware")
+        with self.assertRaises(ValueError):
+            finalize_precision(config, "fp16")
+
+    def test_fingerprint_ignores_key_order_and_default_vs_explicit(self):
+        minimal = load("sft-request-minimal.json")
+        reordered = dict(reversed(list(minimal.items())))
+        explicit = {**minimal, "settings": {"lora_r": self.recipe.defaults.lora_r}}
+        hashes = {self.resolve(p).config_sha256 for p in (minimal, reordered, explicit)}
+        self.assertEqual(len(hashes), 1)
+        changed = {**minimal, "settings": {"lora_r": 64}}
+        self.assertNotIn(self.resolve(changed).config_sha256, hashes)
+
+    def test_precision_changes_the_fingerprint(self):
+        config = self.resolve(load("sft-request-minimal.json"))
+        self.assertNotEqual(finalize_precision(config, "bf16").config_sha256, config.config_sha256)
+
+    def test_rejected_fixtures_report_their_expected_issues(self):
+        for name in ("sft-request-unknown-field.json", "sft-request-unsupported.json"):
+            with self.subTest(fixture=name):
+                fixture = load(name)
+                expected = [(i["code"], tuple(i["field_path"])) for i in fixture["expected_issues"]]
+                self.assertEqual(self.issues(fixture["request"]), expected)
+
+    def test_unknown_fields_are_rejected_at_every_level(self):
+        minimal = load("sft-request-minimal.json")
+        cases = {
+            "top": ({**minimal, "use_qlora": True}, ("use_qlora",)),
+            "settings": ({**minimal, "settings": {"target_modules": ["q_proj"]}}, ("settings", "target_modules")),
+            "nested": ({**minimal, "recipe": {**minimal["recipe"], "branch": "main"}}, ("recipe", "branch")),
+        }
+        for label, (payload, path) in cases.items():
+            with self.subTest(level=label):
+                self.assertEqual(self.issues(payload), [("unknown_setting", path)])
+
+    def test_invalid_values_and_combinations(self):
+        minimal = load("sft-request-minimal.json")
+        cases = [
+            ({"epochs": 1, "max_steps": 10}, ("settings", "max_steps")),
+            ({"eval_every_steps": 10}, ("settings", "eval_every_steps")),
+            ({"learning_rate": 0}, ("settings", "learning_rate")),
+            ({"lora_dropout": 1.0}, ("settings", "lora_dropout")),
+            ({"keep_checkpoints": 0}, ("settings", "keep_checkpoints")),
+            ({"loss_target": "all_tokens"}, ("settings", "loss_target")),
+        ]
+        for settings, path in cases:
+            with self.subTest(settings=settings):
+                self.assertEqual(self.issues({**minimal, "settings": settings}), [("invalid_value", path)])
+
+    def test_unsupported_values_are_reported_together_and_never_clamped(self):
+        minimal = load("sft-request-minimal.json")
+        issues = self.issues({**minimal, "settings": {"max_seq_length": 4097, "packing": True}})
+        self.assertEqual(issues, [
+            ("unsupported_setting", ("settings", "max_seq_length")),
+            ("unsupported_setting", ("settings", "packing")),
+        ])
+        at_limit = self.resolve({**minimal, "settings": {"max_seq_length": 4096}})
+        self.assertEqual(at_limit.settings.max_seq_length, 4096)
+
+    def test_recipe_lookup_and_acknowledgement(self):
+        minimal = load("sft-request-minimal.json")
+        self.assertEqual(self.issues({**minimal, "recipe": {"recipe_id": "nope", "recipe_version": 1}}),
+                         [("recipe_not_found", ("recipe", "recipe_id"))])
+        self.assertEqual(self.issues({**minimal, "recipe": {**minimal["recipe"], "recipe_version": 2}}),
+                         [("recipe_version_mismatch", ("recipe", "recipe_version"))])
+        self.assertEqual(self.issues({**minimal, "acknowledge_unverified_recipe": False}),
+                         [("unverified_recipe_not_acknowledged", ("acknowledge_unverified_recipe",))])
+        verified = self.recipe.model_copy(update={"status": "verified"})
+        config = resolve_sft_request(
+            parse_sft_request(json.dumps({**minimal, "acknowledge_unverified_recipe": False})),
+            {verified.recipe_id: verified},
+        )
+        self.assertEqual(config.recipe.status, "verified")
+
+    def test_validation_dataset_cannot_be_the_training_version(self):
+        minimal = load("sft-request-minimal.json")
+        with self.assertRaises(ValidationError) as raised:
+            SftRequest.model_validate_json(json.dumps({**minimal, "validation_dataset": minimal["train_dataset"]}))
+        self.assertEqual(raised.exception.errors()[0]["type"], "validation_overlaps_training")
+
+    def test_base_model_needs_an_exact_commit(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        for revision in ("main", "v1.0", "0" * 39, "A" * 40):
+            with self.subTest(revision=revision), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "base_model": {**raw["base_model"], "revision": revision}}))
+
+    def test_recipe_defaults_must_fit_the_recipe(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        for change in ({"quantization": "none"}, {"max_seq_length": 8192}, {"packing": True}, {"max_steps": 10}):
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "defaults": {**raw["defaults"], **change}}))
+
+    def test_hand_edited_resolved_config_is_rejected(self):
+        raw = load("resolved-config.json")
+        edits = [
+            {"settings": {**raw["settings"], "lora_r": 8}},
+            {"effective_batch_size": 16},
+            {"resolutions": raw["resolutions"][:-1]},
+            {"validation_dataset": None},
+        ]
+        for edit in edits:
+            with self.subTest(edit=list(edit)), self.assertRaises(ValidationError):
+                ResolvedSftConfig.model_validate_json(json.dumps({**raw, **edit}))
+
+
+class RunStateTests(TestCase):
+    def test_transition_table(self):
+        for from_state, to_state in product([None, *STATES], STATES):
+            allowed = to_state in ALLOWED_TRANSITIONS[from_state]
+            with self.subTest(change=(from_state, to_state)):
+                if allowed:
+                    check_transition(from_state, to_state)
+                else:
+                    with self.assertRaises(ValueError):
+                        check_transition(from_state, to_state)
+        for terminal in TERMINAL_STATES:
+            self.assertEqual(ALLOWED_TRANSITIONS[terminal], frozenset())
+        self.assertEqual(ALLOWED_TRANSITIONS["interrupted"], frozenset({"queued", "failed", "cancelled"}))
+
+    def payload(self, **change):
+        return {"schema_version": 1, "run_id": "r", "attempt_id": "a", "sequence": 1,
+                "at": "2026-11-28T10:00:00+00:00", "payload": change}
+
+    def test_state_change_errors_are_required_or_forbidden(self):
+        error = {"code": "runtime_error", "message": "boom", "retryable": False}
+        bad = [
+            {"type": "state_changed", "from_state": "running", "to_state": "failed"},
+            {"type": "state_changed", "from_state": "running", "to_state": "interrupted"},
+            {"type": "state_changed", "from_state": "finalizing", "to_state": "succeeded", "error": error},
+            {"type": "state_changed", "from_state": "interrupted", "to_state": "succeeded"},
+            {"type": "metric", "step": 1, "epoch": 0.1},
+            {"type": "heartbeat"},
+        ]
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                RunEvent.model_validate_json(json.dumps(self.payload(**change)))
+        cancelled = {"type": "state_changed", "from_state": "running", "to_state": "cancelled"}
+        RunEvent.model_validate_json(json.dumps(self.payload(**cancelled)))
+
+    def test_event_log_ordering_rules(self):
+        log = events("run-events-interrupted.jsonl")
+        requeue = next(i for i, e in enumerate(log) if e.payload.type == "state_changed"
+                       and e.payload.from_state == "interrupted")
+        cases = {
+            "sequence_gap": log[:3] + [log[3].model_copy(update={"sequence": 5})],
+            "run_id_mismatch": log[:2] + [log[2].model_copy(update={"run_id": "other"})],
+            "attempt_not_renewed": log[:requeue] + [log[requeue].model_copy(update={"attempt_id": "att_b1"})],
+            "attempt_changed": log[:2] + [log[2].model_copy(update={"attempt_id": "att_x"})],
+            "invalid_transition": [log[0], log[2].model_copy(update={"sequence": 2})],
+        }
+        for code, sequence in cases.items():
+            with self.subTest(code=code), self.assertRaises(RunEventSequenceError) as raised:
+                validate_run_events(sequence)
+            self.assertEqual(raised.exception.code, code)
+        done = events("run-events-succeeded.jsonl")
+        extra = done[3].model_copy(update={"sequence": len(done) + 1})
+        with self.assertRaises(RunEventSequenceError) as raised:
+            validate_run_events(done + [extra])
+        self.assertEqual(raised.exception.code, "event_after_terminal")
+        with self.assertRaises(RunEventSequenceError):
+            validate_run_events(log[3:])
+
+
+class CheckpointAndArtifactTests(TestCase):
+    def setUp(self):
+        self.config = ResolvedSftConfig.model_validate_json(text("resolved-config.json"))
+        self.resumable = CheckpointManifest.model_validate_json(text("checkpoint-resumable.json"))
+
+    def test_resume_requires_an_exact_match(self):
+        self.assertTrue(can_resume(self.resumable, self.config))
+        weights = CheckpointManifest.model_validate_json(text("checkpoint-weights-only.json"))
+        self.assertFalse(can_resume(weights, self.config))
+        other_config = self.resumable.model_copy(update={"config_sha256": "f" * 64})
+        self.assertFalse(can_resume(other_config, self.config))
+        other_data = self.resumable.model_copy(update={
+            "train_dataset": self.resumable.train_dataset.model_copy(update={"version_id": "dsv_support_2"})
+        })
+        self.assertFalse(can_resume(other_data, self.config))
+
+    def test_checkpoint_files_are_complete_and_contained(self):
+        raw = load("checkpoint-resumable.json")
+        drop = lambda name: [f for f in raw["files"] if f["path"] != name]
+        first = raw["files"][0]
+        bad = [
+            drop("optimizer.pt"),
+            drop("rng_state.pth"),
+            drop("adapter_model.safetensors"),
+            raw["files"] + [first],
+            raw["files"] + [{**first, "path": "../secrets.env"}],
+            raw["files"] + [{**first, "path": "/etc/passwd"}],
+            raw["files"] + [{**first, "path": "sub\\file.bin"}],
+            raw["files"] + [{**first, "path": "a//b"}],
+        ]
+        for files in bad:
+            with self.subTest(files=[f["path"] for f in files][-1:]), self.assertRaises(ValidationError):
+                CheckpointManifest.model_validate_json(json.dumps({**raw, "files": files}))
+        weights_only = {**raw, "kind": "weights_only", "files": drop("optimizer.pt")}
+        CheckpointManifest.model_validate_json(json.dumps(weights_only))
+
+    def test_artifact_requires_reload_evidence_and_clean_contents(self):
+        raw = load("model-artifact.json")
+        first = raw["files"][0]
+        bad = [
+            {"verification": None},
+            {"verification": {**raw["verification"], "passed": False}},
+            {"files": raw["files"] + [{**first, "path": "checkpoint-96/optimizer.pt"}]},
+            {"files": raw["files"] + [{**first, "path": "trainer_state.json"}]},
+            {"files": [f for f in raw["files"] if f["path"] != "adapter_config.json"]},
+            {"metrics": {**raw["metrics"], "final_eval_loss": None}},
+            {"runtime": {**raw["runtime"], "runtime_id": "something-else"}},
+            {"resolved_config": {**raw["resolved_config"], "precision": None}},
+            {"kind": "merged_model"},
+        ]
+        for edit in bad:
+            with self.subTest(edit=list(edit)), self.assertRaises(ValidationError):
+                ModelArtifactManifest.model_validate_json(json.dumps({**raw, **edit}))
+        artifact = ModelArtifactManifest.model_validate_json(text("model-artifact.json"))
+        self.assertEqual(artifact.base_model, self.config.recipe.base_model)
+        self.assertEqual(artifact.resolved_config, self.config)
+
+    def test_contracts_are_frozen(self):
+        with self.assertRaises(ValidationError):
+            self.resumable.global_step = 1
+        with self.assertRaises(ValidationError):
+            self.config.settings.lora_r = 1
