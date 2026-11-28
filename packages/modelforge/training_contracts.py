@@ -1,7 +1,6 @@
 """Versioned data shared by SFT requests, training workers, jobs, and run views."""
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from typing import Annotated, Any, Literal, Self
@@ -320,15 +319,15 @@ def _check_resolution(resolution: SettingResolution, config: ResolvedSftConfig) 
         raise ValueError(f"{name} cannot be resolved from {source}")
     if not _same(resolution.resolved, applied):
         raise ValueError(f"The {name} resolution does not match the applied value")
-    if source == "requested" and not _same(resolution.requested, applied):
-        raise ValueError(f"The requested {name} does not match the applied value")
+    if source == "requested" and (applied is None or not _same(resolution.requested, applied)):
+        raise ValueError(f"{name} needs a non-null requested value matching the applied value")
     if source == "recipe_default":
         if resolution.requested is not None:
             raise ValueError(f"{name} was requested, so it cannot come from the recipe default")
         if not _same(applied, getattr(config.recipe.defaults, name)):
             raise ValueError(f"{name} does not match the recipe default")
-    if source == "not_applicable" and applied is not None:
-        raise ValueError(f"{name} is not applicable, so it cannot have a value")
+    if source == "not_applicable" and (applied is not None or resolution.requested is not None):
+        raise ValueError(f"{name} is not applicable, so it cannot have a requested or applied value")
     if source == "hardware" and resolution.requested is not None:
         raise ValueError(f"{name} is chosen by hardware and cannot be requested")
 
@@ -672,8 +671,6 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
 
 ADAPTER_FILES = frozenset({"adapter_config.json", "adapter_model.safetensors"})
 TRAINER_STATE_FILES = frozenset({"optimizer.pt", "scheduler.pt", "trainer_state.json"})
-# The Hugging Face trainer writes rng_state.pth for one process, or rng_state_<rank>.pth per rank.
-RNG_STATE_FILE = re.compile(r"^rng_state(_\d+)?\.pth$")
 
 
 class CheckpointManifest(_Contract):
@@ -698,9 +695,8 @@ class CheckpointManifest(_Contract):
         if missing := ADAPTER_FILES - paths:
             raise ValueError(f"Checkpoint is missing adapter files: {sorted(missing)}")
         if self.kind == "resumable":
-            missing = TRAINER_STATE_FILES - paths
-            if not any(RNG_STATE_FILE.match(p) for p in paths):
-                missing = missing | {"rng_state.pth or rng_state_<rank>.pth"}
+            required = TRAINER_STATE_FILES | {"rng_state.pth"}
+            missing = required - paths
             if missing:
                 raise ValueError(f"A resumable checkpoint is missing: {sorted(missing)}")
         return self
@@ -718,11 +714,12 @@ def same_runtime(a: RuntimeFingerprint, b: RuntimeFingerprint) -> bool:
 def can_resume(checkpoint: CheckpointManifest, config: ResolvedSftConfig, worker: RuntimeFingerprint) -> bool:
     """Resume only an exact match. Anything else is a new run from the adapter weights.
 
-    The config, training dataset, and pinned runtime must all match: the checkpoint's
-    recorded runtime, the runtime the recipe requires, and the candidate worker's runtime.
+    The checkpoint must match the finalized config and training dataset.
+    Its runtime must satisfy the recipe's runtime ID and match the worker's runtime.
     """
     return (
         checkpoint.kind == "resumable"
+        and config.precision is not None
         and checkpoint.config_sha256 == config.config_sha256
         and checkpoint.train_dataset == config.train_dataset
         and checkpoint.runtime.runtime_id == config.recipe.runtime_id

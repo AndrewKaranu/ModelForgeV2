@@ -246,6 +246,8 @@ class ResolutionTests(TestCase):
             "requested mismatch": with_note("lora_r", requested=64),
             "fake default": with_note("lora_r", source="recipe_default", requested=None),
             "not applicable with value": with_note("lora_r", source="not_applicable"),
+            "not applicable with requested value": with_note("epochs", requested=30),
+            "requested value missing": with_note("epochs", source="requested"),
             "precision requested": with_note("precision", requested="fp16"),
             "precision not from hardware": with_note("precision", source="requested", requested="bf16"),
             "int for float": with_note("learning_rate", requested=1, resolved=1),
@@ -390,6 +392,16 @@ class CheckpointAndArtifactTests(TestCase):
         })
         self.assertFalse(can_resume(other_data, self.config, worker))
 
+    def test_resume_requires_finalized_precision(self):
+        recipe = self.config.recipe
+        request = parse_sft_request(text("sft-request-full.json"))
+        draft = resolve_sft_request(request, {recipe.recipe_id: recipe})
+        raw = load("checkpoint-resumable.json")
+        raw["config_sha256"] = draft.config_sha256
+        checkpoint = CheckpointManifest.model_validate_json(json.dumps(raw))
+        self.assertIsNone(draft.precision)
+        self.assertFalse(can_resume(checkpoint, draft, checkpoint.runtime))
+
     def test_resume_requires_the_pinned_runtime(self):
         # Review finding: a checkpoint written by another runtime passed on config and dataset alone.
         worker = self.resumable.runtime
@@ -429,8 +441,15 @@ class CheckpointAndArtifactTests(TestCase):
                 CheckpointManifest.model_validate_json(json.dumps({**raw, "files": files}))
         weights_only = {**raw, "kind": "weights_only", "files": drop("optimizer.pt")}
         CheckpointManifest.model_validate_json(json.dumps(weights_only))
-        per_rank = drop("rng_state.pth") + [{**rng, "path": "rng_state_0.pth"}, {**rng, "path": "rng_state_1.pth"}]
-        CheckpointManifest.model_validate_json(json.dumps({**raw, "files": per_rank}))
+
+    def test_resumable_checkpoint_requires_exact_single_process_rng_file(self):
+        raw = load("checkpoint-resumable.json")
+        rng = next(file for file in raw["files"] if file["path"] == "rng_state.pth")
+        rest = [file for file in raw["files"] if file["path"] != "rng_state.pth"]
+        for names in (("rng_state_1.pth",), ("rng_state_0.pth", "rng_state_1.pth"), ("rng_state.pth\n",)):
+            with self.subTest(names=names), self.assertRaisesRegex(ValidationError, r"missing:.*rng_state\.pth"):
+                files = rest + [{**rng, "path": name} for name in names]
+                CheckpointManifest.model_validate_json(json.dumps({**raw, "files": files}))
 
     def test_artifact_requires_reload_evidence_and_clean_contents(self):
         raw = load("model-artifact.json")

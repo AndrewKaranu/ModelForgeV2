@@ -43,9 +43,9 @@ Loss is computed on assistant turns only (`loss_target: assistant_only`). This i
 
 The fingerprint excludes resolution notes and the request hash. A value set explicitly therefore matches the same value taken from the recipe default. Changing any applied setting, the recipe, a dataset version, or the precision changes the fingerprint. Because the notes are outside the fingerprint, each one is validated on its own:
 - its resolved value must equal the applied value, with the same JSON type
-- a `requested` note must match what was applied
+- a `requested` note must have a non-null requested value that matches what was applied
 - a `recipe_default` note must match the recipe default and have no requested value
-- only `epochs`, `max_steps`, and `eval_every_steps` can be `not_applicable`, and then only with no value
+- only `epochs`, `max_steps`, and `eval_every_steps` can be `not_applicable`. Both the requested and resolved values must be null.
 - only precision comes from `hardware`
 
 ## Run states
@@ -82,9 +82,9 @@ stateDiagram-v2
 
 ## Resume versus restart
 
-`can_resume(checkpoint, config, worker)` is true only for a `resumable` checkpoint whose config fingerprint and training dataset both match exactly. Its recorded runtime must also be the runtime the recipe pins and the same as the candidate worker's: same runtime ID and package versions, and the same image digest when both record one. A different GPU model or driver is allowed. In any other case, a run that starts from earlier weights is a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
+`can_resume(checkpoint, config, worker)` requires precision finalized by worker preflight and a `resumable` checkpoint whose config fingerprint and training dataset both match exactly. The recorded runtime must have the recipe's pinned runtime ID and match the candidate worker's runtime ID, package versions, and image digest when both record one. A different GPU model or driver is allowed. If the resume checks fail, starting from earlier weights creates a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
 
-A resumable checkpoint must contain `optimizer.pt`, `scheduler.pt`, `trainer_state.json`, the adapter files, and RNG state named exactly `rng_state.pth` or `rng_state_<rank>.pth` at the top level.
+Version 1 supports single-process resume. A resumable checkpoint must contain `optimizer.pt`, `scheduler.pt`, `trainer_state.json`, the adapter files, and the exact top-level file `rng_state.pth`.
 
 ## Model artifacts
 
