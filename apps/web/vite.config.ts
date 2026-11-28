@@ -10,6 +10,7 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 5173,
       strictPort: true,
+      fs: { allow: ['.', '../../contracts/fixtures', '../../docs/tasks/fixtures'] },
       proxy: {
         '/api': MODELFORGE_API_ORIGIN || 'http://127.0.0.1:8000',
       },
