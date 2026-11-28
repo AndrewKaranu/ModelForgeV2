@@ -152,7 +152,7 @@
             {
               "code": "unmatched_tool_result",
               "message": "Tool result call_unknown has no matching call.",
-              "field_path": []
+              "field_path": ["messages", 2, "tool_call_id"]
             }
           ],
           "raw_text": "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup_order\",\"description\":\"Find the status of an example order.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"order_id\":{\"type\":\"string\"}},\"required\":[\"order_id\"]}}}],\"messages\":[{\"role\":\"user\",\"content\":\"Where is example order MF-1002?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_order_2\",\"type\":\"function\",\"function\":{\"name\":\"lookup_order\",\"arguments\":\"{\\\"order_id\\\":\\\"MF-1002\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call_unknown\",\"content\":\"{\\\"status\\\":\\\"shipped\\\"}\"},{\"role\":\"assistant\",\"content\":\"Example order MF-1002 has shipped.\"}]}"
@@ -181,6 +181,16 @@
   "publishRequest": {
     "name": "Returns",
     "allow_excluded_rows": true
+  },
+  "alreadyPublished": {
+    "code": "import_already_published",
+    "message": "This import is already published. Open the saved dataset version.",
+    "dataset_id": "returns",
+    "version_id": "returns-v1"
+  },
+  "idempotencyConflict": {
+    "code": "idempotency_conflict",
+    "message": "This key is already associated with different publish inputs."
   },
   "publishedVersion": {
     "schema_version": 1,
@@ -216,8 +226,8 @@
       "rejected_rows": 3
     },
     "rejection_report": {
-      "sha256": "09ad6fabb7f6117db04e149a37b08c2a39b92a2ed0cd44140f1c9cb5f323cef7",
-      "size_bytes": 1333
+      "sha256": "89cc5bf454b1d88c9ae93e3e7f6aed39467fcafad6be4a974d70323b98e83a78",
+      "size_bytes": 1360
     }
   },
   "datasets": {

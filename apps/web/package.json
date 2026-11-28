@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test",
     "typecheck": "tsc --noEmit",
     "build": "vite build"
   },

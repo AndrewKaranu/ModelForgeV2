@@ -34,5 +34,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- apps/web/src/api/generated)"
       - run: npm run typecheck
         working-directory: apps/web
+      - run: npm test
+        working-directory: apps/web
       - run: npm run build
         working-directory: apps/web

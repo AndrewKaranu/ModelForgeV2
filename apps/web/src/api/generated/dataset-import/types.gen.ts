@@ -211,7 +211,7 @@ export type ImportApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'import_already_published' | 'exclusion_confirmation_required' | 'no_valid_rows' | 'idempotency_conflict' | 'dataset_version_not_found' | 'save_failed';
+    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'no_valid_rows' | 'idempotency_conflict' | 'dataset_version_not_found' | 'save_failed';
     /**
      * Message
      */
@@ -311,6 +311,28 @@ export type PublishImportRequest = {
      * Name
      */
     name: string;
+};
+
+/**
+ * PublishedImportError
+ */
+export type PublishedImportError = {
+    /**
+     * Code
+     */
+    code: 'import_already_published';
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Version Id
+     */
+    version_id: string;
 };
 
 /**
@@ -598,9 +620,15 @@ export type PublishDatasetImportErrors = {
      */
     404: ImportApiError;
     /**
+     * Response 409 Publishdatasetimport
+     *
      * Conflict
      */
-    409: ImportApiError;
+    409: ({
+        code: 'dataset_version_not_found' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'import_expired' | 'import_not_found' | 'import_not_ready' | 'invalid_request' | 'no_valid_rows' | 'payload_too_large' | 'save_failed';
+    } & ImportApiError) | ({
+        code: 'import_already_published';
+    } & PublishedImportError);
     /**
      * Gone
      */
@@ -661,9 +689,9 @@ export type DownloadImportRejectionsError = DownloadImportRejectionsErrors[keyof
 
 export type DownloadImportRejectionsResponses = {
     /**
-     * Successful Response
+     * UTF-8 JSON Lines attachment. Each line is a RejectedRow.
      */
-    200: string;
+    200: Blob | File;
 };
 
 export type DownloadImportRejectionsResponse = DownloadImportRejectionsResponses[keyof DownloadImportRejectionsResponses];
@@ -792,9 +820,9 @@ export type DownloadDatasetVersionRejectionsError = DownloadDatasetVersionReject
 
 export type DownloadDatasetVersionRejectionsResponses = {
     /**
-     * Successful Response
+     * UTF-8 JSON Lines attachment. Each line is a RejectedRow.
      */
-    200: string;
+    200: Blob | File;
 };
 
 export type DownloadDatasetVersionRejectionsResponse = DownloadDatasetVersionRejectionsResponses[keyof DownloadDatasetVersionRejectionsResponses];

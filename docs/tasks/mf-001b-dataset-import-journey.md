@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|
 | **Data** | A list of datasets, or an empty state with **Import dataset**. | Start an import. Later, select a saved dataset and choose a version. |
 | **Choose file** | A file picker and supported formats. The filename suggests a dataset name that can be edited. | Pick a local JSONL file to start validation, or change the selection. |
-| **Validate and preview** | Validation progress. Show preliminary counts as such until the whole file has been checked. Once complete, show total, valid, and invalid row counts. | Inspect the preview as it becomes available. Save becomes available after full validation. |
+| **Validate and preview** | Show a loading state while validation runs. Once complete, show total, valid, and invalid row counts and the row preview. | Review the accepted and excluded rows after validation. Save becomes available when at least one row is valid. |
 | **Review rows** | Filters for all, valid, and invalid rows, with source line numbers. Expand a row to see ordered messages, tool calls and results, or a validation reason. | Review valid rows, export a report of invalid rows, or choose a corrected file and run validation again. |
 | **Save dataset** | The dataset name, exactly how many rows will be saved, and how many will be excluded. | For a mixed file, explicitly choose **Save 2 valid rows**. An all-valid file uses **Save dataset**. |
 | **Dataset detail** | A saved confirmation and the immutable version, with its source filename, row counts, import summary, and preview. | Return to Data, then reopen the same version after refreshing or restarting ModelForge. |

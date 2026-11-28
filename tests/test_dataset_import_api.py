@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
 from modelforge.api import create_app
-from modelforge.dataset_contracts import ArtifactRef, DatasetManifest
+from modelforge.dataset_contracts import ArtifactRef, DatasetManifest, RejectedRow
 from modelforge.dataset_import_api import (
+    DatasetImportAlreadyPublished,
     DatasetImportError,
     DatasetImportService,
     DatasetListPage,
@@ -22,6 +23,7 @@ from modelforge.dataset_import_api import (
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = json.loads((ROOT / "contracts/fixtures/dataset-import.json").read_text(encoding="utf-8"))
+REPORT = (ROOT / "contracts/fixtures/rejected-rows.jsonl").read_bytes()
 SOURCE = ROOT / "docs/tasks/fixtures/mf-001b-mixed-conversations.jsonl"
 IMPORT = "/api/datasets/imports/import-1"
 VERSION = "/api/datasets/returns/versions/returns-v1"
@@ -75,12 +77,14 @@ class DatasetImportApiTests(TestCase):
                 self.service.import_rows.assert_awaited_with("import-1", status, 2, 4)
 
         rejects = [entry["row"] for entry in FIXTURE["rejectedPage"]["rows"]]
-        self.service.rejection_report.return_value = [(json.dumps(row) + "\n").encode() for row in rejects]
+        self.service.rejection_report.return_value = REPORT.splitlines(keepends=True)
         response = self.client.get(f"{IMPORT}/rejections")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/x-ndjson")
         self.assertIn("attachment;", response.headers["content-disposition"])
-        self.assertEqual([json.loads(line) for line in response.text.splitlines()], rejects)
+        self.assertEqual(response.content, REPORT)
+        report_rows = [RejectedRow.model_validate_json(line) for line in response.content.splitlines()]
+        self.assertEqual([row.model_dump(mode="json") for row in report_rows], rejects)
 
     def test_save_contract_requires_a_key_and_transmits_explicit_exclusion(self):
         publish = f"{IMPORT}/publish"
@@ -108,6 +112,29 @@ class DatasetImportApiTests(TestCase):
         self.assertEqual(response.json(), FIXTURE["publishedVersion"])
         self.service.publish_import.assert_awaited_with("import-1", PublishImportRequest(**payload), "attempt-2")
 
+    def test_publish_conflicts_distinguish_changed_inputs_from_a_recoverable_version(self):
+        payload = FIXTURE["publishRequest"]
+        manifest = DatasetManifest.model_validate_json(json.dumps(FIXTURE["publishedVersion"]))
+        self.service.dataset_version.return_value = manifest
+        publish = f"{IMPORT}/publish"
+
+        self.service.publish_import.side_effect = DatasetImportError(**FIXTURE["idempotencyConflict"])
+        response = self.client.post(publish, json=payload, headers={"Idempotency-Key": "previous-key"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), FIXTURE["idempotencyConflict"])
+
+        self.service.publish_import.side_effect = DatasetImportAlreadyPublished(manifest.dataset_id, manifest.version_id)
+        response = self.client.post(publish, json=payload, headers={"Idempotency-Key": "fresh-key"})
+        self.assertEqual(response.status_code, 409)
+        recovery = response.json()
+        self.assertEqual(recovery, FIXTURE["alreadyPublished"])
+        self.service.publish_import.assert_awaited_with("import-1", PublishImportRequest(**payload), "fresh-key")
+
+        response = self.client.get(f"/api/datasets/{recovery['dataset_id']}/versions/{recovery['version_id']}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), FIXTURE["publishedVersion"])
+        self.service.import_status.assert_not_awaited()
+
     def test_reopen_uses_exact_version_and_has_no_upload_dependency(self):
         manifest = DatasetManifest.model_validate_json(json.dumps(FIXTURE["publishedVersion"]))
         self.service.list_datasets.return_value = DatasetListPage.model_validate_json(json.dumps(FIXTURE["datasets"]))
@@ -122,12 +149,12 @@ class DatasetImportApiTests(TestCase):
                 self.assertEqual(response.json(), FIXTURE[example])
         self.service.dataset_version.assert_awaited_once_with("returns", "returns-v1")
         self.service.dataset_version_rows.assert_awaited_once_with("returns", "returns-v1", 0, 50)
-        first_rejected = FIXTURE["rejectedPage"]["rows"][0]["row"]
-        self.service.dataset_version_rejections.return_value = [(json.dumps(first_rejected) + "\n").encode()]
+        self.service.dataset_version_rejections.return_value = REPORT.splitlines(keepends=True)
         response = self.client.get(f"{VERSION}/rejections")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/x-ndjson")
-        self.assertEqual(json.loads(response.text), first_rejected)
+        self.assertEqual(response.content, REPORT)
+        self.assertEqual(manifest.rejection_report, ArtifactRef.from_bytes(response.content))
         self.service.dataset_version_rejections.assert_awaited_once_with("returns", "returns-v1")
         self.service.rejection_report.assert_not_awaited()
         self.service.import_status.assert_not_awaited()

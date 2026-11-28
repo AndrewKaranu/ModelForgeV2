@@ -101,7 +101,7 @@ class DatasetVersionRowsPage(_ApiModel):
 
 ImportApiErrorCode = Literal[
     "invalid_request", "payload_too_large", "import_not_found", "import_expired",
-    "import_not_ready", "import_already_published", "exclusion_confirmation_required",
+    "import_not_ready", "exclusion_confirmation_required",
     "no_valid_rows", "idempotency_conflict", "dataset_version_not_found", "save_failed",
 ]
 
@@ -111,13 +111,22 @@ class ImportApiError(_ApiModel):
     message: NonBlank
 
 
+class PublishedImportError(_ApiModel):
+    code: Literal["import_already_published"]
+    message: NonBlank
+    dataset_id: NonBlank
+    version_id: NonBlank
+
+
+PublishConflict = Annotated[ImportApiError | PublishedImportError, Field(discriminator="code")]
+
+
 ERROR_STATUS: dict[ImportApiErrorCode, int] = {
     "invalid_request": 422,
     "payload_too_large": 413,
     "import_not_found": 404,
     "import_expired": 410,
     "import_not_ready": 409,
-    "import_already_published": 409,
     "exclusion_confirmation_required": 409,
     "no_valid_rows": 422,
     "idempotency_conflict": 409,
@@ -130,6 +139,15 @@ class DatasetImportError(Exception):
     def __init__(self, code: ImportApiErrorCode, message: str):
         super().__init__(message)
         self.body = ImportApiError(code=code, message=message)
+
+
+class DatasetImportAlreadyPublished(Exception):
+    def __init__(self, dataset_id: str, version_id: str):
+        message = "This import is already published. Open the saved dataset version."
+        super().__init__(message)
+        self.body = PublishedImportError(
+            code="import_already_published", message=message, dataset_id=dataset_id, version_id=version_id,
+        )
 
 
 class _ImportRoute(APIRoute):
@@ -164,7 +182,9 @@ class DatasetImportService(Protocol):
 
     async def publish_import(
         self, import_id: str, request: PublishImportRequest, idempotency_key: str,
-    ) -> DatasetManifest: ...
+    ) -> DatasetManifest:
+        """Replay a matching commit or raise DatasetImportAlreadyPublished for a fresh key."""
+        ...
 
     async def list_datasets(self, offset: int, limit: int) -> DatasetListPage: ...
 
@@ -194,7 +214,18 @@ def _errors(*statuses: int):
 
 
 def _report_responses(*error_statuses: int):
-    return {200: {"content": {NDJSON: {"schema": {"type": "string"}}}}, **_errors(*error_statuses)}
+    return {
+        200: {
+            "description": "UTF-8 JSON Lines attachment. Each line is a RejectedRow.",
+            "content": {
+                NDJSON: {
+                    "schema": {"type": "string", "format": "binary"},
+                    "x-ndjson-item-schema": {"$ref": "#/components/schemas/RejectedRow"},
+                },
+            },
+        },
+        **_errors(*error_statuses),
+    }
 
 
 def _report_response(rows: AsyncIterable[bytes] | Iterable[bytes]) -> StreamingResponse:
@@ -244,13 +275,17 @@ async def rejection_report(import_id: str, service: Service) -> StreamingRespons
 
 
 @dataset_import_router.post(
-    "/imports/{import_id}/publish", status_code=201,
-    responses=_errors(404, 409, 410, 422, 503), operation_id="publishDatasetImport",
+    "/imports/{import_id}/publish", status_code=201, response_model=DatasetManifest,
+    responses={**_errors(404, 410, 422, 503), 409: {"model": PublishConflict}},
+    operation_id="publishDatasetImport",
 )
 async def publish_import(
     import_id: str, request: PublishImportRequest, idempotency_key: AttemptKey, service: Service,
-) -> DatasetManifest:
-    return await service.publish_import(import_id, request, idempotency_key)
+) -> DatasetManifest | JSONResponse:
+    try:
+        return await service.publish_import(import_id, request, idempotency_key)
+    except DatasetImportAlreadyPublished as error:
+        return JSONResponse(error.body.model_dump(), status_code=409)
 
 
 @dataset_import_router.get("", responses=_errors(422), operation_id="listDatasets")

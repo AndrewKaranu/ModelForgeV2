@@ -13,6 +13,7 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    ValidationError,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -114,7 +115,7 @@ class ConversationRow(_Contract):
 
         seen_calls: set[str] = set()
         pending_calls: set[str] = set()
-        for message in self.messages:
+        for index, message in enumerate(self.messages):
             if isinstance(message, AssistantMessage):
                 for call in message.tool_calls:
                     if call.id in seen_calls:
@@ -125,11 +126,15 @@ class ConversationRow(_Contract):
                     pending_calls.add(call.id)
             elif isinstance(message, ToolResult):
                 if message.tool_call_id not in pending_calls:
-                    raise PydanticCustomError(
-                        "unmatched_tool_result",
-                        "Tool result has no pending call with ID {id}",
-                        {"id": message.tool_call_id},
-                    )
+                    raise ValidationError.from_exception_data(type(self).__name__, [{
+                        "type": PydanticCustomError(
+                            "unmatched_tool_result",
+                            "Tool result has no pending call with ID {id}",
+                            {"id": message.tool_call_id},
+                        ),
+                        "loc": ("messages", index, "tool_call_id"),
+                        "input": message.tool_call_id,
+                    }])
                 pending_calls.remove(message.tool_call_id)
         return self
 

@@ -394,7 +394,6 @@
               "import_not_found",
               "import_expired",
               "import_not_ready",
-              "import_already_published",
               "exclusion_confirmation_required",
               "no_valid_rows",
               "idempotency_conflict",
@@ -614,6 +613,36 @@
           "name"
         ],
         "title": "PublishImportRequest",
+        "type": "object"
+      },
+      "PublishedImportError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "import_already_published",
+            "title": "Code",
+            "type": "string"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "dataset_id",
+          "version_id"
+        ],
+        "title": "PublishedImportError",
         "type": "object"
       },
       "RejectedPreviewRow": {
@@ -1133,7 +1162,31 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ImportApiError"
+                  "discriminator": {
+                    "mapping": {
+                      "dataset_version_not_found": "#/components/schemas/ImportApiError",
+                      "exclusion_confirmation_required": "#/components/schemas/ImportApiError",
+                      "idempotency_conflict": "#/components/schemas/ImportApiError",
+                      "import_already_published": "#/components/schemas/PublishedImportError",
+                      "import_expired": "#/components/schemas/ImportApiError",
+                      "import_not_found": "#/components/schemas/ImportApiError",
+                      "import_not_ready": "#/components/schemas/ImportApiError",
+                      "invalid_request": "#/components/schemas/ImportApiError",
+                      "no_valid_rows": "#/components/schemas/ImportApiError",
+                      "payload_too_large": "#/components/schemas/ImportApiError",
+                      "save_failed": "#/components/schemas/ImportApiError"
+                    },
+                    "propertyName": "code"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ImportApiError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PublishedImportError"
+                    }
+                  ],
+                  "title": "Response 409 Publishdatasetimport"
                 }
               }
             },
@@ -1195,11 +1248,15 @@
             "content": {
               "application/x-ndjson": {
                 "schema": {
+                  "format": "binary",
                   "type": "string"
+                },
+                "x-ndjson-item-schema": {
+                  "$ref": "#/components/schemas/RejectedRow"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "UTF-8 JSON Lines attachment. Each line is a RejectedRow."
           },
           "404": {
             "content": {
@@ -1447,11 +1504,15 @@
             "content": {
               "application/x-ndjson": {
                 "schema": {
+                  "format": "binary",
                   "type": "string"
+                },
+                "x-ndjson-item-schema": {
+                  "$ref": "#/components/schemas/RejectedRow"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "UTF-8 JSON Lines attachment. Each line is a RejectedRow."
           },
           "404": {
             "content": {
