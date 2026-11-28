@@ -9,6 +9,7 @@
 ## Product and engineering constraints
 
 - Build a local application with a browser interface and local or remote workers. Use Unsloth for training.
+- Use OpenRouter as the first hosted inference adapter. Keep provider credentials, model IDs, and routing behind the adapter boundary. Store generation context and dataset continuity in ModelForge.
 - Preserve and repair legacy workflows as their acceptance cases are recorded. Keep the Streamlit entry point usable during the transition.
 - Keep durable jobs independent of the browser. Validate and verify artifacts before publication. Preserve dataset versions, conversation roles, tool calls, and provenance.
 - Surface unsupported configurations and verify that training settings reach the runtime. Keep credentials and private example data out of commits, logs, fixtures, and exported notebooks.

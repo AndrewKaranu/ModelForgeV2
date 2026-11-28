@@ -57,7 +57,10 @@ Take MF-006a and the GPU spike in parallel when possible. Andrew's RTX 3070 Ti P
 
 ## Follow-on work
 
-MF-004b is the Distilabel artifact-exchange spike; MF-004c is the Harbor task/verifier spike. Keep their runtimes separate and their scopes small. Neither blocks MF-008a. After the first complete experiment, decompose legacy parity into short tasks, then expand data recipes and benchmark coverage. Executable task builders and RL follow the gates in the overhaul plan.
+- **MF-004b — OpenRouter and Distilabel spike.** Run one structured recipe through the first provider adapter and produce a validated dataset artifact. Verify full model IDs, model capabilities, routing, secret handling, usage, and rejection of invalid rows. Use fixtures and one opt-in live request before expanding to all five legacy generation modes.
+- **MF-004c — Harbor task and verifier spike.** Run one task with a separate verifier and export a normalized result.
+
+These spikes can proceed independently of MF-008a. After the first experiment, decompose legacy parity into short tasks, then expand data recipes and benchmark coverage.
 
 ## First dispatch prompts
 
