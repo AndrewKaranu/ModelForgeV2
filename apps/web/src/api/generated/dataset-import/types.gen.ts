@@ -551,6 +551,10 @@ export type StartDatasetImportErrors = {
      * Unprocessable Entity
      */
     422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
 };
 
 export type StartDatasetImportError = StartDatasetImportErrors[keyof StartDatasetImportErrors];

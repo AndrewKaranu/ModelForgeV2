@@ -245,7 +245,7 @@ dataset_import_router = APIRouter(prefix="/api/datasets", route_class=_ImportRou
 
 
 @dataset_import_router.post(
-    "/imports", status_code=202, responses=_errors(400, 413, 422), operation_id="startDatasetImport",
+    "/imports", status_code=202, responses=_errors(400, 413, 422, 503), operation_id="startDatasetImport",
 )
 async def start_import(
     service: Service,

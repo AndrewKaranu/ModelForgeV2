@@ -38,6 +38,7 @@ Errors from known routes include `code` for UI decisions and `message` for displ
 | `409` `import_already_published` | Open the exact saved version using the error's `dataset_id` and `version_id`. |
 | `409` `idempotency_conflict` | Show the error. Retry the original inputs with that key if they are still available. Use a new key only when the user intentionally submits changed inputs. |
 | `422` `no_valid_rows` | Keep the rejection report available and leave saving disabled. |
+| Upload returns `503` `save_failed` | Keep the selected file and retry the upload after checking local storage. |
 | `503` `save_failed` | Retain the reviewed rows and name. Retry with the same key and inputs. |
 | `404` `dataset_version_not_found` | Show a version load error and keep the version ID visible. |
 
