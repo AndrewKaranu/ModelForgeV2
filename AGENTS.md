@@ -6,6 +6,10 @@
 - Check the branch, base commit, and write scope. Use one worktree per concurrent writer. Give each task separate ports and runtime directories, and coordinate access to the GPU separately.
 - Coordinate shared schemas, migrations, lockfiles, and generated clients with the task that owns them. Raise proposed changes before updating dependent implementations.
 
+## GitHub
+
+- Use the GitHub CLI (`gh`) for all GitHub interactions, including reading and updating issues and pull requests, checking GitHub Actions, and calling GitHub APIs with `gh api`. Use Git for repository operations such as commits, fetches, and pushes, with `gh` for GitHub authentication.
+
 ## Product and engineering constraints
 
 - Build a local application with a browser interface and local or remote workers. Use Unsloth for training.
