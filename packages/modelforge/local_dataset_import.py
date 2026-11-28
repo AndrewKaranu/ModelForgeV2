@@ -1,0 +1,372 @@
+"""Filesystem and SQLite implementation of the dataset import API."""
+
+import asyncio
+import heapq
+import logging
+import os
+import sqlite3
+import sys
+from collections.abc import Callable
+from contextlib import ExitStack, closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from itertools import islice
+from uuid import uuid4
+
+from fastapi import UploadFile
+from pydantic import TypeAdapter, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .artifact_store import ArtifactIntegrityError
+from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest, RejectedRow
+from .dataset_import_api import (
+    AcceptedPreviewRow,
+    DatasetImportAlreadyPublished,
+    DatasetImportError,
+    DatasetListItem,
+    DatasetListPage,
+    DatasetVersionRowsPage,
+    ImportFailed,
+    ImportFailure,
+    ImportFormat,
+    ImportPending,
+    ImportReady,
+    ImportRowsPage,
+    ImportStatus,
+    PublishImportRequest,
+    RejectedPreviewRow,
+    RowFilter,
+)
+from .dataset_jsonl import ParsedDataset, validate_jsonl
+from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
+
+
+MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+_STORAGE_ERRORS = (sqlite3.Error, OSError, ArtifactIntegrityError, ValidationError)
+_VALIDATION_RESULT = TypeAdapter(ParsedDataset | ImportFailure)
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _StagedImport:
+    filename: str
+    hint: ImportFormat
+    source: ArtifactRef
+    expires_at: datetime
+    result: ParsedDataset | ImportFailure | None
+
+
+class _Replay(Exception):
+    def __init__(self, version: tuple[str, str]):
+        self.version = version
+
+
+class LocalDatasetImportService:
+    def __init__(
+        self,
+        store: DatasetStore,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        ttl: timedelta = timedelta(days=1),
+        max_upload_bytes: int = MAX_UPLOAD_BYTES,
+    ):
+        self.store = store
+        self.clock = clock
+        self.ttl = ttl
+        self.max_upload_bytes = max_upload_bytes
+        self._jobs: dict[str, asyncio.Task] = {}
+
+    async def resume_pending(self) -> None:
+        for import_id in await run_in_threadpool(self._pending_ids):
+            self._schedule(import_id)
+
+    async def finish_pending(self) -> None:
+        await asyncio.gather(*tuple(self._jobs.values()))
+
+    def _pending_ids(self) -> list[str]:
+        with self.store.connection() as connection:
+            return [row[0] for row in connection.execute("""
+                SELECT import_id FROM dataset_imports
+                WHERE result_json IS NULL AND expires_at > ?
+            """, (self.clock().astimezone(UTC).isoformat(timespec="microseconds"),))]
+
+    def _schedule(self, import_id: str) -> None:
+        if import_id not in self._jobs:
+            task = asyncio.create_task(self._validate(import_id))
+            self._jobs[import_id] = task
+            task.add_done_callback(lambda _: self._jobs.pop(import_id, None))
+
+    async def _validate(self, import_id: str) -> None:
+        try:
+            await run_in_threadpool(self._complete_validation, import_id)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not persist import validation state (%s)", type(error).__name__)
+
+    async def start_import(self, file: UploadFile, format_hint: ImportFormat) -> ImportPending:
+        import_id = uuid4().hex
+        try:
+            await run_in_threadpool(self._stage, import_id, file, format_hint)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not stage dataset upload (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The upload could not be staged. Check local storage and try again.") from None
+        self._schedule(import_id)
+        return ImportPending(import_id=import_id, state="validating")
+
+    def _stage(self, import_id: str, upload: UploadFile, hint: ImportFormat) -> None:
+        if upload.file.seek(0, os.SEEK_END) > self.max_upload_bytes:
+            raise DatasetImportError("payload_too_large", f"Choose a file no larger than {self.max_upload_bytes} bytes.")
+        upload.file.seek(0)
+        source = self.store.artifacts.put(upload.file)
+        filename = upload.filename if upload.filename and upload.filename.strip() else "upload.jsonl"
+        expiry = (self.clock() + self.ttl).astimezone(UTC).isoformat(timespec="microseconds")
+        with self.store.connection() as connection, connection:
+            connection.execute("""
+                INSERT INTO dataset_imports (
+                    import_id, filename, format_hint, source_sha256, source_size_bytes, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, (import_id, filename, hint, source.sha256, source.size_bytes, expiry))
+
+    def _get_stage(self, import_id: str) -> _StagedImport:
+        with self.store.connection() as connection:
+            row = connection.execute("""
+                SELECT filename, format_hint, source_sha256, source_size_bytes, expires_at, result_json
+                FROM dataset_imports WHERE import_id = ?
+            """, (import_id,)).fetchone()
+        if row is None:
+            raise DatasetImportError("import_not_found", "Choose a file to start a new import.")
+        filename, hint, digest, size, expiry, result = row
+        expires_at = datetime.fromisoformat(expiry)
+        self._check_expiry(expires_at)
+        return _StagedImport(
+            filename, hint, ArtifactRef(sha256=digest, size_bytes=size), expires_at,
+            _VALIDATION_RESULT.validate_json(result) if result is not None else None,
+        )
+
+    def _check_expiry(self, expiry: datetime) -> None:
+        if self.clock() >= expiry:
+            raise DatasetImportError("import_expired", "The review expired. Upload the file again to create a new review.")
+
+    def _complete_validation(self, import_id: str) -> None:
+        try:
+            stage = self._get_stage(import_id)
+        except DatasetImportError:
+            return
+        if stage.result is not None:
+            return
+        try:
+            result = validate_jsonl(self.store.artifacts, stage.source, import_id, stage.filename, stage.hint)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not validate dataset upload (%s)", type(error).__name__)
+            result = ImportFailure(code="validation_failed", message="The file could not be validated. Check local storage and try again.")
+        with self.store.connection() as connection, connection:
+            connection.execute("""
+                UPDATE dataset_imports SET result_json = ? WHERE import_id = ? AND result_json IS NULL
+            """, (result.model_dump_json(), import_id))
+
+    async def import_status(self, import_id: str) -> ImportStatus:
+        stage = await run_in_threadpool(self._get_stage, import_id)
+        if stage.result is None:
+            self._schedule(import_id)
+            return ImportPending(import_id=import_id, state="validating")
+        if isinstance(stage.result, ImportFailure):
+            return ImportFailed(import_id=import_id, state="failed", error=stage.result)
+        return ImportReady(
+            import_id=import_id, state="ready", source=stage.result.source,
+            validation=stage.result.validation, expires_at=stage.expires_at,
+        )
+
+    def _ready_stage(self, import_id: str) -> tuple[ParsedDataset, datetime]:
+        stage = self._get_stage(import_id)
+        if not isinstance(stage.result, ParsedDataset):
+            raise DatasetImportError("import_not_ready", "Wait for validation or choose a valid file.")
+        return stage.result, stage.expires_at
+
+    async def import_rows(self, import_id: str, status: RowFilter, offset: int, limit: int) -> ImportRowsPage:
+        return await run_in_threadpool(self._import_rows, import_id, status, offset, limit)
+
+    def _import_rows(self, import_id: str, status: RowFilter, offset: int, limit: int) -> ImportRowsPage:
+        data, _ = self._ready_stage(import_id)
+        totals = {"all": data.validation.total_rows, "accepted": data.validation.accepted_rows, "rejected": data.validation.rejected_rows}
+        total = totals[status]
+        if offset >= total:
+            return ImportRowsPage(rows=(), next_offset=None)
+
+        with ExitStack() as stack:
+            accepted = rejected = iter(())
+            if data.shard is not None and status != "rejected":
+                stream = stack.enter_context(self.store.artifacts.open(data.shard.artifact))
+                accepted = (AcceptedPreviewRow(status="accepted", row=ConversationRow.model_validate_json(line)) for line in stream)
+            if data.rejection_report is not None and status != "accepted":
+                report = stack.enter_context(self.store.artifacts.open(data.rejection_report))
+                rejected = (RejectedPreviewRow(status="rejected", row=RejectedRow.model_validate_json(line)) for line in report)
+            rows = heapq.merge(accepted, rejected, key=lambda item: item.row.source.line_number)
+            return ImportRowsPage(
+                rows=tuple(islice(rows, offset, offset + limit)),
+                next_offset=offset + limit if offset + limit < total else None,
+            )
+
+    async def rejection_report(self, import_id: str):
+        data, _ = await run_in_threadpool(self._ready_stage, import_id)
+        return await self._report(data.rejection_report)
+
+    @staticmethod
+    def _recovery(
+        connection: sqlite3.Connection, import_id: str, key: str, fingerprint: str,
+    ) -> tuple[str, str] | None:
+        matching_key = connection.execute("""
+            SELECT attempt.import_id, attempt.request_sha256, receipt.dataset_id, receipt.version_id
+            FROM dataset_publish_attempts AS attempt
+            LEFT JOIN dataset_publish_receipts AS receipt USING (idempotency_key)
+            WHERE attempt.idempotency_key = ?
+        """, (key,)).fetchone()
+        if matching_key is not None:
+            original_import, original_request, dataset_id, version_id = matching_key
+            if original_import != import_id or original_request != fingerprint:
+                raise DatasetImportError("idempotency_conflict", "This key is already associated with different publish inputs.")
+            if dataset_id is not None:
+                return dataset_id, version_id
+        existing = connection.execute("""
+            SELECT dataset_id, version_id FROM dataset_publish_receipts WHERE import_id = ?
+        """, (import_id,)).fetchone()
+        if existing is not None:
+            raise DatasetImportAlreadyPublished(*existing)
+        return None
+
+    def _find_previous(self, import_id: str, key: str, fingerprint: str) -> tuple[str, str] | None:
+        with self.store.connection() as connection, connection:
+            connection.execute("BEGIN")
+            return self._recovery(connection, import_id, key, fingerprint)
+
+    def _bind_attempt(
+        self, import_id: str, key: str, fingerprint: str, expires: datetime,
+    ) -> tuple[str, str] | None:
+        with self.store.connection() as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self._recovery(connection, import_id, key, fingerprint)
+            if previous is not None:
+                return previous
+            self._check_expiry(expires)
+            connection.execute("""
+                INSERT INTO dataset_publish_attempts (idempotency_key, import_id, request_sha256)
+                VALUES (?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING
+            """, (key, import_id, fingerprint))
+        return None
+
+    async def publish_import(
+        self, import_id: str, request: PublishImportRequest, idempotency_key: str,
+    ) -> DatasetManifest:
+        try:
+            return await run_in_threadpool(self._publish, import_id, request, idempotency_key)
+        except (*_STORAGE_ERRORS, DatasetVersionConflict, InvalidDatasetArtifact) as error:
+            _LOGGER.warning("Could not publish dataset (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The dataset could not be saved. Retry using the same attempt.") from None
+
+    def _publish(self, import_id: str, request: PublishImportRequest, key: str) -> DatasetManifest:
+        fingerprint = sha256(request.model_dump_json().encode("utf-8")).hexdigest()
+        previous = self._find_previous(import_id, key, fingerprint)
+        if previous is not None:
+            return self._version(*previous)
+
+        try:
+            data, expires = self._ready_stage(import_id)
+        except DatasetImportError:
+            # A concurrent publisher may have committed while the staged review expired.
+            previous = self._find_previous(import_id, key, fingerprint)
+            if previous is not None:
+                return self._version(*previous)
+            raise
+
+        previous = self._bind_attempt(import_id, key, fingerprint, expires)
+        if previous is not None:
+            return self._version(*previous)
+        if data.shard is None:
+            raise DatasetImportError("no_valid_rows", "Fix the rejected rows and upload a file with at least one valid row.")
+        if data.validation.rejected_rows and not request.allow_excluded_rows:
+            raise DatasetImportError("exclusion_confirmation_required", "Confirm that the rejected rows should be excluded.")
+
+        manifest = DatasetManifest(
+            schema_version=1, dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
+            name=request.name, created_at=self.clock(), sources=(data.source,), shards=(data.shard,),
+            validation=data.validation, rejection_report=data.rejection_report,
+        )
+
+        def write_receipt(connection: sqlite3.Connection) -> None:
+            existing = self._recovery(connection, import_id, key, fingerprint)
+            if existing is not None:
+                raise _Replay(existing)
+            self._check_expiry(expires)
+            connection.execute("""
+                INSERT INTO dataset_publish_receipts (
+                    import_id, idempotency_key, dataset_id, version_id
+                ) VALUES (?, ?, ?, ?)
+            """, (import_id, key, manifest.dataset_id, manifest.version_id))
+
+        try:
+            self.store.publish(manifest, before_commit=write_receipt)
+        except _Replay as replay:
+            return self._version(*replay.version)
+        return manifest
+
+    async def list_datasets(self, offset: int, limit: int) -> DatasetListPage:
+        return await run_in_threadpool(self._list_datasets, offset, limit)
+
+    def _list_datasets(self, offset: int, limit: int) -> DatasetListPage:
+        refs = self.store.list_latest_refs(offset, limit + 1) if offset <= sys.maxsize else ()
+        versions = (self.store.read_manifest(ref) for ref in refs[:limit])
+        return DatasetListPage(
+            datasets=tuple(DatasetListItem(dataset_id=v.dataset_id, name=v.name, latest_version_id=v.version_id) for v in versions),
+            next_offset=offset + limit if len(refs) > limit else None,
+        )
+
+    async def dataset_version(self, dataset_id: str, version_id: str) -> DatasetManifest:
+        return await run_in_threadpool(self._version, dataset_id, version_id)
+
+    def _version(self, dataset_id: str, version_id: str) -> DatasetManifest:
+        ref = self.store.get_version_ref(dataset_id, version_id)
+        if ref is None:
+            raise DatasetImportError("dataset_version_not_found", "This dataset version could not be found. Check its link and retry.")
+        return self.store.read_manifest(ref)
+
+    async def dataset_version_rows(
+        self, dataset_id: str, version_id: str, offset: int, limit: int,
+    ) -> DatasetVersionRowsPage:
+        return await run_in_threadpool(self._version_rows, dataset_id, version_id, offset, limit)
+
+    def _version_rows(self, dataset_id: str, version_id: str, offset: int, limit: int) -> DatasetVersionRowsPage:
+        manifest = self._version(dataset_id, version_id)
+        total = manifest.validation.accepted_rows
+        if offset >= total:
+            return DatasetVersionRowsPage(rows=(), next_offset=None)
+
+        def rows():
+            skip = offset
+            for shard in manifest.shards:
+                if skip >= shard.row_count:
+                    skip -= shard.row_count
+                    continue
+                with self.store.artifacts.open(shard.artifact) as stream:
+                    for line in islice(stream, skip, None):
+                        yield ConversationRow.model_validate_json(line)
+                skip = 0
+
+        with closing(rows()) as contents:
+            return DatasetVersionRowsPage(
+                rows=tuple(islice(contents, limit)), next_offset=offset + limit if offset + limit < total else None,
+            )
+
+    async def dataset_version_rejections(self, dataset_id: str, version_id: str):
+        manifest = await run_in_threadpool(self._version, dataset_id, version_id)
+        return await self._report(manifest.rejection_report)
+
+    async def _report(self, ref: ArtifactRef | None):
+        if ref is None:
+            return ()
+        stream = await run_in_threadpool(self.store.artifacts.open, ref)
+
+        async def chunks():
+            with stream:
+                while chunk := await run_in_threadpool(stream.read, 64 * 1024):
+                    yield chunk
+
+        return chunks()
