@@ -29,7 +29,7 @@ Shared contracts have one writer. Merge them before implementations depend on th
 | Task | Proposed owner | Depends on | Outcome and acceptance |
 |---|---|---|---|
 | [MF-005a](https://github.com/AndrewKaranu/ModelForgeV2/issues/7) Immutable artifact publication | Codex | MF-002a | Stage, checksum, atomic manifest publication, stale-parent rejection. Interrupted/failed publication never appears saved; dataset bytes remain unchanged across versions. |
-| [MF-007a](https://github.com/AndrewKaranu/ModelForgeV2/issues/8) Import and preview UI | Andrew with Cursor | MF-002b | Import mapping, conversation/tool rendering, validation errors, accepted/rejected counts, and save/reopen states against contract fixtures. Keep fixture mode explicit. |
+| [MF-007a](https://github.com/AndrewKaranu/ModelForgeV2/issues/8) Import and preview UI | Andrew with Codex | MF-002b | Import mapping, conversation/tool rendering, validation errors, accepted/rejected counts, and save/reopen states against contract fixtures. Keep fixture mode explicit. |
 
 Claude reviews these changes against the shared contract and meaningful failure cases. While either writer pauses for review, Claude may perform the bounded MF-003a spike below in its own worktree. Keep no more than two coding tasks active.
 

@@ -16,7 +16,7 @@ test('the browser client reads rejection reports and reopens a previously saved 
     root: fileURLToPath(new URL('..', import.meta.url)),
     configFile: false,
     appType: 'custom',
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, ws: false },
   });
   t.after(() => server.close());
   const sdk = await server.ssrLoadModule('/src/api/generated/dataset-import/index.ts');
