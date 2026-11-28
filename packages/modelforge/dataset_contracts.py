@@ -1,0 +1,199 @@
+"""Versioned data shared by dataset import, storage, and training."""
+
+from hashlib import sha256
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    NonNegativeInt,
+    PositiveInt,
+    StringConstraints,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
+
+
+def _non_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Value must contain non-whitespace text")
+    return value
+
+
+NonBlank = Annotated[str, AfterValidator(_non_blank)]
+Sha256Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | bool | int | FiniteFloat | None
+
+
+class _Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+class ArtifactRef(_Contract):
+    """Identity and size of an exact byte sequence, independent of storage."""
+
+    sha256: Sha256Digest
+    size_bytes: NonNegativeInt
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> Self:
+        return cls(sha256=sha256(payload).hexdigest(), size_bytes=len(payload))
+
+
+class DatasetSource(_Contract):
+    source_id: NonBlank
+    filename: NonBlank
+    format: Literal["messages_jsonl", "alpaca_jsonl"]
+    artifact: ArtifactRef
+
+
+class SourceRow(_Contract):
+    source_id: NonBlank
+    line_number: PositiveInt
+
+
+class ToolDefinition(_Contract):
+    name: NonBlank
+    description: str | None = None
+    parameters: dict[str, JsonValue]
+
+
+class ToolCall(_Contract):
+    id: NonBlank
+    name: NonBlank
+    arguments: dict[str, JsonValue]
+
+
+class TextMessage(_Contract):
+    role: Literal["system", "user"]
+    content: NonBlank
+
+
+class AssistantMessage(_Contract):
+    role: Literal["assistant"]
+    content: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+
+    @model_validator(mode="after")
+    def require_response(self) -> Self:
+        if not self.tool_calls and not (self.content and self.content.strip()):
+            raise PydanticCustomError(
+                "missing_assistant_response", "An assistant message needs text or a tool call"
+            )
+        return self
+
+
+class ToolResult(_Contract):
+    role: Literal["tool"]
+    tool_call_id: NonBlank
+    content: str
+
+
+Message = Annotated[TextMessage | AssistantMessage | ToolResult, Field(discriminator="role")]
+
+
+class ConversationRow(_Contract):
+    row_id: NonBlank
+    source: SourceRow
+    messages: Annotated[tuple[Message, ...], Field(min_length=1)]
+    tools: tuple[ToolDefinition, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_conversation(self) -> Self:
+        if not any(message.role == "user" for message in self.messages):
+            raise PydanticCustomError("missing_user_message", "The row needs a user message")
+        if not any(message.role == "assistant" for message in self.messages):
+            raise PydanticCustomError(
+                "missing_assistant_response", "The row needs an assistant response"
+            )
+
+        seen_calls: set[str] = set()
+        pending_calls: set[str] = set()
+        for message in self.messages:
+            if isinstance(message, AssistantMessage):
+                for call in message.tool_calls:
+                    if call.id in seen_calls:
+                        raise PydanticCustomError(
+                            "duplicate_tool_call_id", "Tool call ID {id} is repeated", {"id": call.id}
+                        )
+                    seen_calls.add(call.id)
+                    pending_calls.add(call.id)
+            elif isinstance(message, ToolResult):
+                if message.tool_call_id not in pending_calls:
+                    raise PydanticCustomError(
+                        "unmatched_tool_result",
+                        "Tool result has no pending call with ID {id}",
+                        {"id": message.tool_call_id},
+                    )
+                pending_calls.remove(message.tool_call_id)
+        return self
+
+
+class ValidationIssue(_Contract):
+    code: Literal[
+        "invalid_json",
+        "invalid_row",
+        "missing_user_message",
+        "missing_assistant_response",
+        "duplicate_tool_call_id",
+        "unmatched_tool_result",
+    ]
+    message: NonBlank
+    field_path: tuple[str | NonNegativeInt, ...] = ()
+
+
+class RejectedRow(_Contract):
+    source: SourceRow
+    issues: Annotated[tuple[ValidationIssue, ...], Field(min_length=1)]
+    raw_text: str | None = None
+
+
+class ValidationSummary(_Contract):
+    total_rows: NonNegativeInt
+    accepted_rows: NonNegativeInt
+    rejected_rows: NonNegativeInt
+
+    @model_validator(mode="after")
+    def check_counts(self) -> Self:
+        if self.total_rows != self.accepted_rows + self.rejected_rows:
+            raise ValueError("Total rows must equal accepted rows plus rejected rows")
+        return self
+
+
+class DatasetShard(_Contract):
+    artifact: ArtifactRef
+    row_count: PositiveInt
+
+
+class DatasetManifest(_Contract):
+    """Frozen description of one committed dataset version."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    dataset_id: NonBlank
+    version_id: NonBlank
+    version_number: PositiveInt
+    parent_version_id: NonBlank | None = None
+    name: NonBlank
+    created_at: AwareDatetime
+    sources: Annotated[tuple[DatasetSource, ...], Field(min_length=1)]
+    shards: Annotated[tuple[DatasetShard, ...], Field(min_length=1)]
+    validation: ValidationSummary
+    rejection_report: ArtifactRef | None = None
+
+    @model_validator(mode="after")
+    def check_manifest(self) -> Self:
+        if (self.version_number == 1) != (self.parent_version_id is None):
+            raise ValueError("Only the first version can omit a parent version ID")
+        if self.version_id == self.parent_version_id:
+            raise ValueError("A dataset version cannot be its own parent")
+        if len({source.source_id for source in self.sources}) != len(self.sources):
+            raise ValueError("Source IDs must be unique within a manifest")
+        if sum(shard.row_count for shard in self.shards) != self.validation.accepted_rows:
+            raise ValueError("Shard row counts must add up to the accepted row count")
+        if bool(self.validation.rejected_rows) != (self.rejection_report is not None):
+            raise ValueError("A rejection report is required exactly when rows were rejected")
+        return self
