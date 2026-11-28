@@ -1,0 +1,72 @@
+{
+  "runtime": {
+    "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d",
+    "packages": {
+      "unsloth": "2026.11.12",
+      "unsloth_zoo": "2026.11.12",
+      "torch": "2.14.1",
+      "transformers": "5.17.0",
+      "trl": "1.15.0",
+      "peft": "0.22.0",
+      "bitsandbytes": "0.50.2",
+      "datasets": "4.8.5",
+      "accelerate": "1.16.0",
+      "xformers": "0.0.36",
+      "triton": "3.8.0"
+    },
+    "cuda_version": "13.0",
+    "driver_version": "610.88",
+    "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+    "gpu_memory_mib": 8191,
+    "image_digest": null
+  },
+  "checkpoint_10_files": [
+    "README.md",
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "chat_template.jinja",
+    "optimizer.pt",
+    "rng_state.pth",
+    "scheduler.pt",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "trainer_state.json",
+    "training_args.bin"
+  ],
+  "checkpoint_10_can_resume": true,
+  "checkpoint_20_files": [
+    "README.md",
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "chat_template.jinja",
+    "optimizer.pt",
+    "rng_state.pth",
+    "scheduler.pt",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "trainer_state.json",
+    "training_args.bin"
+  ],
+  "checkpoint_20_can_resume": true,
+  "checkpoint_30_files": [
+    "README.md",
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "chat_template.jinja",
+    "optimizer.pt",
+    "rng_state.pth",
+    "scheduler.pt",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "trainer_state.json",
+    "training_args.bin"
+  ],
+  "checkpoint_30_can_resume": true,
+  "artifact_files": [
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "chat_template.jinja",
+    "tokenizer.json",
+    "tokenizer_config.json"
+  ]
+}

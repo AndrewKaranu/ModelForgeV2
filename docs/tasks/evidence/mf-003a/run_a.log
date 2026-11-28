@@ -1,0 +1,100 @@
+W1128 04:39:56.264000 2694 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1128 04:39:56.337000 2694 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+🦥 Unsloth: Will patch your computer to enable 2x faster free finetuning.
+Unsloth: xformers does not load with torch 2.14.1+cu130, using PyTorch attention (UNSLOTH_ENABLE_LOGGING=1 for the fix).
+🦥 Unsloth Zoo will now patch everything to make training faster!
+==((====))==  Unsloth 2026.11.12: Fast Llama patching. Transformers: 5.17.0.
+   \\   /|    NVIDIA GeForce RTX 3070 Ti. Num GPUs = 1. Max memory: 8.0 GB. Platform: Linux.
+O^O/ \_/ \    Torch: 2.14.1+cu130. CUDA: 8.6. CUDA Toolkit: 13.0. Triton: 3.8.0
+\        /    Bfloat16 = TRUE. FA [Xformers = None. FA2 = False]
+ "-____-"     Free license: http://github.com/unslothai/unsloth
+Unsloth: Fast downloading is enabled - ignore downloading bars which are red colored!
+Loading weights:   0%|          | 0/146 [00:00<?, ?it/s]Loading weights:  19%|█▉        | 28/146 [00:00<00:00, 279.22it/s]Loading weights:  45%|████▌     | 66/146 [00:00<00:00, 332.38it/s]Loading weights:  73%|███████▎  | 107/146 [00:00<00:00, 362.34it/s]Loading weights:  99%|█████████▊| 144/146 [00:00<00:00, 363.94it/s]Loading weights: 100%|██████████| 146/146 [00:00<00:00, 357.78it/s]
+Unsloth: Will load unsloth/Llama-3.2-1B-Instruct-bnb-4bit as a legacy tokenizer.
+Unsloth 2026.11.12 patched 16 layers with 16 QKV layers, 16 O layers and 16 MLP layers.
+Ignoring clean_up_tokenization_spaces=True for BPE tokenizer TokenizersBackend. The clean_up_tokenization post-processing step is designed for WordPiece tokenizers and is destructive for BPE (it strips spaces before punctuation). Set clean_up_tokenization_spaces=False to suppress this warning, or set clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to force cleanup anyway.
+==((====))==  Unsloth - 2x faster free finetuning | Num GPUs used = 1
+   \\   /|    Num examples = 96 | Num Epochs = 3 | Total steps = 30
+O^O/ \_/ \    Batch size per device = 4 | Gradient accumulation steps = 2
+\        /    Data Parallel GPUs = 1 | Total batch size (4 x 2 x 1) = 8
+ "-____-"     Trainable parameters = 11,272,192 of 1,247,086,592 (0.90% trained)
+Unsloth: compiling each transformer block as one region (LlamaDecoderLayer).
+  0%|          | 0/30 [00:00<?, ?it/s]  3%|▎         | 1/30 [00:13<06:27, 13.37s/it]                                                3%|▎         | 1/30 [00:13<06:27, 13.37s/it]  7%|▋         | 2/30 [00:13<02:39,  5.71s/it]                                                7%|▋         | 2/30 [00:13<02:39,  5.71s/it] 10%|█         | 3/30 [00:14<01:27,  3.25s/it]                                               10%|█         | 3/30 [00:14<01:27,  3.25s/it] 13%|█▎        | 4/30 [00:14<00:54,  2.10s/it]                                               13%|█▎        | 4/30 [00:14<00:54,  2.10s/it] 17%|█▋        | 5/30 [00:14<00:36,  1.46s/it]                                               17%|█▋        | 5/30 [00:14<00:36,  1.46s/it] 20%|██        | 6/30 [00:15<00:26,  1.10s/it]                                               20%|██        | 6/30 [00:15<00:26,  1.10s/it] 23%|██▎       | 7/30 [00:15<00:19,  1.18it/s]                                               23%|██▎       | 7/30 [00:15<00:19,  1.18it/s] 27%|██▋       | 8/30 [00:15<00:15,  1.43it/s]                                               27%|██▋       | 8/30 [00:15<00:15,  1.43it/s] 30%|███       | 9/30 [00:16<00:12,  1.71it/s]                                               30%|███       | 9/30 [00:16<00:12,  1.71it/s] 33%|███▎      | 10/30 [00:16<00:10,  1.97it/s]                                                33%|███▎      | 10/30 [00:16<00:10,  1.97it/s]Unsloth: Will smartly offload gradients to save VRAM!
+Unsloth: Double buffering enabled (parallel H2D + compute) for backward pass.
+{'loss': '1.373', 'grad_norm': '5.758', 'learning_rate': '0', 'epoch': '0.08333'}
+{'loss': '1.639', 'grad_norm': '5.609', 'learning_rate': '6.667e-05', 'epoch': '0.1667'}
+{'loss': '1.063', 'grad_norm': '3.262', 'learning_rate': '0.0001333', 'epoch': '0.25'}
+{'loss': '1.006', 'grad_norm': '3.353', 'learning_rate': '0.0002', 'epoch': '0.3333'}
+{'loss': '0.5284', 'grad_norm': '2.295', 'learning_rate': '0.0001926', 'epoch': '0.4167'}
+{'loss': '0.2096', 'grad_norm': '1.241', 'learning_rate': '0.0001852', 'epoch': '0.5'}
+{'loss': '0.1437', 'grad_norm': '1.529', 'learning_rate': '0.0001778', 'epoch': '0.5833'}
+{'loss': '0.04637', 'grad_norm': '0.6227', 'learning_rate': '0.0001704', 'epoch': '0.6667'}
+{'loss': '0.03345', 'grad_norm': '0.4239', 'learning_rate': '0.000163', 'epoch': '0.75'}
+{'loss': '0.008884', 'grad_norm': '0.2109', 'learning_rate': '0.0001556', 'epoch': '0.8333'}
+
+  0%|          | 0/4 [00:00<?, ?it/s][A
+ 75%|███████▌  | 3/4 [00:00<00:00, 21.64it/s][A                                               
+                                             [A 33%|███▎      | 10/30 [00:16<00:10,  1.97it/s]
+100%|██████████| 4/4 [00:00<00:00, 21.64it/s][A
+                                             [AUnsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_a/checkpoint-10/tokenizer_config.json.
+ 37%|███▋      | 11/30 [00:18<00:16,  1.14it/s]                                                37%|███▋      | 11/30 [00:18<00:16,  1.14it/s] 40%|████      | 12/30 [00:18<00:13,  1.38it/s]                                                40%|████      | 12/30 [00:18<00:13,  1.38it/s] 43%|████▎     | 13/30 [00:18<00:10,  1.60it/s]                                                43%|████▎     | 13/30 [00:18<00:10,  1.60it/s] 47%|████▋     | 14/30 [00:19<00:08,  1.87it/s]                                                47%|████▋     | 14/30 [00:19<00:08,  1.87it/s] 50%|█████     | 15/30 [00:19<00:07,  2.11it/s]                                                50%|█████     | 15/30 [00:19<00:07,  2.11it/s] 53%|█████▎    | 16/30 [00:20<00:06,  2.23it/s]                                                53%|█████▎    | 16/30 [00:20<00:06,  2.23it/s] 57%|█████▋    | 17/30 [00:20<00:05,  2.32it/s]                                                57%|█████▋    | 17/30 [00:20<00:05,  2.32it/s] 60%|██████    | 18/30 [00:20<00:04,  2.55it/s]                                                60%|██████    | 18/30 [00:20<00:04,  2.55it/s] 63%|██████▎   | 19/30 [00:21<00:04,  2.73it/s]                                                63%|██████▎   | 19/30 [00:21<00:04,  2.73it/s] 67%|██████▋   | 20/30 [00:21<00:03,  2.88it/s]                                                67%|██████▋   | 20/30 [00:21<00:03,  2.88it/s]{'eval_loss': '0.01277', 'eval_runtime': '0.4577', 'eval_samples_per_second': '34.96', 'eval_steps_per_second': '8.74', 'epoch': '0.8333'}
+{'loss': '0.0195', 'grad_norm': '0.5288', 'learning_rate': '0.0001481', 'epoch': '0.9167'}
+{'loss': '0.005362', 'grad_norm': '0.1307', 'learning_rate': '0.0001407', 'epoch': '1'}
+{'loss': '0.002297', 'grad_norm': '0.05147', 'learning_rate': '0.0001333', 'epoch': '1.083'}
+{'loss': '0.00227', 'grad_norm': '0.05054', 'learning_rate': '0.0001259', 'epoch': '1.167'}
+{'loss': '0.0009734', 'grad_norm': '0.01855', 'learning_rate': '0.0001185', 'epoch': '1.25'}
+{'loss': '0.0007307', 'grad_norm': '0.01081', 'learning_rate': '0.0001111', 'epoch': '1.333'}
+{'loss': '0.0008488', 'grad_norm': '0.01963', 'learning_rate': '0.0001037', 'epoch': '1.417'}
+{'loss': '0.0006844', 'grad_norm': '0.01248', 'learning_rate': '9.63e-05', 'epoch': '1.5'}
+{'loss': '0.0004377', 'grad_norm': '0.008668', 'learning_rate': '8.889e-05', 'epoch': '1.583'}
+{'loss': '0.0003939', 'grad_norm': '0.005589', 'learning_rate': '8.148e-05', 'epoch': '1.667'}
+
+  0%|          | 0/4 [00:00<?, ?it/s][A
+ 75%|███████▌  | 3/4 [00:00<00:00, 23.60it/s][A                                               
+                                             [A 67%|██████▋   | 20/30 [00:21<00:03,  2.88it/s]
+100%|██████████| 4/4 [00:00<00:00, 23.60it/s][A
+                                             [AUnsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_a/checkpoint-20/tokenizer_config.json.
+ 70%|███████   | 21/30 [00:22<00:05,  1.53it/s]                                                70%|███████   | 21/30 [00:22<00:05,  1.53it/s] 73%|███████▎  | 22/30 [00:23<00:04,  1.77it/s]                                                73%|███████▎  | 22/30 [00:23<00:04,  1.77it/s] 77%|███████▋  | 23/30 [00:23<00:03,  1.99it/s]                                                77%|███████▋  | 23/30 [00:23<00:03,  1.99it/s] 80%|████████  | 24/30 [00:23<00:02,  2.25it/s]                                                80%|████████  | 24/30 [00:23<00:02,  2.25it/s] 83%|████████▎ | 25/30 [00:24<00:02,  2.49it/s]                                                83%|████████▎ | 25/30 [00:24<00:02,  2.49it/s] 87%|████████▋ | 26/30 [00:24<00:01,  2.57it/s]                                                87%|████████▋ | 26/30 [00:24<00:01,  2.57it/s] 90%|█████████ | 27/30 [00:24<00:01,  2.75it/s]                                                90%|█████████ | 27/30 [00:24<00:01,  2.75it/s] 93%|█████████▎| 28/30 [00:24<00:00,  3.04it/s]                                                93%|█████████▎| 28/30 [00:24<00:00,  3.04it/s] 97%|█████████▋| 29/30 [00:25<00:00,  2.95it/s]                                                97%|█████████▋| 29/30 [00:25<00:00,  2.95it/s]100%|██████████| 30/30 [00:25<00:00,  2.90it/s]                                               100%|██████████| 30/30 [00:25<00:00,  2.90it/s]{'eval_loss': '0.0006755', 'eval_runtime': '0.261', 'eval_samples_per_second': '61.31', 'eval_steps_per_second': '15.33', 'epoch': '1.667'}
+{'loss': '0.0004275', 'grad_norm': '0.008543', 'learning_rate': '7.407e-05', 'epoch': '1.75'}
+{'loss': '0.0004633', 'grad_norm': '0.00977', 'learning_rate': '6.667e-05', 'epoch': '1.833'}
+{'loss': '0.001151', 'grad_norm': '0.03788', 'learning_rate': '5.926e-05', 'epoch': '1.917'}
+{'loss': '0.0004551', 'grad_norm': '0.009965', 'learning_rate': '5.185e-05', 'epoch': '2'}
+{'loss': '0.0007504', 'grad_norm': '0.0305', 'learning_rate': '4.444e-05', 'epoch': '2.083'}
+{'loss': '0.0003668', 'grad_norm': '0.008303', 'learning_rate': '3.704e-05', 'epoch': '2.167'}
+{'loss': '0.0004723', 'grad_norm': '0.01458', 'learning_rate': '2.963e-05', 'epoch': '2.25'}
+{'loss': '0.0003452', 'grad_norm': '0.006792', 'learning_rate': '2.222e-05', 'epoch': '2.333'}
+{'loss': '0.0002778', 'grad_norm': '0.003761', 'learning_rate': '1.481e-05', 'epoch': '2.417'}
+{'loss': '0.000269', 'grad_norm': '0.003809', 'learning_rate': '7.407e-06', 'epoch': '2.5'}
+
+  0%|          | 0/4 [00:00<?, ?it/s][A
+ 75%|███████▌  | 3/4 [00:00<00:00, 23.28it/s][A                                               
+                                             [A100%|██████████| 30/30 [00:25<00:00,  2.90it/s]
+100%|██████████| 4/4 [00:00<00:00, 23.28it/s][A
+                                             [AUnsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_a/checkpoint-30/tokenizer_config.json.
+                                               100%|██████████| 30/30 [00:26<00:00,  2.90it/s]100%|██████████| 30/30 [00:26<00:00,  1.13it/s]
+Unsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_a/adapter/tokenizer_config.json.
+{'eval_loss': '0.0005255', 'eval_runtime': '0.2628', 'eval_samples_per_second': '60.88', 'eval_steps_per_second': '15.22', 'epoch': '2.5'}
+{'train_runtime': '26.51', 'train_samples_per_second': '9.052', 'train_steps_per_second': '1.132', 'train_loss': '0.203', 'epoch': '2.5'}
+{
+  "run": "run_a",
+  "resumed_from": null,
+  "elapsed_seconds": 27.8,
+  "global_step": 30,
+  "train_loss": 0.202959336147372,
+  "first_logged_loss": 1.3727777004241943,
+  "last_logged_loss": 0.00026903540128841996,
+  "final_eval_loss": 0.0005255251307971776,
+  "all_losses_finite": true,
+  "peak_allocated_mib": 1290,
+  "peak_reserved_mib": 1344,
+  "train_dataset": {
+    "rows": 96,
+    "dropped_all_masked": [],
+    "truncated": [],
+    "tokens": 12459,
+    "supervised_tokens": 2771,
+    "max_row_tokens": 251
+  },
+  "config_sha256": "da0ae1c66955efa79484158b629cb1d84b86929013d6f47ecf0cda6109902e51",
+  "trainable_parameters": 11272192
+}

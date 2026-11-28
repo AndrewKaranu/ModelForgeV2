@@ -1,0 +1,96 @@
+W1128 04:41:08.533000 2929 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1128 04:41:08.558000 2929 .venv/lib/python3.12/site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+🦥 Unsloth: Will patch your computer to enable 2x faster free finetuning.
+Unsloth: xformers does not load with torch 2.14.1+cu130, using PyTorch attention (UNSLOTH_ENABLE_LOGGING=1 for the fix).
+🦥 Unsloth Zoo will now patch everything to make training faster!
+==((====))==  Unsloth 2026.11.12: Fast Llama patching. Transformers: 5.17.0.
+   \\   /|    NVIDIA GeForce RTX 3070 Ti. Num GPUs = 1. Max memory: 8.0 GB. Platform: Linux.
+O^O/ \_/ \    Torch: 2.14.1+cu130. CUDA: 8.6. CUDA Toolkit: 13.0. Triton: 3.8.0
+\        /    Bfloat16 = TRUE. FA [Xformers = None. FA2 = False]
+ "-____-"     Free license: http://github.com/unslothai/unsloth
+Unsloth: Fast downloading is enabled - ignore downloading bars which are red colored!
+Loading weights:   0%|          | 0/146 [00:00<?, ?it/s]Loading weights:  12%|█▏        | 18/146 [00:00<00:00, 177.63it/s]Loading weights:  40%|████      | 59/146 [00:00<00:00, 311.09it/s]Loading weights:  73%|███████▎  | 106/146 [00:00<00:00, 377.70it/s]Loading weights: 100%|██████████| 146/146 [00:00<00:00, 364.53it/s]
+Unsloth: Will load unsloth/Llama-3.2-1B-Instruct-bnb-4bit as a legacy tokenizer.
+Unsloth 2026.11.12 patched 16 layers with 16 QKV layers, 16 O layers and 16 MLP layers.
+Ignoring clean_up_tokenization_spaces=True for BPE tokenizer TokenizersBackend. The clean_up_tokenization post-processing step is designed for WordPiece tokenizers and is destructive for BPE (it strips spaces before punctuation). Set clean_up_tokenization_spaces=False to suppress this warning, or set clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to force cleanup anyway.
+==((====))==  Unsloth - 2x faster free finetuning | Num GPUs used = 1
+   \\   /|    Num examples = 96 | Num Epochs = 3 | Total steps = 30
+O^O/ \_/ \    Batch size per device = 4 | Gradient accumulation steps = 2
+\        /    Data Parallel GPUs = 1 | Total batch size (4 x 2 x 1) = 8
+ "-____-"     Trainable parameters = 11,272,192 of 1,247,086,592 (0.90% trained)
+Unsloth: compiling each transformer block as one region (LlamaDecoderLayer).
+  0%|          | 0/30 [00:00<?, ?it/s] 70%|███████   | 21/30 [00:07<00:03,  2.69it/s]                                                70%|███████   | 21/30 [00:07<00:03,  2.69it/s] 73%|███████▎  | 22/30 [00:08<00:03,  2.66it/s]                                                73%|███████▎  | 22/30 [00:08<00:03,  2.66it/s] 77%|███████▋  | 23/30 [00:08<00:02,  2.65it/s]                                                77%|███████▋  | 23/30 [00:08<00:02,  2.65it/s] 80%|████████  | 24/30 [00:09<00:02,  2.65it/s]                                                80%|████████  | 24/30 [00:09<00:02,  2.65it/s] 83%|████████▎ | 25/30 [00:09<00:01,  2.68it/s]                                                83%|████████▎ | 25/30 [00:09<00:01,  2.68it/s] 87%|████████▋ | 26/30 [00:09<00:01,  2.67it/s]                                                87%|████████▋ | 26/30 [00:09<00:01,  2.67it/s] 90%|█████████ | 27/30 [00:10<00:01,  2.72it/s]                                                90%|█████████ | 27/30 [00:10<00:01,  2.72it/s] 93%|█████████▎| 28/30 [00:10<00:00,  2.88it/s]                                                93%|█████████▎| 28/30 [00:10<00:00,  2.88it/s] 97%|█████████▋| 29/30 [00:10<00:00,  2.81it/s]                                                97%|█████████▋| 29/30 [00:10<00:00,  2.81it/s]100%|██████████| 30/30 [00:12<00:00,  1.23it/s]                                               100%|██████████| 30/30 [00:12<00:00,  1.23it/s]Unsloth: Will smartly offload gradients to save VRAM!
+Unsloth: Double buffering enabled (parallel H2D + compute) for backward pass.
+{'loss': '0.0004275', 'grad_norm': '0.008543', 'learning_rate': '7.407e-05', 'epoch': '1.75'}
+{'loss': '0.0004633', 'grad_norm': '0.00977', 'learning_rate': '6.667e-05', 'epoch': '1.833'}
+{'loss': '0.001151', 'grad_norm': '0.03788', 'learning_rate': '5.926e-05', 'epoch': '1.917'}
+{'loss': '0.0004551', 'grad_norm': '0.009965', 'learning_rate': '5.185e-05', 'epoch': '2'}
+{'loss': '0.0007504', 'grad_norm': '0.0305', 'learning_rate': '4.444e-05', 'epoch': '2.083'}
+{'loss': '0.0003668', 'grad_norm': '0.008303', 'learning_rate': '3.704e-05', 'epoch': '2.167'}
+{'loss': '0.0004723', 'grad_norm': '0.01458', 'learning_rate': '2.963e-05', 'epoch': '2.25'}
+{'loss': '0.0003452', 'grad_norm': '0.006792', 'learning_rate': '2.222e-05', 'epoch': '2.333'}
+{'loss': '0.0002778', 'grad_norm': '0.003761', 'learning_rate': '1.481e-05', 'epoch': '2.417'}
+{'loss': '0.000269', 'grad_norm': '0.003809', 'learning_rate': '7.407e-06', 'epoch': '2.5'}
+
+  0%|          | 0/4 [00:00<?, ?it/s][A
+ 75%|███████▌  | 3/4 [00:00<00:00, 21.33it/s][A                                               
+                                             [A100%|██████████| 30/30 [00:13<00:00,  1.23it/s]
+100%|██████████| 4/4 [00:00<00:00, 21.33it/s][A
+                                             [AUnsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_b/checkpoint-30/tokenizer_config.json.
+                                               100%|██████████| 30/30 [00:14<00:00,  1.23it/s]100%|██████████| 30/30 [00:14<00:00,  2.07it/s]
+Unsloth: Restored added_tokens_decoder metadata in ~/mf-003a/src/runtimes/unsloth/out/run_b/adapter/tokenizer_config.json.
+{'eval_loss': '0.0005255', 'eval_runtime': '0.4737', 'eval_samples_per_second': '33.78', 'eval_steps_per_second': '8.445', 'epoch': '2.5'}
+{'train_runtime': '14.52', 'train_samples_per_second': '16.53', 'train_steps_per_second': '2.067', 'train_loss': '0.000166', 'epoch': '2.5'}
+{
+  "run": "run_b",
+  "resumed_from": "run_a/checkpoint-20",
+  "elapsed_seconds": 15.8,
+  "global_step": 30,
+  "train_loss": 0.00016595149160518,
+  "first_logged_loss": 0.00042747543193399906,
+  "last_logged_loss": 0.00026903540128841996,
+  "final_eval_loss": 0.0005255251307971776,
+  "all_losses_finite": true,
+  "peak_allocated_mib": 1258,
+  "peak_reserved_mib": 1312,
+  "train_dataset": {
+    "rows": 96,
+    "dropped_all_masked": [],
+    "truncated": [],
+    "tokens": 12459,
+    "supervised_tokens": 2771,
+    "max_row_tokens": 251
+  },
+  "config_sha256": "da0ae1c66955efa79484158b629cb1d84b86929013d6f47ecf0cda6109902e51",
+  "trainable_parameters": 11272192
+}
+{
+  "resumed_at_step": 20,
+  "compared_steps": [
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29
+  ],
+  "loss_abs_diff_by_step": {
+    "21": 0.0,
+    "22": 0.0,
+    "23": 0.0,
+    "24": 0.0,
+    "25": 0.0,
+    "26": 0.0,
+    "27": 0.0,
+    "28": 0.0,
+    "29": 0.0
+  },
+  "max_loss_abs_diff": 0.0,
+  "same_tensor_names": true,
+  "max_weight_abs_diff": 0.0,
+  "max_weight_abs": 0.19686739146709442,
+  "bitwise_identical_adapter": true
+}

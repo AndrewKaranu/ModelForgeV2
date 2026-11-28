@@ -1,0 +1,23 @@
+{
+  "run": "run_b",
+  "resumed_from": "run_a/checkpoint-20",
+  "elapsed_seconds": 15.8,
+  "global_step": 30,
+  "train_loss": 0.00016595149160518,
+  "first_logged_loss": 0.00042747543193399906,
+  "last_logged_loss": 0.00026903540128841996,
+  "final_eval_loss": 0.0005255251307971776,
+  "all_losses_finite": true,
+  "peak_allocated_mib": 1258,
+  "peak_reserved_mib": 1312,
+  "train_dataset": {
+    "rows": 96,
+    "dropped_all_masked": [],
+    "truncated": [],
+    "tokens": 12459,
+    "supervised_tokens": 2771,
+    "max_row_tokens": 251
+  },
+  "config_sha256": "da0ae1c66955efa79484158b629cb1d84b86929013d6f47ecf0cda6109902e51",
+  "trainable_parameters": 11272192
+}

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "dataset_id": "ds_mf003a_train",
+  "version_id": "dsv_mf003a_train_1",
+  "version_number": 1,
+  "parent_version_id": null,
+  "name": "MF-003a spike train",
+  "created_at": "2026-11-28T00:00:00Z",
+  "sources": [
+    {
+      "source_id": "train-source",
+      "filename": "spike-train.messages.jsonl",
+      "format": "messages_jsonl",
+      "artifact": {
+        "sha256": "c5b39f0e53697283b73c3cd3b2f640daa032cea70d1c3468e0844c0fd8604e22",
+        "size_bytes": 38288
+      }
+    }
+  ],
+  "shards": [
+    {
+      "artifact": {
+        "sha256": "bfd3bc2d1219a37a9b5688f746b6daf9e8d1333c397ac178e44de9bda263c85f",
+        "size_bytes": 44990
+      },
+      "row_count": 96
+    }
+  ],
+  "validation": {
+    "total_rows": 96,
+    "accepted_rows": 96,
+    "rejected_rows": 0
+  },
+  "rejection_report": null
+}

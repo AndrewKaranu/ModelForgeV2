@@ -1,0 +1,26 @@
+{
+  "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+  "bos_token": "<|begin_of_text|>",
+  "eos_token": "<|eot_id|>",
+  "pad_token": "<|finetune_right_pad_id|>",
+  "template_kwargs": {
+    "date_string": "26 Jul 2024"
+  },
+  "train": {
+    "rows": 96,
+    "dropped_all_masked": [],
+    "truncated": [],
+    "tokens": 12459,
+    "supervised_tokens": 2771,
+    "max_row_tokens": 251
+  },
+  "starts_with_single_bos": true,
+  "validation": {
+    "rows": 16,
+    "dropped_all_masked": [],
+    "truncated": [],
+    "tokens": 2085,
+    "supervised_tokens": 468,
+    "max_row_tokens": 250
+  }
+}

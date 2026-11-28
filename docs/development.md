@@ -42,11 +42,29 @@ npm --prefix apps/web run build
 
 These checks use the controller and frontend dependencies. The workbench and CI can run on a machine without an NVIDIA GPU.
 
-## GPU test host
+## GPU training runtime
 
-Andrew has access to a PC with an NVIDIA GeForce RTX 3070 Ti. Use it as the first real training test target for MF-003a. Record the host OS, driver, usable VRAM, and CUDA/PyTorch compatibility during setup. The training runtime should be selected and pinned after those checks.
+The Unsloth training runtime is a separate uv project in `runtimes/unsloth`, pinned by its own `uv.lock`. It is not part of the controller environment. It targets Linux x86_64 with an NVIDIA GPU. Andrew's Windows PC runs it under WSL2 Ubuntu 24.04. The [MF-003a spike](tasks/mf-003a-unsloth-spike.md) verified it on that host, with an RTX 3070 Ti, 8 GB, on driver 610.88.
 
-Start with a small Unsloth LoRA or QLoRA smoke run. Record the model revision, sequence length, supervised tokens, finite loss, and peak allocated VRAM. Save and reload an adapter, then demonstrate a restart from a compatible checkpoint. Track GPU execution evidence on the training task as it becomes available.
+The worker needs three things:
+- an NVIDIA driver that supports the CUDA runtime in the lock. Torch 2.14.1 uses CUDA 13.0.
+- a C compiler. Triton compiles a CUDA helper the first time a kernel runs. On Ubuntu, install it with `sudo apt-get install -y build-essential`.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/). The runtime uses uv-managed CPython, which ships the `Python.h` headers Triton also needs. System Python headers are not required.
+
+Set up the runtime and run the spike from the repository root on the worker:
+
+```sh
+cd runtimes/unsloth
+uv sync --locked
+uv run --locked python mf003a_spike.py environment
+uv run --locked python mf003a_spike.py inspect
+uv run --locked python mf003a_spike.py train
+uv run --locked python mf003a_spike.py resume
+uv run --locked python mf003a_spike.py reload
+uv run --locked python mf003a_spike.py manifests
+```
+
+Outputs go to `runtimes/unsloth/out`, which is ignored by Git. A run never overwrites an existing run directory. Changing `runtimes/unsloth/uv.lock` changes the runtime ID, and the CPU tests fail until the recipe in `runtimes/unsloth/recipes` is re-verified on a GPU and updated.
 
 ## Legacy Streamlit application
 

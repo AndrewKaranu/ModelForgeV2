@@ -1,0 +1,282 @@
+{
+  "schema_version": 1,
+  "artifact_id": "art_mf003a_run_a",
+  "kind": "lora_adapter",
+  "run_id": "run_a",
+  "attempt_id": "run_a-1",
+  "created_at": "2026-11-28T09:42:30.842850Z",
+  "resolved_config": {
+    "schema_version": 1,
+    "method": "sft_lora",
+    "request_sha256": "cd3a773b19dc0b4a7e8ddab3a38dbb7bb17699ecfc68e1a83c3d9b03fc12cbc5",
+    "recipe": {
+      "schema_version": 1,
+      "recipe_id": "llama-3.2-1b-instruct-qlora",
+      "recipe_version": 1,
+      "status": "unverified",
+      "display_name": "Llama 3.2 1B Instruct, QLoRA (8 GB GPU)",
+      "base_model": {
+        "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+        "revision": "fcecd050a91025151bbf518e41a5577c356efdce"
+      },
+      "tokenizer_revision": "fcecd050a91025151bbf518e41a5577c356efdce",
+      "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+      "supports_system_role": true,
+      "supports_tools": true,
+      "supports_packing": false,
+      "lora_target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ],
+      "allowed_quantization": [
+        "4bit"
+      ],
+      "max_seq_length_limit": 2048,
+      "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d",
+      "defaults": {
+        "epochs": null,
+        "max_steps": 30,
+        "learning_rate": 0.0002,
+        "per_device_batch_size": 4,
+        "gradient_accumulation_steps": 2,
+        "warmup_steps": 3,
+        "lora_r": 16,
+        "lora_alpha": 16,
+        "lora_dropout": 0.0,
+        "quantization": "4bit",
+        "max_seq_length": 2048,
+        "seed": 3407,
+        "loss_target": "assistant_only",
+        "packing": false,
+        "eval_every_steps": 10,
+        "save_every_steps": 10,
+        "keep_checkpoints": 3
+      }
+    },
+    "train_dataset": {
+      "dataset_id": "ds_mf003a_train",
+      "version_id": "dsv_mf003a_train_1",
+      "manifest": {
+        "sha256": "4553aacf33e95644aad96cc778914a523133d28401d9ceb901f85451f9145773",
+        "size_bytes": 832
+      }
+    },
+    "validation_dataset": {
+      "dataset_id": "ds_mf003a_validation",
+      "version_id": "dsv_mf003a_validation_1",
+      "manifest": {
+        "sha256": "00df89bfcd1d08503f236b8d149dcc32d202c7bf7c0971098ea7d912f583f33f",
+        "size_bytes": 855
+      }
+    },
+    "settings": {
+      "epochs": null,
+      "max_steps": 30,
+      "learning_rate": 0.0002,
+      "per_device_batch_size": 4,
+      "gradient_accumulation_steps": 2,
+      "warmup_steps": 3,
+      "lora_r": 16,
+      "lora_alpha": 16,
+      "lora_dropout": 0.0,
+      "quantization": "4bit",
+      "max_seq_length": 2048,
+      "seed": 3407,
+      "loss_target": "assistant_only",
+      "packing": false,
+      "eval_every_steps": 10,
+      "save_every_steps": 10,
+      "keep_checkpoints": 3
+    },
+    "effective_batch_size": 8,
+    "precision": "bf16",
+    "resolutions": [
+      {
+        "field": "epochs",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": null
+      },
+      {
+        "field": "max_steps",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 30
+      },
+      {
+        "field": "learning_rate",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 0.0002
+      },
+      {
+        "field": "per_device_batch_size",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 4
+      },
+      {
+        "field": "gradient_accumulation_steps",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 2
+      },
+      {
+        "field": "warmup_steps",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 3
+      },
+      {
+        "field": "lora_r",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 16
+      },
+      {
+        "field": "lora_alpha",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 16
+      },
+      {
+        "field": "lora_dropout",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 0.0
+      },
+      {
+        "field": "quantization",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": "4bit"
+      },
+      {
+        "field": "max_seq_length",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 2048
+      },
+      {
+        "field": "seed",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 3407
+      },
+      {
+        "field": "loss_target",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": "assistant_only"
+      },
+      {
+        "field": "packing",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": false
+      },
+      {
+        "field": "eval_every_steps",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 10
+      },
+      {
+        "field": "save_every_steps",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 10
+      },
+      {
+        "field": "keep_checkpoints",
+        "source": "recipe_default",
+        "requested": null,
+        "resolved": 3
+      },
+      {
+        "field": "precision",
+        "source": "hardware",
+        "requested": null,
+        "resolved": "bf16"
+      }
+    ],
+    "config_sha256": "da0ae1c66955efa79484158b629cb1d84b86929013d6f47ecf0cda6109902e51"
+  },
+  "runtime": {
+    "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d",
+    "packages": {
+      "unsloth": "2026.11.12",
+      "unsloth_zoo": "2026.11.12",
+      "torch": "2.14.1",
+      "transformers": "5.17.0",
+      "trl": "1.15.0",
+      "peft": "0.22.0",
+      "bitsandbytes": "0.50.2",
+      "datasets": "4.8.5",
+      "accelerate": "1.16.0",
+      "xformers": "0.0.36",
+      "triton": "3.8.0"
+    },
+    "cuda_version": "13.0",
+    "driver_version": "610.88",
+    "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+    "gpu_memory_mib": 8191,
+    "image_digest": null
+  },
+  "metrics": {
+    "global_steps": 30,
+    "supervised_tokens": 2771,
+    "final_train_loss": 0.00026903540128841996,
+    "final_eval_loss": 0.0005255251307971776,
+    "peak_vram_mib": 1344
+  },
+  "verification": {
+    "verified_at": "2026-11-28T09:42:16.401553Z",
+    "method": "clean_reload_generate",
+    "passed": true,
+    "prompt_sha256": "3776c10040aadd26bb87dd8033bc690943a82fdaf9d9cfcdfd31843739181f5e",
+    "output_sha256": "27c90e05c9048ab6d3371096cdc3d29673afef68112a7150a33a95fc620080fd"
+  },
+  "files": [
+    {
+      "path": "adapter_config.json",
+      "artifact": {
+        "sha256": "38160e6cec2c2e1ce3af243a519fed781ec7d423f2456353359f20c82a1986f5",
+        "size_bytes": 1354
+      }
+    },
+    {
+      "path": "adapter_model.safetensors",
+      "artifact": {
+        "sha256": "12bec6391b24af65d2cdd2f2244857a273e90042b6dc59f2a058f535eacfd189",
+        "size_bytes": 45118424
+      }
+    },
+    {
+      "path": "chat_template.jinja",
+      "artifact": {
+        "sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+        "size_bytes": 3827
+      }
+    },
+    {
+      "path": "tokenizer.json",
+      "artifact": {
+        "sha256": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b",
+        "size_bytes": 17209920
+      }
+    },
+    {
+      "path": "tokenizer_config.json",
+      "artifact": {
+        "sha256": "17f4ad549ab4d74b561b80e89b18d18f24eb88187aff888e612587b2aabc90b7",
+        "size_bytes": 50704
+      }
+    }
+  ]
+}
