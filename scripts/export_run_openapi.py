@@ -1,0 +1,26 @@
+"""Export the run router's OpenAPI schema without a running controller."""
+
+import json
+from pathlib import Path
+
+from fastapi import FastAPI
+
+from modelforge.job_api import job_router
+
+
+PATH = Path(__file__).resolve().parents[1] / "contracts" / "runs.openapi.json"
+
+
+def build_schema() -> str:
+    app = FastAPI(title="ModelForge Run API", version="1.0.0")
+    app.include_router(job_router)
+    return json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
+
+
+def main() -> None:
+    PATH.parent.mkdir(exist_ok=True)
+    PATH.write_text(build_schema(), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3193 @@
+{
+  "components": {
+    "schemas": {
+      "ArtifactFile": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "artifact"
+        ],
+        "title": "ArtifactFile",
+        "type": "object"
+      },
+      "ArtifactReady": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "type": {
+            "const": "artifact_ready",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "artifact_id",
+          "manifest"
+        ],
+        "title": "ArtifactReady",
+        "type": "object"
+      },
+      "ArtifactRef": {
+        "additionalProperties": false,
+        "description": "Identity and size of an exact byte sequence, independent of storage.",
+        "properties": {
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "ArtifactRef",
+        "type": "object"
+      },
+      "AttemptPage": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/RunAttempt"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "attempts",
+          "next_offset"
+        ],
+        "title": "AttemptPage",
+        "type": "object"
+      },
+      "AttemptPinned": {
+        "additionalProperties": false,
+        "description": "The config, runtime, and starting point an attempt saved before training.",
+        "properties": {
+          "config_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "runtime_id": {
+            "title": "Runtime Id",
+            "type": "string"
+          },
+          "start_checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Checkpoint Id"
+          },
+          "start_step": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Start Step",
+            "type": "integer"
+          },
+          "type": {
+            "const": "attempt_pinned",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "config_sha256",
+          "runtime_id"
+        ],
+        "title": "AttemptPinned",
+        "type": "object"
+      },
+      "BaseModelRef": {
+        "additionalProperties": false,
+        "description": "A model repository pinned to an immutable commit, never a branch or tag.",
+        "properties": {
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_id",
+          "revision"
+        ],
+        "title": "BaseModelRef",
+        "type": "object"
+      },
+      "CheckpointPage": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/RunCheckpoint"
+            },
+            "title": "Checkpoints",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "checkpoints",
+          "next_offset"
+        ],
+        "title": "CheckpointPage",
+        "type": "object"
+      },
+      "CheckpointSaved": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpoint_id": {
+            "title": "Checkpoint Id",
+            "type": "string"
+          },
+          "global_step": {
+            "exclusiveMinimum": 0.0,
+            "title": "Global Step",
+            "type": "integer"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "type": {
+            "const": "checkpoint_saved",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "checkpoint_id",
+          "global_step",
+          "manifest"
+        ],
+        "title": "CheckpointSaved",
+        "type": "object"
+      },
+      "ConfigIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "unknown_setting",
+              "unsupported_setting",
+              "invalid_value",
+              "recipe_not_found",
+              "recipe_version_mismatch",
+              "unverified_recipe_not_acknowledged",
+              "dataset_incompatible"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "field_path": {
+            "default": [],
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Field Path",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ConfigIssue",
+        "type": "object"
+      },
+      "CpuJobArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cpu_test",
+            "title": "Kind",
+            "type": "string"
+          },
+          "result_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Result Sha256",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "steps": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "run_id",
+          "attempt_id",
+          "steps",
+          "result_sha256"
+        ],
+        "title": "CpuJobArtifact",
+        "type": "object"
+      },
+      "CpuJobRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "cpu_test",
+            "title": "Kind",
+            "type": "string"
+          },
+          "steps": {
+            "default": 20,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "CpuJobRequest",
+        "type": "object"
+      },
+      "DatasetVersionRef": {
+        "additionalProperties": false,
+        "description": "An exact committed dataset version, pinned by its manifest bytes.",
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version_id",
+          "manifest"
+        ],
+        "title": "DatasetVersionRef",
+        "type": "object"
+      },
+      "EventPage": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RunEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_after": {
+            "minimum": 0.0,
+            "title": "Next After",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "next_after",
+          "has_more"
+        ],
+        "title": "EventPage",
+        "type": "object"
+      },
+      "IssueRow": {
+        "additionalProperties": false,
+        "description": "The dataset row an issue is about. Never carries the row's content.",
+        "properties": {
+          "reason": {
+            "enum": [
+              "tools_unsupported",
+              "system_role_unsupported",
+              "template_error",
+              "prefix_unstable",
+              "span_mismatch",
+              "content_not_rendered",
+              "too_long",
+              "no_supervised_tokens"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "split": {
+            "enum": [
+              "train",
+              "validation"
+            ],
+            "title": "Split",
+            "type": "string"
+          }
+        },
+        "required": [
+          "split",
+          "row_id",
+          "reason"
+        ],
+        "title": "IssueRow",
+        "type": "object"
+      },
+      "JobPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next_offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/JobRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs",
+          "next_offset"
+        ],
+        "title": "JobPage",
+        "type": "object"
+      },
+      "JobRun": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "attempt_number": {
+            "exclusiveMinimum": 0.0,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The error from the latest state change, if it had one."
+          },
+          "kind": {
+            "enum": [
+              "cpu_test",
+              "sft"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_sequence": {
+            "minimum": 0.0,
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "cpu_test": "#/components/schemas/CpuJobRequest",
+                    "sft": "#/components/schemas/SftJobRequest"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CpuJobRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SftJobRequest"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when this controller cannot read the stored request.",
+            "title": "Request"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "validating",
+              "running",
+              "finalizing",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerContact"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The current attempt's worker. Null before its first contact, and for CPU test runs. It can be null while worker_active is true."
+          },
+          "worker_active": {
+            "description": "True until the exit of every worker process launched for this run is confirmed, including processes from earlier attempts. It can stay true after the run is cancelled. Always false for CPU test runs.",
+            "title": "Worker Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "attempt_id",
+          "attempt_number",
+          "kind",
+          "request",
+          "state",
+          "error",
+          "worker",
+          "worker_active",
+          "created_at",
+          "updated_at",
+          "last_sequence",
+          "artifact"
+        ],
+        "title": "JobRun",
+        "type": "object"
+      },
+      "JsonValue": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object"
+          },
+          {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "stream": {
+            "enum": [
+              "stdout",
+              "stderr",
+              "system"
+            ],
+            "title": "Stream",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "const": "log",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "stream",
+          "text"
+        ],
+        "title": "LogLine",
+        "type": "object"
+      },
+      "MetricPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "minimum": 0.0,
+            "title": "Epoch",
+            "type": "number"
+          },
+          "eval_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eval Loss"
+          },
+          "grad_norm": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grad Norm"
+          },
+          "learning_rate": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Rate"
+          },
+          "loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loss"
+          },
+          "peak_vram_mib": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mib"
+          },
+          "step": {
+            "minimum": 0.0,
+            "title": "Step",
+            "type": "integer"
+          },
+          "supervised_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supervised Tokens"
+          },
+          "type": {
+            "const": "metric",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "step",
+          "epoch"
+        ],
+        "title": "MetricPoint",
+        "type": "object"
+      },
+      "ModelArtifactManifest": {
+        "additionalProperties": false,
+        "description": "A ready LoRA adapter, everything needed to load it, and how it was produced.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            },
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "kind": {
+            "const": "lora_adapter",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/TrainingMetrics"
+          },
+          "resolved_config": {
+            "$ref": "#/components/schemas/ResolvedSftConfig"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeFingerprint"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ReloadVerification"
+          }
+        },
+        "required": [
+          "schema_version",
+          "artifact_id",
+          "kind",
+          "run_id",
+          "attempt_id",
+          "created_at",
+          "resolved_config",
+          "runtime",
+          "metrics",
+          "verification",
+          "files"
+        ],
+        "title": "ModelArtifactManifest",
+        "type": "object"
+      },
+      "ModelRecipe": {
+        "additionalProperties": false,
+        "description": "A tested combination of model, tokenizer, template, runtime, and limits.\n\nRecipes ship with ModelForge as data. They are not user input.",
+        "properties": {
+          "allowed_quantization": {
+            "items": {
+              "enum": [
+                "none",
+                "4bit"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Allowed Quantization",
+            "type": "array"
+          },
+          "base_model": {
+            "$ref": "#/components/schemas/BaseModelRef"
+          },
+          "chat_template_kwargs": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "title": "Chat Template Kwargs",
+            "type": "object"
+          },
+          "chat_template_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Chat Template Sha256",
+            "type": "string"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/SftSettings"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "lora_target_modules": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Lora Target Modules",
+            "type": "array"
+          },
+          "max_seq_length_limit": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Seq Length Limit",
+            "type": "integer"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "recipe_version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Recipe Version",
+            "type": "integer"
+          },
+          "runtime_id": {
+            "title": "Runtime Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "supports_packing": {
+            "title": "Supports Packing",
+            "type": "boolean"
+          },
+          "supports_system_role": {
+            "title": "Supports System Role",
+            "type": "boolean"
+          },
+          "supports_tools": {
+            "title": "Supports Tools",
+            "type": "boolean"
+          },
+          "tokenizer_revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Tokenizer Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "recipe_id",
+          "recipe_version",
+          "status",
+          "display_name",
+          "base_model",
+          "tokenizer_revision",
+          "chat_template_sha256",
+          "supports_system_role",
+          "supports_tools",
+          "supports_packing",
+          "lora_target_modules",
+          "allowed_quantization",
+          "max_seq_length_limit",
+          "runtime_id",
+          "defaults"
+        ],
+        "title": "ModelRecipe",
+        "type": "object"
+      },
+      "OutputPage": {
+        "additionalProperties": false,
+        "description": "Raw worker terminal output. It can include dataset text and local paths.\n\nShow it only when the user asks, as plain text. Offsets count bytes in the stored\noutput, not characters in `text`.",
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "complete": {
+            "description": "True once the attempt is released and this page reaches the end of its output.",
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "next_offset": {
+            "minimum": 0.0,
+            "title": "Next Offset",
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "attempt_id",
+          "offset",
+          "next_offset",
+          "text",
+          "complete"
+        ],
+        "title": "OutputPage",
+        "type": "object"
+      },
+      "PreflightCompleted": {
+        "additionalProperties": false,
+        "description": "The outcome of an attempt's preflight. The stored report lists every issue.",
+        "properties": {
+          "dataset_issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ConfigIssue"
+            },
+            "maxItems": 50,
+            "title": "Dataset Issues",
+            "type": "array"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "total_dataset_issues": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Dataset Issues",
+            "type": "integer"
+          },
+          "type": {
+            "const": "preflight_completed",
+            "title": "Type",
+            "type": "string"
+          },
+          "worker_issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkerIssue"
+            },
+            "title": "Worker Issues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "passed",
+          "report"
+        ],
+        "title": "PreflightCompleted",
+        "type": "object"
+      },
+      "PreflightReport": {
+        "additionalProperties": false,
+        "description": "Every issue an attempt's preflight found. Messages never include row content.",
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dataset_issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ConfigIssue"
+            },
+            "title": "Dataset Issues",
+            "type": "array"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "worker_issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkerIssue"
+            },
+            "title": "Worker Issues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "run_id",
+          "attempt_id",
+          "created_at",
+          "passed"
+        ],
+        "title": "PreflightReport",
+        "type": "object"
+      },
+      "RecipeRef": {
+        "additionalProperties": false,
+        "properties": {
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "recipe_version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Recipe Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "recipe_version"
+        ],
+        "title": "RecipeRef",
+        "type": "object"
+      },
+      "ReloadVerification": {
+        "additionalProperties": false,
+        "description": "Evidence that the saved files load cleanly and generate before the artifact is ready.",
+        "properties": {
+          "method": {
+            "const": "clean_reload_generate",
+            "title": "Method",
+            "type": "string"
+          },
+          "output_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Output Sha256",
+            "type": "string"
+          },
+          "passed": {
+            "const": true,
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Prompt Sha256",
+            "type": "string"
+          },
+          "verified_at": {
+            "format": "date-time",
+            "title": "Verified At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verified_at",
+          "method",
+          "passed",
+          "prompt_sha256",
+          "output_sha256"
+        ],
+        "title": "ReloadVerification",
+        "type": "object"
+      },
+      "ResolvedSftConfig": {
+        "additionalProperties": false,
+        "description": "The exact configuration a worker must apply, with the origin of each value.",
+        "properties": {
+          "config_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "effective_batch_size": {
+            "exclusiveMinimum": 0.0,
+            "title": "Effective Batch Size",
+            "type": "integer"
+          },
+          "method": {
+            "const": "sft_lora",
+            "title": "Method",
+            "type": "string"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bf16",
+                  "fp16"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/ModelRecipe"
+          },
+          "request_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Request Sha256",
+            "type": "string"
+          },
+          "resolutions": {
+            "items": {
+              "$ref": "#/components/schemas/SettingResolution"
+            },
+            "title": "Resolutions",
+            "type": "array"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SftSettings"
+          },
+          "train_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "validation_dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "schema_version",
+          "method",
+          "request_sha256",
+          "recipe",
+          "train_dataset",
+          "settings",
+          "effective_batch_size",
+          "resolutions",
+          "config_sha256"
+        ],
+        "title": "ResolvedSftConfig",
+        "type": "object"
+      },
+      "RetryRunRequest": {
+        "additionalProperties": false,
+        "description": "Where a new attempt starts.\n\n`latest` uses the current attempt's most recently published available checkpoint. If\nit has none, the new attempt starts where the current one did: from the same\ncheckpoint or step 0. CPU test runs always start at step 0.",
+        "properties": {
+          "checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Id"
+          },
+          "start_from": {
+            "default": "latest",
+            "enum": [
+              "latest",
+              "beginning",
+              "checkpoint"
+            ],
+            "title": "Start From",
+            "type": "string"
+          }
+        },
+        "title": "RetryRunRequest",
+        "type": "object"
+      },
+      "RunApiError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "config_invalid",
+              "training_unavailable",
+              "run_not_found",
+              "attempt_not_found",
+              "checkpoint_not_found",
+              "preflight_not_found",
+              "output_not_found",
+              "artifact_not_found",
+              "idempotency_conflict",
+              "run_not_interrupted",
+              "run_storage_unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ConfigIssue"
+            },
+            "maxItems": 50,
+            "title": "Issues",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "total_issues": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Issues",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "RunApiError",
+        "type": "object"
+      },
+      "RunAttempt": {
+        "additionalProperties": false,
+        "description": "One attempt, with the config and runtime it saved before training.",
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "launched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until a worker process is launched.",
+            "title": "Launched At"
+          },
+          "number": {
+            "exclusiveMinimum": 0.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until the exit of every worker process is confirmed.",
+            "title": "Released At"
+          },
+          "resolved_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResolvedSftConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until preflight passes, and for CPU test runs."
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeFingerprint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until preflight passes, and for CPU test runs."
+          },
+          "start_checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the attempt starts at step 0.",
+            "title": "Start Checkpoint Id"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "attempt_id",
+          "number",
+          "created_at",
+          "start_checkpoint_id",
+          "resolved_config",
+          "runtime",
+          "worker",
+          "launched_at",
+          "released_at"
+        ],
+        "title": "RunAttempt",
+        "type": "object"
+      },
+      "RunCheckpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "available": {
+            "description": "False after retention removes the files. The manifest and history remain.",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "checkpoint_id": {
+            "title": "Checkpoint Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "global_step": {
+            "exclusiveMinimum": 0.0,
+            "title": "Global Step",
+            "type": "integer"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpoint_id",
+          "run_id",
+          "attempt_id",
+          "global_step",
+          "created_at",
+          "manifest",
+          "available"
+        ],
+        "title": "RunCheckpoint",
+        "type": "object"
+      },
+      "RunError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "config_invalid",
+              "dataset_unavailable",
+              "dataset_checksum_mismatch",
+              "dataset_incompatible",
+              "worker_incompatible",
+              "base_model_unavailable",
+              "settings_not_applied",
+              "checkpoint_invalid",
+              "checkpoint_incompatible",
+              "non_finite_loss",
+              "out_of_memory",
+              "worker_disconnected",
+              "runtime_error",
+              "artifact_invalid",
+              "cancelled_by_user"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
+        "title": "RunError",
+        "type": "object"
+      },
+      "RunEvent": {
+        "additionalProperties": false,
+        "description": "One persisted event. `sequence` starts at 1 and increases by 1 per run.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "payload": {
+            "discriminator": {
+              "mapping": {
+                "artifact_ready": "#/components/schemas/ArtifactReady",
+                "attempt_pinned": "#/components/schemas/AttemptPinned",
+                "checkpoint_saved": "#/components/schemas/CheckpointSaved",
+                "log": "#/components/schemas/LogLine",
+                "metric": "#/components/schemas/MetricPoint",
+                "preflight_completed": "#/components/schemas/PreflightCompleted",
+                "state_changed": "#/components/schemas/StateChanged"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StateChanged"
+              },
+              {
+                "$ref": "#/components/schemas/PreflightCompleted"
+              },
+              {
+                "$ref": "#/components/schemas/AttemptPinned"
+              },
+              {
+                "$ref": "#/components/schemas/MetricPoint"
+              },
+              {
+                "$ref": "#/components/schemas/LogLine"
+              },
+              {
+                "$ref": "#/components/schemas/CheckpointSaved"
+              },
+              {
+                "$ref": "#/components/schemas/ArtifactReady"
+              }
+            ],
+            "title": "Payload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "exclusiveMinimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "run_id",
+          "attempt_id",
+          "sequence",
+          "at",
+          "payload"
+        ],
+        "title": "RunEvent",
+        "type": "object"
+      },
+      "RuntimeFingerprint": {
+        "additionalProperties": false,
+        "description": "The software and hardware that actually executed a step.",
+        "properties": {
+          "cuda_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cuda Version"
+          },
+          "driver_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Version"
+          },
+          "gpu_memory_mib": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Memory Mib"
+          },
+          "gpu_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Name"
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Digest"
+          },
+          "packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "minProperties": 1,
+            "title": "Packages",
+            "type": "object"
+          },
+          "runtime_id": {
+            "title": "Runtime Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runtime_id",
+          "packages"
+        ],
+        "title": "RuntimeFingerprint",
+        "type": "object"
+      },
+      "SettingResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "resolved": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "source": {
+            "enum": [
+              "requested",
+              "recipe_default",
+              "not_applicable",
+              "hardware"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "source"
+        ],
+        "title": "SettingResolution",
+        "type": "object"
+      },
+      "SftJobRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "sft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "sft": {
+            "$ref": "#/components/schemas/SftRequest"
+          }
+        },
+        "required": [
+          "kind",
+          "sft"
+        ],
+        "title": "SftJobRequest",
+        "type": "object"
+      },
+      "SftRequest": {
+        "additionalProperties": false,
+        "description": "What a user or client asked for. Unknown fields are rejected.",
+        "properties": {
+          "acknowledge_unverified_recipe": {
+            "default": false,
+            "title": "Acknowledge Unverified Recipe",
+            "type": "boolean"
+          },
+          "method": {
+            "const": "sft_lora",
+            "title": "Method",
+            "type": "string"
+          },
+          "output_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Label"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SftSettingsRequest",
+            "default": {}
+          },
+          "train_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "validation_dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "schema_version",
+          "method",
+          "recipe",
+          "train_dataset"
+        ],
+        "title": "SftRequest",
+        "type": "object"
+      },
+      "SftSettings": {
+        "additionalProperties": false,
+        "description": "Every SFT setting with a concrete value. Exactly one of epochs or max_steps is set.",
+        "properties": {
+          "epochs": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epochs"
+          },
+          "eval_every_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eval Every Steps"
+          },
+          "gradient_accumulation_steps": {
+            "exclusiveMinimum": 0.0,
+            "title": "Gradient Accumulation Steps",
+            "type": "integer"
+          },
+          "keep_checkpoints": {
+            "exclusiveMinimum": 0.0,
+            "title": "Keep Checkpoints",
+            "type": "integer"
+          },
+          "learning_rate": {
+            "exclusiveMinimum": 0.0,
+            "title": "Learning Rate",
+            "type": "number"
+          },
+          "lora_alpha": {
+            "exclusiveMinimum": 0.0,
+            "title": "Lora Alpha",
+            "type": "integer"
+          },
+          "lora_dropout": {
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.0,
+            "title": "Lora Dropout",
+            "type": "number"
+          },
+          "lora_r": {
+            "exclusiveMinimum": 0.0,
+            "title": "Lora R",
+            "type": "integer"
+          },
+          "loss_target": {
+            "const": "assistant_only",
+            "title": "Loss Target",
+            "type": "string"
+          },
+          "max_seq_length": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Seq Length",
+            "type": "integer"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Steps"
+          },
+          "packing": {
+            "title": "Packing",
+            "type": "boolean"
+          },
+          "per_device_batch_size": {
+            "exclusiveMinimum": 0.0,
+            "title": "Per Device Batch Size",
+            "type": "integer"
+          },
+          "quantization": {
+            "enum": [
+              "none",
+              "4bit"
+            ],
+            "title": "Quantization",
+            "type": "string"
+          },
+          "save_every_steps": {
+            "exclusiveMinimum": 0.0,
+            "title": "Save Every Steps",
+            "type": "integer"
+          },
+          "seed": {
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "warmup_steps": {
+            "minimum": 0.0,
+            "title": "Warmup Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "learning_rate",
+          "per_device_batch_size",
+          "gradient_accumulation_steps",
+          "warmup_steps",
+          "lora_r",
+          "lora_alpha",
+          "lora_dropout",
+          "quantization",
+          "max_seq_length",
+          "seed",
+          "loss_target",
+          "packing",
+          "save_every_steps",
+          "keep_checkpoints"
+        ],
+        "title": "SftSettings",
+        "type": "object"
+      },
+      "SftSettingsRequest": {
+        "additionalProperties": false,
+        "description": "Requested settings. A missing or null field means: use the recipe default.",
+        "properties": {
+          "epochs": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epochs"
+          },
+          "eval_every_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eval Every Steps"
+          },
+          "gradient_accumulation_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gradient Accumulation Steps"
+          },
+          "keep_checkpoints": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Checkpoints"
+          },
+          "learning_rate": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Rate"
+          },
+          "lora_alpha": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Alpha"
+          },
+          "lora_dropout": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Dropout"
+          },
+          "lora_r": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora R"
+          },
+          "loss_target": {
+            "anyOf": [
+              {
+                "const": "assistant_only",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loss Target"
+          },
+          "max_seq_length": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Seq Length"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Steps"
+          },
+          "packing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packing"
+          },
+          "per_device_batch_size": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Device Batch Size"
+          },
+          "quantization": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "4bit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantization"
+          },
+          "save_every_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Save Every Steps"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "warmup_steps": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warmup Steps"
+          }
+        },
+        "title": "SftSettingsRequest",
+        "type": "object"
+      },
+      "StateChanged": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "validating",
+                  "running",
+                  "finalizing",
+                  "succeeded",
+                  "failed",
+                  "cancelled",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From State"
+          },
+          "to_state": {
+            "enum": [
+              "queued",
+              "validating",
+              "running",
+              "finalizing",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "To State",
+            "type": "string"
+          },
+          "type": {
+            "const": "state_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "from_state",
+          "to_state"
+        ],
+        "title": "StateChanged",
+        "type": "object"
+      },
+      "TrainingMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "final_eval_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Eval Loss"
+          },
+          "final_train_loss": {
+            "minimum": 0.0,
+            "title": "Final Train Loss",
+            "type": "number"
+          },
+          "global_steps": {
+            "exclusiveMinimum": 0.0,
+            "title": "Global Steps",
+            "type": "integer"
+          },
+          "peak_vram_mib": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mib"
+          },
+          "supervised_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Supervised Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "global_steps",
+          "supervised_tokens",
+          "final_train_loss"
+        ],
+        "title": "TrainingMetrics",
+        "type": "object"
+      },
+      "WorkerContact": {
+        "additionalProperties": false,
+        "description": "Worker connectivity, tracked separately from run state.",
+        "properties": {
+          "health": {
+            "enum": [
+              "connected",
+              "stale",
+              "disconnected"
+            ],
+            "title": "Health",
+            "type": "string"
+          },
+          "last_contact_at": {
+            "format": "date-time",
+            "title": "Last Contact At",
+            "type": "string"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id",
+          "health",
+          "last_contact_at"
+        ],
+        "title": "WorkerContact",
+        "type": "object"
+      },
+      "WorkerIssue": {
+        "additionalProperties": false,
+        "description": "Why a worker cannot run a recipe. The message says how to fix it.",
+        "properties": {
+          "code": {
+            "enum": [
+              "unsupported_platform",
+              "compiler_missing",
+              "python_headers_missing",
+              "driver_unavailable",
+              "driver_too_old",
+              "gpu_unavailable",
+              "gpu_busy",
+              "runtime_mismatch"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "WorkerIssue",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "ModelForge Run API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Runs",
+        "tags": [
+          "runs"
+        ]
+      },
+      "post": {
+        "operationId": "submitRun",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "cpu_test": "#/components/schemas/CpuJobRequest",
+                    "sft": "#/components/schemas/SftJobRequest"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CpuJobRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SftJobRequest"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/artifact": {
+      "get": {
+        "operationId": "getRunArtifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "cpu_test": "#/components/schemas/CpuJobArtifact",
+                      "lora_adapter": "#/components/schemas/ModelArtifactManifest"
+                    },
+                    "propertyName": "kind"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CpuJobArtifact"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelArtifactManifest"
+                    }
+                  ],
+                  "title": "Response Getrunartifact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Run Artifact",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/attempts": {
+      "get": {
+        "operationId": "listRunAttempts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Run Attempts",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/attempts/{attempt_id}/output": {
+      "get": {
+        "operationId": "getRunAttemptOutput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "title": "Attempt Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutputPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Run Attempt Output",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/attempts/{attempt_id}/preflight": {
+      "get": {
+        "operationId": "getRunAttemptPreflight",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "title": "Attempt Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreflightReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Run Attempt Preflight",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancelRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/checkpoints": {
+      "get": {
+        "operationId": "listRunCheckpoints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Run Checkpoints",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/events": {
+      "get": {
+        "operationId": "listRunEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Run Events",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/retry": {
+      "post": {
+        "operationId": "retryRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryRunRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Retry Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    }
+  }
+}

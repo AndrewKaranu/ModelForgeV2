@@ -27,14 +27,16 @@
       "field_path": [
         "settings",
         "use_qlora"
-      ]
+      ],
+      "row": null
     },
     {
       "code": "unknown_setting",
       "message": "Unknown setting: dataset_path",
       "field_path": [
         "dataset_path"
-      ]
+      ],
+      "row": null
     }
   ]
 }

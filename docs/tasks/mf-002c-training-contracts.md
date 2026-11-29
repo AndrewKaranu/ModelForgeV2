@@ -7,12 +7,12 @@ The models in `modelforge.training_contracts` define version 1 of the data share
 | `ModelRecipe` | A tested combination of base model and tokenizer, each pinned to a 40-character commit. It also records the chat template checksum and [template arguments](#chat-template-arguments), tool and system-role support, LoRA target modules, allowed quantization, sequence-length limit, runtime ID, and default settings. Recipes ship with ModelForge as data and are not user input. An `unverified` recipe needs an explicit acknowledgement. |
 | `SftRequest` | What a client asked for: a recipe reference, a pinned training dataset version, an optional separate validation dataset version, and any settings to override. A missing setting means "use the recipe default". `output_label` is display text only. Storage paths are always assigned by the system. |
 | `ResolvedSftConfig` | The exact configuration a worker must apply. It embeds the recipe and pinned datasets, records every setting with a concrete value, and includes a `SettingResolution` for each field saying where its value came from. `config_sha256` fingerprints everything that changes training behavior. |
-| `RunEvent` | One persisted event, with a run ID, attempt ID, a sequence starting at 1, a timestamp, and one payload: `state_changed`, `metric`, `log`, `checkpoint_saved`, or `artifact_ready`. |
+| `RunEvent` | One persisted event, with a run ID, attempt ID, a sequence starting at 1, a timestamp, and one payload: `state_changed`, `preflight_completed`, `attempt_pinned`, `metric`, `log`, `checkpoint_saved`, or `artifact_ready`. |
 | `WorkerContact` | Worker connectivity (`connected`, `stale`, `disconnected`) and last contact time, tracked separately from run state. |
 | `CheckpointManifest` | The files saved at one step, with checksums, plus the config fingerprint, training dataset, and runtime that produced them. A `resumable` checkpoint must include optimizer, scheduler, RNG, and trainer state. |
 | `ModelArtifactManifest` | A ready LoRA adapter. It holds the adapter and tokenizer files with checksums, the embedded resolved configuration, runtime, final metrics, and evidence of a clean reload and generation. |
 
-Use JSON with `model_validate_json()` and `model_dump_json()` at boundaries, as in MF-002a. All models are frozen and strict, and they reject unknown fields. The [fixtures](../../contracts/fixtures/training) show every document. Model revisions, checksums, and runtime versions in them are placeholders until MF-003a records real ones. Regenerate them after changing the contract:
+Use JSON with `model_validate_json()` and `model_dump_json()` at boundaries, as in MF-002a. All models are frozen and strict, and they reject unknown fields. The [training fixtures](../../contracts/fixtures/training) show every document, and the [run fixtures](../../contracts/fixtures/runs) show run API responses. They are contract examples, not results from real runs. Their model revisions, checksums, and runtime versions are placeholders. Regenerate both sets after changing the contract:
 
 ```sh
 uv run --locked python scripts/generate_training_fixtures.py
@@ -34,6 +34,13 @@ Added by [MF-002d](https://github.com/AndrewKaranu/ModelForgeV2/issues/27). `Mod
 - An empty value means that the config records no arguments. It doesn't prove that none were used. `llama-3.2-1b-instruct-qlora` version 1 was trained with `date_string` set to `26 Jul 2024`, but its saved config is empty. `can_resume` can't detect this, because the config and its fingerprint haven't changed. A worker that loads version 1 must use that date everywhere it renders prompts, or refuse the run. The spike's `template_arguments()` supplies the date for that exact recipe only.
 - Changing a published recipe's arguments requires a new `recipe_version`.
 
+### Approved MF-006b rendering rules
+
+MF-006b PR 2 will add one shared renderer, and MF-004a must use it too. See the [MF-006b decisions](mf-006b-unsloth-worker.md#approved-decisions).
+
+- **Tool results:** training and inference pass `ToolResult.content` unchanged as a string. Tool-call arguments stay objects. Recipe version 2 was verified this way, so it doesn't need a new version. Any change needs a recorded recipe setting, a new recipe version, and new GPU evidence.
+- **Recipe version 1:** the worker and evaluation must refuse every `llama-3.2-1b-instruct-qlora` version 1 recipe, rather than supplying its original date. The MF-003a spike still supplies that date for its saved outputs.
+
 ## Requested and resolved settings
 
 Call `parse_sft_request()` on raw request JSON, then `resolve_sft_request()` with the available recipes. Resolution reports every problem it finds at once, raising `SftConfigError` with a tuple of `ConfigIssue`s. It never clamps or silently changes a value. Hardware-dependent precision stays unset until worker preflight calls `finalize_precision()`. That adds a `hardware` resolution and a new fingerprint.
@@ -45,7 +52,7 @@ Call `parse_sft_request()` on raw request JSON, then `resolve_sft_request()` wit
 | `unsupported_setting` | The value is valid in general, but the recipe can't honor it. Examples: a disallowed quantization, a sequence length over the recipe limit, or packing on a recipe not verified with loss masking. |
 | `recipe_not_found`, `recipe_version_mismatch` | The requested recipe ID or version isn't available. |
 | `unverified_recipe_not_acknowledged` | The recipe is unverified and the request didn't set `acknowledge_unverified_recipe`. |
-| `dataset_incompatible` | Reserved for preflight checks that need row contents, such as tool rows on a recipe without tool support, or sequences longer than the limit. MF-003a and MF-006b implement them. |
+| `dataset_incompatible` | A row can't be used with the recipe, for example because it has tools the recipe doesn't support, or too many tokens. `row` gives the split, row ID, and reason, but never the row's content. Only this code can have a `row`. [MF-006b](mf-006b-unsloth-worker.md) adds these checks. |
 
 Each `SettingResolution` source is one of the following:
 - `requested`: the client set the value.
@@ -91,8 +98,13 @@ stateDiagram-v2
 - contiguous sequence numbers and a single run ID
 - legal state changes, and no events after a terminal state
 - an attempt ID that is new to the run exactly when an interrupted run is requeued; an attempt ID is never reused
+- `preflight_completed` and `attempt_pinned` events only while `validating`, and at most once per attempt
 - `metric` and `checkpoint_saved` events only while `running` or `finalizing`, and `artifact_ready` only while `finalizing`, at most once per attempt
 - a transition to `succeeded` only after the *current* attempt has announced its artifact; an artifact from an earlier attempt doesn't count
+
+`preflight_completed` lists up to the first 50 dataset issues, the total count, and a reference to the full report. `passed` is true only when there are no worker or dataset issues. `attempt_pinned` records the config, runtime, and starting point saved before training. CPU test runs have neither event. For training runs, the ledger will require the saved values before `running`.
+
+Resumed attempts can repeat steps. Identify metrics by both attempt ID and step.
 
 ## Resume versus restart
 

@@ -10,7 +10,8 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
-from .cpu_jobs import CpuJobCoordinator, coordinator_lock
+from .coordinator_lock import coordinator_lock
+from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
 from .job_api import job_router
@@ -69,6 +70,8 @@ def local_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            # Upgrade run metadata under the lock this controller keeps until it stops.
+            await run_in_threadpool(ledger.migrate)
             # The lock guarantees that no other controller is staging artifacts here.
             await run_in_threadpool(discard_abandoned_staging)
             await run_in_threadpool(ledger.interrupt_active)

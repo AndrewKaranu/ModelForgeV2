@@ -20,23 +20,49 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 
 | Operation | Result |
 |---|---|
-| `POST /api/runs` | Returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. Requests are compared after defaults are applied. A body that can't be decoded returns `400 invalid_request`. |
+| `POST /api/runs` | Accepts a `cpu_test` or `sft` request, chosen by `kind`. SFT requests are checked, then refused with `503 training_unavailable` until MF-006b adds the worker. They aren't queued. SFT settings errors return `422 config_invalid` with `issues`. For CPU tests, returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. So does reusing the key of a run whose stored request can't be read. Requests are compared after defaults are applied. A body that can't be decoded returns `400 invalid_request`. |
 | `GET /api/runs` | Lists newest runs first with `offset`, `limit`, and `next_offset`. |
-| `GET /api/runs/{run_id}` | Returns the state, attempt ID, requested CPU steps, last sequence, and committed artifact reference when available. |
+| `GET /api/runs/{run_id}` | Returns the kind, request, state, attempt ID and number, latest error, last sequence, and committed artifact reference when available. For training runs, `worker` is the last contact with the current worker. `worker_active` stays true until every launched worker process is confirmed to have exited, so it can be true after cancellation. |
+| `GET /api/runs/{run_id}/attempts` | Lists newest attempts first, with their starting checkpoint, saved config and runtime, and worker details. CPU attempts have no training details. |
+| `GET /api/runs/{run_id}/attempts/{attempt_id}/preflight` | Returns every preflight issue, or `404 preflight_not_found`. |
+| `GET /api/runs/{run_id}/attempts/{attempt_id}/output?offset=0` | Will return raw training output. Until MF-006b adds the worker, it returns `404 output_not_found`. |
+| `GET /api/runs/{run_id}/checkpoints` | Lists the most recently published checkpoints first. `available` is false once the files have been removed. CPU runs have no checkpoints. |
 | `GET /api/runs/{run_id}/events?after=0&limit=50` | Returns events after the cursor in sequence order. Continue with `next_after`. The same cursor can resume polling when no newer events exist. |
 | `POST /api/runs/{run_id}/cancel` | Cancels queued or active work. Repeating cancellation returns the current terminal state. |
-| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. |
-| `GET /api/runs/{run_id}/artifact` | Reads the verified CPU test artifact after success. |
+| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. The optional `start_from` is `latest` (default), `beginning`, or `checkpoint` with a `checkpoint_id`. `latest` uses the current attempt's most recently published available checkpoint. If it has none, the new attempt starts where the current one did. This stops a retry from returning to a checkpoint the user skipped. A checkpoint that is unknown, removed, or from another run returns `404 checkpoint_not_found`. So does `latest` if it needs the starting checkpoint but that was removed. CPU test runs always start at step 0, so choosing a checkpoint for one returns the same error. |
+| `GET /api/runs/{run_id}/artifact` | Reads the verified artifact after success: a CPU test result or a model manifest, chosen by `kind`. |
+
+Preflight reports and artifacts must match the requested run and attempt. Artifacts must also match the run's `kind`. A mismatch is a storage error and returns `503 run_storage_unavailable`, not another attempt's data. `training_unavailable` also uses `503`, so check `code`, not just the status.
 
 The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
 
-The CPU executor accepts 1–200 steps and runs independently of the browser. It waits briefly between steps, writes deduplicated progress logs, and publishes a deterministic checksum as a `cpu_test` artifact. Use the controller’s `/openapi.json` for the response and event schemas.
+The CPU executor accepts 1–200 steps and runs independently of the browser. It waits briefly between steps, writes deduplicated progress logs, and publishes a deterministic checksum as a `cpu_test` artifact. The [run API schema](../../contracts/runs.openapi.json), [generated client](../../apps/web/src/api/generated/runs), and [example responses](../../contracts/fixtures/runs) define the contract. After changing it, regenerate the schema and client. CI checks that both are up to date:
+
+```sh
+uv run --locked python scripts/export_run_openapi.py
+npm --prefix tools/api-codegen ci
+npm --prefix tools/api-codegen run generate
+```
 
 ## Restart and publication
 
 Restart with the same data directory to recover the ledger. Queued work starts automatically. The local CPU executor runs inside the controller, so a stopped process leaves its active attempt interrupted. An explicit retry preserves the run ID and event history while allocating a fresh attempt ID and fence. Workers from an older attempt and attempts cancelled during execution cannot publish.
 
 The coordinator serializes writes in SQLite. It verifies artifact bytes and ownership before committing the artifact event, artifact pointer, and success transition together. The operating system releases the coordinator lock if its process exits. The lock prevents another controller from reconciling still-live local work in the same directory. After taking the lock, startup removes partial artifact files left by a stopped process.
+
+Recovery interrupts only CPU test runs, because their executor runs inside the controller. It doesn't change training runs, which will have their own processes. [MF-006b](mf-006b-unsloth-worker.md) adds recovery for them.
+
+## Database upgrades
+
+`runs.sqlite3` is now at version 2, which adds attempts, checkpoints, saved training values, and each run's latest error. When a controller starts with a version 1 database, it takes the coordinator lock, upgrades the database in one transaction, and keeps that lock until it stops. Existing requests, events, states, and artifact references don't change. Attempts and errors for existing runs come from their events. If another controller holds the lock, or the upgrade fails, the database stays at version 1.
+
+A saved config, runtime, or preflight reference can't be replaced.
+
+An older controller can open the database, pause before taking the lock, and continue after the upgrade. Version 1 doesn't check the database version again, so the database protects itself:
+- **Older code can't write.** Every ledger write adds an event, and version 2 rejects events from any other ledger version. The whole transaction rolls back. The older controller's submit, retry, and cancel requests return `503`. Each later migration must update this rule.
+- **Every run needs its current attempt.** A run can't be added, or moved to a new attempt, unless that attempt is saved for the same run.
+
+**There is no downgrade.** Older controllers refuse a version 2 database. Before upgrading important data, stop the controller and back up the whole data directory.
 
 ## Executor failures
 

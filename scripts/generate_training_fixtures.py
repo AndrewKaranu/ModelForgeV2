@@ -1,7 +1,6 @@
-"""Generate the MF-002c training contract fixtures deterministically.
+"""Generate the training contract and run API fixtures deterministically.
 
-Model revisions, checksums, and runtime versions are placeholders. MF-003a records real
-values from the GPU test host. Run from the repository root:
+These are contract examples, not results from real training. Model revisions, checksums, and runtime versions are placeholders. Run from the repository root:
 
     uv run --locked python scripts/generate_training_fixtures.py
 """
@@ -11,6 +10,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from modelforge.dataset_contracts import ArtifactRef
+from modelforge.run_contracts import (
+    AttemptPage,
+    CheckpointPage,
+    EventPage,
+    JobPage,
+    OutputPage,
+    PreflightReport,
+    RetryRunRequest,
+    RunApiError,
+)
 from modelforge.training_contracts import (
     ArtifactFile,
     CheckpointManifest,
@@ -24,7 +33,9 @@ from modelforge.training_contracts import (
     resolve_sft_request,
 )
 
-OUT = Path(__file__).resolve().parents[1] / "contracts" / "fixtures" / "training"
+FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "fixtures"
+OUT = FIXTURES / "training"
+RUNS_OUT = FIXTURES / "runs"
 START = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
 PLACEHOLDER_REVISION = "0" * 39 + "1"
 
@@ -235,13 +246,143 @@ def build_fixtures() -> dict[str, str]:
     cut.change("validating", "running")
     cut.add({"type": "metric", "step": 64, "epoch": 2.0, "loss": 1.25, "peak_vram_mib": 6650})
     out["run-events-interrupted.jsonl"] = cut.jsonl()
+
+    # Preflight stops a run whose rows the recipe can't train on.
+    blocked = EventLog("run_d", "att_d1")
+    blocked.change(None, "queued")
+    blocked.change("queued", "validating")
+    blocked.add({"type": "preflight_completed", "passed": False, "dataset_issues": DATASET_ISSUES,
+                 "total_dataset_issues": len(DATASET_ISSUES), "report": ref(preflight_report())})
+    blocked.change("validating", "failed", error=DATASET_ERROR)
+    out["run-events-preflight-failed.jsonl"] = blocked.jsonl()
+
+    # A resumed attempt repeats steps after its checkpoint, so step 48 appears twice.
+    saved = checkpoint("run_e", "att_e1", 32, "resumable", config)
+    resumed = EventLog("run_e", "att_e1")
+    for attempt, start in (("att_e1", {}), ("att_e2", {"start_checkpoint_id": saved.checkpoint_id, "start_step": 32})):
+        resumed.change(*(("interrupted", "queued") if start else (None, "queued")), attempt_id=attempt)
+        resumed.change("queued", "validating")
+        resumed.add({"type": "preflight_completed", "passed": True, "report": ref(f"preflight report {attempt}")})
+        resumed.add({"type": "attempt_pinned", "config_sha256": config.config_sha256,
+                     "runtime_id": RUNTIME.runtime_id, **start})
+        resumed.change("validating", "running")
+        if not start:
+            resumed.add({"type": "checkpoint_saved", "checkpoint_id": saved.checkpoint_id, "global_step": 32,
+                         "manifest": ref(pretty(saved))})
+        resumed.add({"type": "metric", "step": 48, "epoch": 1.5, "loss": 1.48, "peak_vram_mib": 6650})
+        if not start:
+            resumed.change("running", "interrupted", error=DISCONNECTED)
+    out["run-events-resumed.jsonl"] = resumed.jsonl()
     return out
 
 
+def row_issue(split: str, row_id: str, reason: str, message: str) -> dict:
+    return {"code": "dataset_incompatible", "message": message,
+            "row": {"split": split, "row_id": row_id, "reason": reason}}
+
+
+DATASET_ISSUES = [
+    row_issue("train", "train-12", "too_long", "The row has 2,310 tokens. The limit is 2,048."),
+    row_issue("train", "train-40", "content_not_rendered", "The chat template leaves out text from message 3."),
+    row_issue("validation", "validation-7", "no_supervised_tokens", "Nothing in the row would receive loss."),
+]
+DATASET_ERROR = {"code": "dataset_incompatible", "retryable": False,
+                 "message": "3 rows can't be used with this recipe. Fix them, then start a new run."}
+DISCONNECTED = {"code": "worker_disconnected", "retryable": True, "message": "The training worker stopped."}
+WORKER_ERROR = {"code": "worker_incompatible", "retryable": True,
+                "message": "The worker can't run this recipe. Fix the listed problems, then retry."}
+
+
+def preflight_report() -> str:
+    return pretty(PreflightReport.model_validate_json(json.dumps({
+        "schema_version": 1, "run_id": "run_d", "attempt_id": "att_d1",
+        "created_at": (START + timedelta(minutes=1)).isoformat(), "passed": False,
+        "dataset_issues": DATASET_ISSUES,
+    })))
+
+
+def build_run_fixtures() -> dict[str, str]:
+    """Example run API responses for the run and model views."""
+    config = finalize_precision(resolve_sft_request(parse_sft_request(json.dumps(FULL)), RECIPES), "bf16")
+    time = lambda minutes: (START + timedelta(minutes=minutes)).isoformat()
+    contact = lambda health, minutes: {"worker_id": "local", "health": health, "last_contact_at": time(minutes)}
+
+    def run(run_id: str, state: str, sequence: int, **changes) -> dict:
+        attempt = run_id.replace("run_", "att_") + str(changes.get("attempt_number", 1))
+        return {
+            "run_id": run_id, "attempt_id": attempt, "attempt_number": 1, "kind": "sft",
+            "request": {"kind": "sft", "sft": FULL}, "state": state, "error": None, "worker": None,
+            "worker_active": False, "created_at": time(0), "updated_at": time(sequence),
+            "last_sequence": sequence, "artifact": None, **changes,
+        }
+
+    cpu = {"kind": "cpu_test", "request": {"kind": "cpu_test", "steps": 20}}
+    runs = [
+        run("run_queued", "queued", 1),
+        run("run_training", "running", 12, worker=contact("connected", 12), worker_active=True),
+        run("run_unreachable", "running", 12, worker=contact("disconnected", 9), worker_active=True),
+        run("run_stopping", "cancelled", 13, worker=contact("stale", 12), worker_active=True, error={
+            "code": "cancelled_by_user", "retryable": False, "message": "The run was cancelled."}),
+        run("run_interrupted", "interrupted", 10, worker=contact("disconnected", 9), error=DISCONNECTED),
+        run("run_e", "running", 15, attempt_number=2, worker=contact("connected", 15), worker_active=True),
+        # The new attempt is queued, but the previous attempt's process hasn't exited yet.
+        run("run_waiting", "queued", 11, attempt_number=2, worker_active=True),
+        run("run_bad_worker", "interrupted", 4, worker=contact("disconnected", 3), error=WORKER_ERROR),
+        run("run_d", "failed", 4, worker=contact("disconnected", 3), error=DATASET_ERROR),
+        run("run_trained", "succeeded", 16, worker=contact("disconnected", 16),
+            artifact=ref(build_fixtures()["model-artifact.json"])),
+        run("run_cpu_active", "running", 12, **cpu),
+        run("run_cpu", "succeeded", 24, **cpu, artifact=ref("cpu artifact")),
+        run("run_unreadable", "failed", 2, request=None, error={
+            "code": "config_invalid", "retryable": False,
+            "message": "This ModelForge version cannot read the run request."}),
+    ]
+    saved = {"resolved_config": config.model_dump(mode="json"), "runtime": RUNTIME.model_dump(mode="json")}
+    attempt = lambda number, **changes: {
+        "run_id": "run_e", "attempt_id": f"att_e{number}", "number": number, "created_at": time(number * 5),
+        "start_checkpoint_id": None, "launched_at": time(number * 5 + 1), "released_at": None, **saved, **changes}
+    checkpoint_item = lambda step, available: {
+        "checkpoint_id": f"ckpt_run_e_{step}", "run_id": "run_e", "attempt_id": "att_e1", "global_step": step,
+        "created_at": time(step // 8), "available": available,
+        "manifest": ref(pretty(checkpoint("run_e", "att_e1", step, "resumable", config)))}
+    error = lambda code, message, **details: {"code": code, "message": message, **details}
+    examples = {
+        "runs": (JobPage, {"runs": runs, "next_offset": None}),
+        "attempts": (AttemptPage, {"next_offset": None, "attempts": [
+            attempt(2, start_checkpoint_id="ckpt_run_e_32", worker=contact("connected", 15)),
+            attempt(1, released_at=time(9), worker=contact("disconnected", 9)),
+        ]}),
+        "checkpoints": (CheckpointPage, {"next_offset": None, "checkpoints": [
+            checkpoint_item(32, True), checkpoint_item(16, False)]}),
+        "events": (EventPage, {
+            "events": [json.loads(line) for line in build_fixtures()["run-events-resumed.jsonl"].splitlines()],
+            "next_after": len(build_fixtures()["run-events-resumed.jsonl"].splitlines()), "has_more": False}),
+        "output": (OutputPage, {
+            "run_id": "run_e", "attempt_id": "att_e2", "offset": 0, "next_offset": 33, "complete": False,
+            "text": "Loading weights\nStep 48 of 96...\n"}),
+        "retry_from_checkpoint": (RetryRunRequest, {
+            "start_from": "checkpoint", "checkpoint_id": "ckpt_run_e_32"}),
+        "error_settings": (RunApiError, error(
+            "config_invalid", "Check the training settings and try again.", total_issues=1, issues=[{
+                "code": "unknown_setting", "message": "Unknown setting: settings.use_qlora",
+                "field_path": ["settings", "use_qlora"]}])),
+        "error_training_unavailable": (RunApiError, error(
+            "training_unavailable", "Training isn't available on this controller yet.")),
+    }
+    document = {"note": "Contract examples only. None of these are results from real runs."}
+    for name, (model, example) in examples.items():
+        document[name] = model.model_validate_json(json.dumps(example)).model_dump(mode="json")
+    return {
+        "run-api.json": json.dumps(document, indent=2) + "\n",
+        "preflight-report.json": preflight_report(),
+    }
+
+
 def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    for name, text in build_fixtures().items():
-        (OUT / name).write_text(text, encoding="utf-8")
+    for directory, fixtures in ((OUT, build_fixtures()), (RUNS_OUT, build_run_fixtures())):
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, text in fixtures.items():
+            (directory / name).write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":

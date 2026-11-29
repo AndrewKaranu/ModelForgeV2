@@ -12,8 +12,10 @@ from pydantic import ValidationError
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.training_contracts import (
     ALLOWED_TRANSITIONS,
+    MAX_LISTED_ISSUES,
     TERMINAL_STATES,
     CheckpointManifest,
+    ConfigIssue,
     FrozenMapping,
     ModelArtifactManifest,
     ModelRecipe,
@@ -76,6 +78,8 @@ class TrainingFixtureTests(TestCase):
             "run-events-succeeded.jsonl": "succeeded",
             "run-events-oom.jsonl": "failed",
             "run-events-interrupted.jsonl": "running",
+            "run-events-preflight-failed.jsonl": "failed",
+            "run-events-resumed.jsonl": "running",
         }
         for name, state in expected.items():
             with self.subTest(fixture=name):
@@ -477,6 +481,54 @@ class RunStateTests(TestCase):
             change("att_a2", "finalizing", "succeeded"),
         ]
         self.expect_code(self.renumber(done[:ready + 1] + retry), "success_without_artifact")
+
+    def test_preflight_and_saved_values_come_once_before_training(self):
+        log = events("run-events-resumed.jsonl")
+        self.assertEqual(validate_run_events(log), "running")
+        kinds = [e.payload.type for e in log]
+        for kind, code in (("preflight_completed", "duplicate_preflight"), ("attempt_pinned", "duplicate_pin")):
+            with self.subTest(kind=kind):
+                self.assertEqual(kinds.count(kind), 2)  # Once for each attempt.
+                at = kinds.index(kind)
+                self.expect_code(self.renumber(log[:at + 1] + [log[at]] + log[at + 1:]), code)
+                self.expect_code(self.renumber([log[0], log[at]]), "payload_not_allowed")
+                running = next(i for i, e in enumerate(log) if e.payload.type == "state_changed"
+                               and e.payload.to_state == "running")
+                self.expect_code(self.renumber(log[:at] + log[at + 1:running + 1] + [log[at]]), "payload_not_allowed")
+
+    def test_preflight_outcome_matches_its_issues(self):
+        row = {"split": "train", "row_id": "row-1", "reason": "too_long"}
+        issue = {"code": "dataset_incompatible", "message": "Too long.", "row": row}
+        worker = {"code": "compiler_missing", "message": "Install a compiler."}
+        event = lambda **changes: RunEvent.model_validate_json(json.dumps(self.payload(**{
+            "type": "preflight_completed", "passed": False,
+            "report": ArtifactRef.from_bytes(b"report").model_dump(), **changes,
+        })))
+        event(passed=True)
+        event(worker_issues=[worker])
+        event(dataset_issues=[issue], total_dataset_issues=1)
+        event(dataset_issues=[issue] * MAX_LISTED_ISSUES, total_dataset_issues=MAX_LISTED_ISSUES + 100)
+        for changes in (
+            {}, {"passed": True, "worker_issues": [worker]},
+            {"passed": True, "dataset_issues": [issue], "total_dataset_issues": 1},
+            {"dataset_issues": [issue], "total_dataset_issues": 2}, {"dataset_issues": [issue]},
+            {"dataset_issues": [issue] * (MAX_LISTED_ISSUES + 1), "total_dataset_issues": MAX_LISTED_ISSUES + 1},
+            {"dataset_issues": [{"code": "invalid_value", "message": "Bad."}], "total_dataset_issues": 1},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                event(**changes)
+        with self.assertRaises(ValidationError):
+            ConfigIssue.model_validate_json(json.dumps({**issue, "code": "invalid_value"}))
+
+    def test_saved_start_has_a_checkpoint_exactly_when_it_is_past_step_0(self):
+        event = lambda **start: RunEvent.model_validate_json(json.dumps(self.payload(**{
+            "type": "attempt_pinned", "config_sha256": "a" * 64, "runtime_id": "runtime", **start,
+        })))
+        event()
+        event(start_checkpoint_id="ckpt", start_step=20)
+        for start in ({"start_checkpoint_id": "ckpt"}, {"start_step": 20}):
+            with self.subTest(start=start), self.assertRaises(ValidationError):
+                event(**start)
 
     def test_attempt_ids_are_never_reused(self):
         # Review finding: requeueing A -> B -> A passed because only the previous ID was checked.

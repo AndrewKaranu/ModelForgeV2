@@ -1,15 +1,11 @@
-"""Controller-owned CPU test execution and exclusive recovery."""
+"""CPU test execution inside the controller process."""
 
 import asyncio
-import errno
 import io
 import logging
-import os
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from hashlib import sha256
-from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
@@ -21,36 +17,6 @@ from .training_contracts import LogLine, RunError
 _LOGGER = logging.getLogger(__name__)
 _STEP_SECONDS = 0.05
 _RETRY_SECONDS = 0.25
-# flock reports a held lock as EAGAIN, and msvcrt.locking reports it as EACCES.
-_LOCK_HELD = frozenset({errno.EAGAIN, errno.EACCES})
-
-
-@contextmanager
-def coordinator_lock(root: Path) -> Iterator[None]:
-    """Hold the local coordinator lock for the lifetime of the process's runner."""
-    with (root / "run-coordinator.lock").open("a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                if lock.seek(0, os.SEEK_END) == 0:
-                    lock.write(b"\0")
-                    lock.flush()
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            if error.errno in _LOCK_HELD:
-                raise RuntimeError(
-                    "Another controller is using this data directory. Use a separate data directory for each controller."
-                ) from None
-            raise RuntimeError(
-                "Could not lock the data directory. Use a local filesystem that supports file locks."
-            ) from error
-        yield
 
 
 def _is_busy(error: sqlite3.Error) -> bool:

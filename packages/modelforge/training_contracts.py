@@ -1,7 +1,7 @@
 """Versioned data shared by SFT requests, training workers, jobs, and run views."""
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
@@ -420,6 +420,30 @@ def _check_resolution(resolution: SettingResolution, config: ResolvedSftConfig) 
         raise ValueError(f"{name} is chosen by hardware and cannot be requested")
 
 
+# Events and API errors list at most this many issues, next to the full count.
+MAX_LISTED_ISSUES = 50
+
+DatasetSplit = Literal["train", "validation"]
+RowIssueReason = Literal[
+    "tools_unsupported",
+    "system_role_unsupported",
+    "template_error",
+    "prefix_unstable",
+    "span_mismatch",
+    "content_not_rendered",
+    "too_long",
+    "no_supervised_tokens",
+]
+
+
+class IssueRow(_Contract):
+    """The dataset row an issue is about. Never carries the row's content."""
+
+    split: DatasetSplit
+    row_id: NonBlank
+    reason: RowIssueReason
+
+
 class ConfigIssue(_Contract):
     code: Literal[
         "unknown_setting",
@@ -432,6 +456,13 @@ class ConfigIssue(_Contract):
     ]
     message: NonBlank
     field_path: tuple[str | NonNegativeInt, ...] = ()
+    row: IssueRow | None = None
+
+    @model_validator(mode="after")
+    def check_row(self) -> Self:
+        if self.row is not None and self.code != "dataset_incompatible":
+            raise ValueError("Only a dataset_incompatible issue can name a row")
+        return self
 
 
 class SftConfigError(ValueError):
@@ -442,22 +473,21 @@ class SftConfigError(ValueError):
         super().__init__("; ".join(issue.message for issue in self.issues))
 
 
+def schema_issue(error: Mapping[str, Any], path: Iterable[str | int]) -> ConfigIssue:
+    """Translate one Pydantic error at this request path into a stable issue code."""
+    path = tuple(path)
+    if error["type"] == "extra_forbidden":
+        name = ".".join(str(part) for part in path)
+        return ConfigIssue(code="unknown_setting", message=f"Unknown setting: {name}", field_path=path)
+    return ConfigIssue(code="invalid_value", message=error["msg"], field_path=path)
+
+
 def parse_sft_request(raw: str | bytes) -> SftRequest:
     """Parse request JSON, translating schema errors into stable issue codes."""
     try:
         return SftRequest.model_validate_json(raw)
     except ValidationError as exc:
-        issues = []
-        for error in exc.errors():
-            path = tuple(error["loc"])
-            if error["type"] == "extra_forbidden":
-                name = ".".join(str(part) for part in path)
-                issues.append(ConfigIssue(
-                    code="unknown_setting", message=f"Unknown setting: {name}", field_path=path,
-                ))
-            else:
-                issues.append(ConfigIssue(code="invalid_value", message=error["msg"], field_path=path))
-        raise SftConfigError(issues) from exc
+        raise SftConfigError([schema_issue(error, error["loc"]) for error in exc.errors()]) from exc
 
 
 def resolve_sft_request(request: SftRequest, recipes: Mapping[str, ModelRecipe]) -> ResolvedSftConfig:
@@ -599,11 +629,34 @@ class WorkerContact(_Contract):
     last_contact_at: AwareDatetime
 
 
+class WorkerIssue(_Contract):
+    """Why a worker cannot run a recipe. The message says how to fix it."""
+
+    code: Literal[
+        "unsupported_platform",
+        "compiler_missing",
+        "python_headers_missing",
+        "driver_unavailable",
+        "driver_too_old",
+        "gpu_unavailable",
+        "gpu_busy",
+        "runtime_mismatch",
+    ]
+    message: NonBlank
+
+
 class RunError(_Contract):
     code: Literal[
         "config_invalid",
         "dataset_unavailable",
         "dataset_checksum_mismatch",
+        "dataset_incompatible",
+        "worker_incompatible",
+        "base_model_unavailable",
+        "settings_not_applied",
+        "checkpoint_invalid",
+        "checkpoint_incompatible",
+        "non_finite_loss",
         "out_of_memory",
         "worker_disconnected",
         "runtime_error",
@@ -629,6 +682,43 @@ class StateChanged(_Contract):
             raise ValueError(f"A transition to {self.to_state} needs an error")
         if self.error is not None and not allows_error:
             raise ValueError(f"A transition to {self.to_state} cannot carry an error")
+        return self
+
+
+class PreflightCompleted(_Contract):
+    """The outcome of an attempt's preflight. The stored report lists every issue."""
+
+    type: Literal["preflight_completed"]
+    passed: bool
+    worker_issues: tuple[WorkerIssue, ...] = ()
+    dataset_issues: Annotated[tuple[ConfigIssue, ...], Field(max_length=MAX_LISTED_ISSUES)] = ()
+    total_dataset_issues: NonNegativeInt = 0
+    report: ArtifactRef
+
+    @model_validator(mode="after")
+    def check_outcome(self) -> Self:
+        if any(issue.code != "dataset_incompatible" for issue in self.dataset_issues):
+            raise ValueError("Preflight dataset issues must be dataset_incompatible")
+        if len(self.dataset_issues) != min(self.total_dataset_issues, MAX_LISTED_ISSUES):
+            raise ValueError(f"List every dataset issue, up to the first {MAX_LISTED_ISSUES}")
+        if self.passed == bool(self.worker_issues or self.total_dataset_issues):
+            raise ValueError("Preflight passes exactly when there are no issues")
+        return self
+
+
+class AttemptPinned(_Contract):
+    """The config, runtime, and starting point an attempt saved before training."""
+
+    type: Literal["attempt_pinned"]
+    config_sha256: Sha256Digest
+    runtime_id: NonBlank
+    start_checkpoint_id: NonBlank | None = None
+    start_step: NonNegativeInt = 0
+
+    @model_validator(mode="after")
+    def check_start(self) -> Self:
+        if (self.start_checkpoint_id is None) != (self.start_step == 0):
+            raise ValueError("An attempt starts at step 0 exactly when it has no starting checkpoint")
         return self
 
 
@@ -671,7 +761,7 @@ class ArtifactReady(_Contract):
 
 
 EventPayload = Annotated[
-    StateChanged | MetricPoint | LogLine | CheckpointSaved | ArtifactReady,
+    StateChanged | PreflightCompleted | AttemptPinned | MetricPoint | LogLine | CheckpointSaved | ArtifactReady,
     Field(discriminator="type"),
 ]
 
@@ -694,9 +784,19 @@ class RunEventSequenceError(ValueError):
 
 
 PAYLOAD_STATES: Mapping[str, frozenset[RunState]] = {
+    "preflight_completed": frozenset({"validating"}),
+    "attempt_pinned": frozenset({"validating"}),
     "metric": frozenset({"running", "finalizing"}),
     "checkpoint_saved": frozenset({"running", "finalizing"}),
     "artifact_ready": frozenset({"finalizing"}),
+}
+
+
+# Payloads an attempt can report once, and the error code for a repeat.
+_ONCE_PER_ATTEMPT: Mapping[str, str] = {
+    "preflight_completed": "duplicate_preflight",
+    "attempt_pinned": "duplicate_pin",
+    "artifact_ready": "duplicate_artifact",
 }
 
 
@@ -704,14 +804,14 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
     """Check an ordered event log and return the run's current state.
 
     A new attempt may start only when an interrupted run is queued again, and its ID must
-    never have been used by the run before. Training payloads are accepted only in the
-    states that can produce them. A run succeeds only after its current attempt has
+    never have been used by the run before. Payloads are accepted only in the states that
+    can produce them, and some only once per attempt. A run succeeds only after its current attempt has
     announced a ready artifact while finalizing.
     """
     state: RunState | None = None
     attempt: str | None = None
     used_attempts: set[str] = set()
-    artifact_ready = False
+    reported: set[str] = set()
     for index, event in enumerate(events):
         if event.run_id != events[0].run_id:
             raise RunEventSequenceError("run_id_mismatch", index, "Events belong to different runs")
@@ -730,7 +830,7 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
                 )
             attempt = event.attempt_id
             used_attempts.add(attempt)
-            artifact_ready = False
+            reported.clear()
         elif event.attempt_id != attempt:
             raise RunEventSequenceError("attempt_changed", index, "The attempt changed without requeueing")
         allowed_states = PAYLOAD_STATES.get(event.payload.type)
@@ -738,16 +838,19 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
             raise RunEventSequenceError(
                 "payload_not_allowed", index, f"A {event.payload.type} event cannot occur while {state}"
             )
-        if event.payload.type == "artifact_ready":
-            if artifact_ready:
-                raise RunEventSequenceError("duplicate_artifact", index, "The attempt already has an artifact")
-            artifact_ready = True
+        if event.payload.type in _ONCE_PER_ATTEMPT:
+            if event.payload.type in reported:
+                raise RunEventSequenceError(
+                    _ONCE_PER_ATTEMPT[event.payload.type], index,
+                    f"The attempt already has a {event.payload.type} event",
+                )
+            reported.add(event.payload.type)
         if change is not None:
             if change.from_state != state:
                 raise RunEventSequenceError(
                     "invalid_transition", index, f"Expected a change from {state}, got {change.from_state}"
                 )
-            if change.to_state == "succeeded" and not artifact_ready:
+            if change.to_state == "succeeded" and "artifact_ready" not in reported:
                 raise RunEventSequenceError(
                     "success_without_artifact", index, "A run succeeds only after its attempt commits an artifact"
                 )

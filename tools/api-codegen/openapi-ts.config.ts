@@ -1,7 +1,9 @@
 import { defineConfig } from '@hey-api/openapi-ts';
 
-export default defineConfig({
-  input: '../../contracts/dataset-import.openapi.json',
-  output: '../../apps/web/src/api/generated/dataset-import',
-  plugins: ['@hey-api/typescript', '@hey-api/client-fetch', '@hey-api/sdk'],
-});
+export default defineConfig(
+  (['dataset-import', 'runs'] as const).map((api) => ({
+    input: `../../contracts/${api}.openapi.json`,
+    output: `../../apps/web/src/api/generated/${api}`,
+    plugins: ['@hey-api/typescript', '@hey-api/client-fetch', '@hey-api/sdk'],
+  })),
+);
