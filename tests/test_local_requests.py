@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from local_client import TestClient
 
 from modelforge.api import create_app, local_app
@@ -37,6 +38,8 @@ REFUSED_HOSTS = (
     "user@localhost", "http://localhost", "localhost/path", "localhost,evil.example",
     "localhost localhost", " localhost", "localhost\n", "[::1", "::1]", "[::1]8000",
 )
+FRAME_POLICY = "frame-ancestors 'none'"
+DOCS_PATHS = ("/docs", "/docs/oauth2-redirect", "/redoc")
 CROSS_SITE = {
     "another site": [("origin", "https://evil.example")],
     "another local port": [("origin", "http://127.0.0.1:3000"), ("sec-fetch-site", "same-site")],
@@ -82,6 +85,8 @@ def send(app, headers, method="GET", path="/api/health", kind="http"):
 class LocalRequestTests(TestCase):
     def assert_refused(self, messages, status, code):
         self.assertEqual(messages[0]["status"], status)
+        policies = [value for name, value in messages[0]["headers"] if name == b"content-security-policy"]
+        self.assertEqual(policies, [FRAME_POLICY.encode()])
         body = b"".join(message.get("body", b"") for message in messages[1:])
         refusal = json.loads(body)
         self.assertEqual(set(refusal), {"code", "message"})
@@ -108,24 +113,70 @@ class LocalRequestTests(TestCase):
             forwarded = [("host", "evil.example"), ("x-forwarded-host", HOST), ("forwarded", f"host={HOST}")]
             self.assert_refused(send(app, forwarded), 400, "invalid_host")
 
-    def test_host_check_covers_the_schema_docs_and_built_frontend(self):
-        with TemporaryDirectory() as directory:
-            web_dist = Path(directory)
-            (web_dist / "index.html").write_text("<title>ModelForge</title>", encoding="utf-8")
-            (web_dist / "assets").mkdir()
-            (web_dist / "assets/app.js").write_text("export {};", encoding="utf-8")
+    def built_frontend(self):
+        web_dist = Path(self.enterContext(TemporaryDirectory()))
+        (web_dist / "index.html").write_text("<title>ModelForge</title>", encoding="utf-8")
+        (web_dist / "assets").mkdir()
+        (web_dist / "assets/app.js").write_text("export {};", encoding="utf-8")
+        return web_dist
+
+    def test_host_check_and_frame_policy_cover_every_path(self):
+        static = {"/": 200, "/index.html": 200, "/assets/app.js": 200}
+        common = {
+            "/missing": 404, "/openapi.json": 200, "/api/health": 200, "/api/missing": 404,
+            **dict.fromkeys(DOCS_PATHS, 404),
+        }
+        for web_dist, paths in ((None, common), (self.built_frontend(), {**static, **common})):
             app = create_app(web_dist)
-            paths = (
-                "/", "/index.html", "/assets/app.js", "/missing", "/openapi.json", "/docs",
-                "/docs/oauth2-redirect", "/redoc", "/api/health", "/api/missing",
-            )
             with TestClient(app) as client:
-                for path in paths:
-                    with self.subTest(path=path):
+                for path, status in paths.items():
+                    with self.subTest(path=path, built=web_dist is not None):
                         allowed = client.get(path, headers={"Sec-Fetch-Site": "none"})
-                        self.assertEqual(allowed.status_code, 404 if "missing" in path else 200)
+                        self.assertEqual(allowed.status_code, status)
+                        self.assertEqual(allowed.headers.get_list("content-security-policy"), [FRAME_POLICY])
                         self.assertNotIn("access-control-allow-origin", allowed.headers)
                         self.assert_refused(send(app, [("host", "rebind.example")], path=path), 400, "invalid_host")
+                self.assertIn("/api/health", client.get("/openapi.json").json()["paths"])
+
+    def test_frame_policy_covers_revalidated_pages_and_wrong_methods(self):
+        with TestClient(create_app(self.built_frontend())) as client:
+            # A browser adds this header to a copy it cached before the policy existed.
+            revalidated = client.get("/", headers={"If-None-Match": client.get("/").headers["etag"]})
+            for response, status in (
+                (revalidated, 304), (client.head("/"), 200), (client.post("/api/health"), 405),
+            ):
+                with self.subTest(status=status):
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.headers.get_list("content-security-policy"), [FRAME_POLICY])
+
+    def test_frame_policy_keeps_streaming_and_other_policies(self):
+        app = FastAPI()
+        app.add_middleware(LocalRequestMiddleware)
+
+        @app.get("/stream")
+        def stream():
+            return StreamingResponse(iter([b"first", b"second"]), headers={"Content-Security-Policy": "sandbox"})
+
+        with TestClient(app) as client:
+            response = client.get("/stream")
+            self.assertEqual(response.content, b"firstsecond")
+            self.assertEqual(response.headers.get_list("content-security-policy"), ["sandbox", FRAME_POLICY])
+
+        # Each chunk is sent on its own, not held until the response ends.
+        sent = []
+
+        async def streaming(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200})
+            for chunk in (b"first", b"second"):
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                self.assertEqual(sent[-1]["body"], chunk)
+
+        async def collect(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "GET", "headers": [(b"host", HOST.encode())]}
+        asyncio.run(LocalRequestMiddleware(streaming)(scope, None, collect))
+        self.assertEqual(sent[0]["headers"], [(b"content-security-policy", FRAME_POLICY.encode())])
 
     def test_reads_refuse_other_origins_but_allow_links(self):
         app = create_app()
@@ -173,11 +224,20 @@ class LocalRequestTests(TestCase):
 
             started = client.post("/api/datasets/imports", headers=same_origin, **upload)
             self.assertEqual(started.status_code, 202, started.text)
+            self.assertEqual(started.headers.get_list("content-security-policy"), [FRAME_POLICY])
             route = f"/api/datasets/imports/{started.json()['import_id']}"
             deadline = time.monotonic() + 5
             while client.get(route).json()["state"] == "validating" and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertEqual(client.get(route).json()["state"], "ready")
+            for path, status in (
+                (f"{route}/rejections", 200), ("/api/runs/missing", 404), ("/api/runs?limit=invalid", 422),
+            ):
+                with self.subTest(path=path):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, status, response.text)
+                    self.assertTrue(response.content)
+                    self.assertEqual(response.headers.get_list("content-security-policy"), [FRAME_POLICY])
 
             requests = {
                 "startDatasetImport": ("/api/datasets/imports", upload),

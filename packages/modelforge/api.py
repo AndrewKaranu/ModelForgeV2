@@ -32,7 +32,8 @@ def create_app(
     jobs: CpuJobCoordinator | None = None,
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="ModelForge", lifespan=lifespan)
+    # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
+    app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(LocalRequestMiddleware)
 
     @app.get("/api/health")

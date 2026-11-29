@@ -1,17 +1,19 @@
-"""Host and Origin checks for the loopback controller. These are not authentication."""
+"""Host, Origin, and framing protection for the loopback controller. These are not authentication."""
 
 import re
 from typing import Literal
 
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .dataset_contracts import NonBlank, _Contract
 
 
 _LOOPBACK_HOST = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?", re.IGNORECASE)
 _READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+# Clicks in a framed app are same-origin, so the request checks allow them. apps/web/vite.config.ts sends this too.
+_FRAME_POLICY = "frame-ancestors 'none'"
 
 
 class RequestRefusal(_Contract):
@@ -51,13 +53,25 @@ def check_request(scope: Scope) -> RequestRefusal | None:
     return None
 
 
+def _forbid_framing(send: Send) -> Send:
+    async def send_with_policy(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            message.setdefault("headers", [])
+            # Append because browsers enforce every policy, so a route can add its own.
+            MutableHeaders(scope=message).append("content-security-policy", _FRAME_POLICY)
+        await send(message)
+
+    return send_with_policy
+
+
 class LocalRequestMiddleware:
-    """Refuse untrusted requests before routing or reading their bodies."""
+    """Refuse untrusted requests before routing or reading their bodies, and forbid framing."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        send = _forbid_framing(send)
         refusal = check_request(scope) if scope["type"] in {"http", "websocket"} else None
         if refusal is None:
             await self.app(scope, receive, send)

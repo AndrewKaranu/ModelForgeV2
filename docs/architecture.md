@@ -10,7 +10,7 @@ The [dataset and artifact contracts](tasks/mf-002a-dataset-contracts.md) define 
 
 ## Local request checks
 
-Any website open in the user's browser can send requests to a loopback port. `packages/modelforge/local_requests.py` checks every request before routing, including requests for the API, `/openapi.json`, the docs pages, and the built frontend. Refused requests never reach a route handler, and their bodies are never read.
+Any website open in the user's browser can send requests to a loopback port. `packages/modelforge/local_requests.py` checks every request before routing, including requests for the API, `/openapi.json`, and the built frontend. Refused requests never reach a route handler, and their bodies are never read.
 
 - **Host:** There must be exactly one `Host`, and it must be `localhost`, `127.0.0.1`, or `[::1]`, with an optional port from 1 to 65535. This stops DNS rebinding, where an attacker's domain resolves to loopback. Other names are refused, including `.localhost` subdomains and other ways to write a loopback address. Forwarding headers such as `X-Forwarded-Host` are ignored.
 - **Origin:** If there is an `Origin`, it must be exactly `http://` followed by `Host`, whatever the method. The check compares the two headers instead of using a list of allowed origins or the listening port, so it still works when a tunnel changes the port. Pages on other loopback ports are refused, and so are pages that use a different loopback name. The check also covers reads, in case a proxy adds CORS headers. The controller sends no CORS headers.
@@ -21,12 +21,22 @@ Every method except `GET`, `HEAD`, and `OPTIONS` counts as state-changing, so ne
 
 Refusals use a fixed `code` and `message` and never include or log header values. `invalid_host` returns 400, and `cross_origin_request` returns 403. Uvicorn rejects some malformed requests before they reach these checks, such as HTTP/1.1 requests with a missing or duplicate `Host`. Those get a plain-text 400.
 
-These checks are not authentication, and they have limits:
+### Framing and docs pages
 
-- Any program or user that can connect to the port can send any headers, so these checks don't make it safe to listen on other network interfaces. Keep the controller on loopback. Remote access needs authentication and encryption first.
+If another site could show the app in a frame, it could trick someone into clicking in it. The request checks allow those clicks because they come from the app's own page. Two more protections cover this and the docs pages:
+
+- **Framing:** The controller adds `Content-Security-Policy: frame-ancestors 'none'` to the built frontend, API responses including streamed downloads, handled errors, and refused requests. Browsers then won't show the app in a frame on any page, including ModelForge's own. If a route sets its own policy, browsers enforce both. This header doesn't limit scripts or styles. In `apps/web/vite.config.ts`, a small middleware adds the same header for the Vite dev server and `vite preview`. On proxied responses, the controller's header replaces Vite's, so there is only one. The header is also on 304 responses, because browsers can reuse a cached page with its old headers. Vite's `headers` option skips 304s.
+- **Docs pages:** FastAPI's `/docs`, `/docs/oauth2-redirect`, and `/redoc` are off, because they load scripts from a CDN and those scripts would have the same access as the app. `/openapi.json` is still available, and the API client generation uses the schema export scripts.
+
+### Limits
+
+These protections are not authentication, and they have limits:
+
+- Any program or user that can connect to the port can send any headers, so these protections don't make it safe to listen on other network interfaces. Keep the controller on loopback. Remote access needs authentication and encryption first.
 - Only plain HTTP is supported. An HTTPS proxy in front of the controller would fail the `Origin` check.
-- They don't stop another site from showing the app in a frame and tricking someone into clicking. They also don't block every cross-site read. Without CORS headers, browsers don't let other sites read the responses.
-- `/docs` and `/redoc` load scripts from a CDN, and those scripts have the same access as the app.
+- They don't block every cross-site read. Without CORS headers, browsers don't let other sites read the responses.
+- Only browsers enforce the framing header. These plain-text error responses don't have it, and they have nothing to click: the controller's unhandled 500s, Uvicorn's own errors, and Vite's refusals of untrusted hosts.
+- A browser can still frame a copy of the built app that it cached before this header was added, until it checks with the controller again. After upgrading, clear the browser's cached files for the app's address. In Chromium, reloading the app once also updates the copy it cached when the app was opened normally.
 
 ## Ownership and integrations
 
