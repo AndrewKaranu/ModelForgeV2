@@ -1,14 +1,14 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 is in review ([PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35)). Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 is ready for review. Training can't be started yet.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
 Milestone: First SFT experiment
 Dependencies: [MF-003a](mf-003a-unsloth-spike.md), [MF-006a](mf-006a-durable-jobs.md), and [MF-002d](mf-002c-training-contracts.md#chat-template-arguments), all merged
 Issue or PR: [#13](https://github.com/AndrewKaranu/ModelForgeV2/issues/13)
-Base commit: `c7995f4`
-Branch and worktree: `claude/epic-napier-8ade35`, in `.claude/worktrees/epic-napier-8ade35`
+Base commits: `c7995f4` for PR 1 and `673a658` for PR 2
+Branches and worktree: `claude/epic-napier-8ade35` for PR 1 and `mf-006b-pr2-preflight` for PR 2, both in `.claude/worktrees/epic-napier-8ade35`
 
 ## Outcome
 
@@ -16,7 +16,7 @@ Unsloth training runs through the durable job system. It survives browser discon
 
 ## Approved decisions
 
-Andrew approved this plan on November 29, 2026. Sections marked "PR 2" or later aren't implemented yet.
+Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. Anything for PR 3 or later isn't implemented yet.
 
 - **Where it runs:** the controller and worker run together in WSL2, and the API stays on loopback. A small host class keeps the boundary open for remote workers. The Mac connects through an SSH tunnel.
 - **Processes (PR 3):** each attempt gets its own supervisor, which uses the locked runtime's Python. It runs `preflight`, `train`, and `verify` as separate processes. Workers write a numbered journal, and only the controller opens SQLite. File locks show whether processes are still running. Last contact is for display only and never changes the run state.
@@ -27,17 +27,17 @@ Andrew approved this plan on November 29, 2026. Sections marked "PR 2" or later 
 - **Prompts (PR 2):** all rendering uses the recipe's `chat_template_kwargs`. Version 1 of `llama-3.2-1b-instruct-qlora` is refused everywhere.
 - **Tool results (PR 2):** pass `ToolResult.content` unchanged as a string in training and inference. Tool-call arguments stay objects. Version 2 was verified with strings, so it doesn't need a new version. The Llama template JSON-encodes strings again, so its prompts contain extra escape characters, but those tokens receive no loss. Any change needs a recorded recipe setting, a new recipe version, and new GPU evidence.
 - **Row checks (PRs 2 and 3):** check every row in both datasets before training. Never drop or truncate rows. The pinned Llama template leaves out assistant text when the message also has a tool call, and it allows only one call per message. Rows like these are refused and listed by ID.
-- **Training output:** users can choose to view an attempt's raw terminal output in the app. PR 1 defines the API route, PR 3 reads the output, and MF-007c builds the view. Raw output never goes into events, controller logs, exports, fixtures, or committed evidence. Before PR 4 merges, a separate PR must add `Host` and `Origin` checks to the API.
+- **Training output:** users can choose to view an attempt's raw terminal output in the app. PR 1 defines the API route, PR 3 reads the output, and MF-007c builds the view. Raw output never goes into events, controller logs, exports, fixtures, or committed evidence. PR 36 added the `Host` and `Origin` checks that PR 4 needs.
 - **Dependencies:** don't add any to the root project, not even for development. `runtimes/unsloth/uv.lock` records them, so any change means a new runtime ID and GPU check.
 
 ## PRs
 
 | PR | Scope | Status |
 |---|---|---|
-| 1 | Run contracts, SQLite migration, and read API | In review |
-| 2 | Rendering, masks, base lookup, and dataset and worker checks | Not started |
+| 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
+| 2 | Rendering, masks, base lookup, and dataset and worker checks | Ready for review |
 | 3 | Supervisor, journal, recovery, checkpoints, resume, and output reader | Not started |
-| Separate | `Host` and `Origin` checks, required before PR 4 | Needs Andrew's approval |
+| Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
 
@@ -53,13 +53,35 @@ PR 1 doesn't include training, preflight checks, saving or loading checkpoints, 
 - Handle requests that can't be read, unavailable checkpoints, and both artifact kinds. A preflight event may list only some of its issues, so use the report for the rest.
 - Keep training output hidden until the user opens it. First warn that it can include dataset text and local paths. Show plain text and ignore terminal control codes. Continue from `next_offset`, which counts bytes, not characters. Stop when `complete` is true. If the attempt has no output, the route returns `output_not_found`.
 
-**[MF-004a](https://github.com/AndrewKaranu/ModelForgeV2/issues/15)** can start on its evaluation records and result parsing. Use the shared rendering and base lookup after PR 2, and the shared model loader after PR 4. Pass the same template arguments and string tool results, compare prompt hashes, and take the GPU lock before inference. PR 1 doesn't define evaluation schemas.
+**[MF-004a](https://github.com/AndrewKaranu/ModelForgeV2/issues/15)** can start on its evaluation records and result parsing. After PR 2, use `render_chat()`, `check_chat_template()`, and `prompt_sha256()` from `chat_rendering`, plus `find_base_snapshot()` from `base_snapshot`. Load the base model from the returned folder, not its repository name. Pass messages and tools to `render_chat()` unchanged, and don't call `apply_chat_template` directly. After PR 4, use the shared model loader. Compare prompt hashes, and take the GPU lock before inference. PR 1 doesn't define evaluation schemas.
+
+## What PR 2 adds
+
+| Module | Purpose |
+|---|---|
+| `chat_rendering.py` | Renders prompts, checks the template, and builds masks from rendered prefixes. Errors never include row text. |
+| `sft_preflight.py` | Checks and encodes every row. Preflight and training share `prepare_split()`, so they can't disagree. If there are any issues, don't train. |
+| `base_snapshot.py` | Finds the pinned model folder. `download_base_snapshot()` can use the network and is only for preflight. `find_base_snapshot()` is always offline. |
+| `worker_preflight.py` | `check_host()` runs before torch is imported. `check_runtime()` then compares the worker with the recipe, and measures its runtime and precision. Each reports every problem it can check. |
+
+I checked these details in the locked packages' source code:
+- **Triton 3.8.0** uses `CC` if it's set, then `gcc`, then `clang`. The compiler check makes the same choice and uses the same flags and Python header folder. If `CC` is set but empty, Triton doesn't look for another compiler, so the check fails.
+- **huggingface_hub 1.33.0** can return an incomplete folder offline if its saved file list is missing. The lookup checks for the config, tokenizer config, and every weight file. It refuses a folder for another repository or revision, including one reached through a link. It sends no saved token, and doesn't download pickled weights or Python code. It doesn't compare file contents with separate checksums.
+- **transformers 5.17.0** can't render an empty conversation, so it can't build a mask for a row that starts with an assistant message. These rows are reported as `template_error`.
+- **torch 2.14.1** counts emulated bf16 as supported by default. Preflight accepts only hardware support, and uses fp16 otherwise. This doesn't change the RTX 3070 Ti, which supports bf16.
+
+The content check finds text, calls, and tool names that are missing from the rendered prompt. Assistant messages are checked within their own span, and everything else across the whole row. Text that's repeated elsewhere in the row can therefore hide a dropped user, system, or tool message. The check doesn't compare tool-call arguments, and can't prove that everything rendered correctly.
 
 ## What PR 3 must add
 
+- If `CC` is set, pass it to the worker with the other allowed environment variables. Otherwise, the check and Triton could use a different compiler than the user chose.
+- Turn off Hugging Face telemetry before the worker imports its libraries.
+- Take the GPU lock, and report `gpu_busy` if another process holds it. Save the full preflight report and its event.
 - Require `preflight_completed` and `attempt_pinned` before a training run enters `running`. The event validator checks only when these events can appear, and `advance()` doesn't require them yet.
 - Give every attempt in a run the same `config_sha256`. The database stops a saved config from being replaced, but doesn't compare attempts.
 - Save each preflight report and artifact under its own run and attempt. PR 1 already checks this when reading them.
+
+PR 4 must add the training stage and model loader to `TRAINER_SOURCES`, so changes to either block resume.
 
 Each later ledger migration must replace the `run_events_ledger_version` trigger with one for its own version. Otherwise, it would reject every new write.
 
@@ -103,5 +125,27 @@ I reproduced each problem below before fixing it. The two reviews disagreed on t
 | `latest` could return to a checkpoint the user skipped | Andrew chose to follow the current attempt instead. |
 
 Open issues and next action:
-- Reviewers check the fixes. Confirm the MF-007c and MF-004a owners' feedback before finalizing the contracts.
-- PR 2 needs Andrew's approval.
+- PR 1 merged. Andrew approved starting PR 2. See its results below.
+
+## PR 2 acceptance evidence
+
+- **Rendering:** every render uses exactly the recipe's arguments. Version 1 is refused even if its saved fields change. Plain text, objects, numbers, and `null` all stay strings in tool results.
+- **Masks:** with stand-ins for the tokenizer and template, all 112 spike rows have the same text, tokens, and labels as the spike. Tests cover prefixes that change, generation prompts that don't match the reply, tokens that cross into an assistant message, template errors, and dropped text, calls, and tool definitions.
+- **Rows:** every bad row in both splits is reported in order, and none is dropped or truncated. Tests cover lengths just below, at, and above the limit. They also cover long rows that would have nothing left to train on if cut. Private text never appears in issues or tracebacks.
+- **Base model:** only the pinned revision is requested, even if `main` points to another complete revision. Wrong revisions or repositories, linked snapshot folders, incomplete downloads, and unsafe weight paths are refused.
+- **Worker:** each PR 2 issue code has its own test. Compiler tests build real shared libraries, with and without `Python.h`. Driver, GPU, and package problems use stand-ins. `gpu_busy` needs the GPU lock, so PR 3 adds it.
+
+Commands run and observed results on macOS:
+
+- `uv run --locked python -m unittest discover -s tests`: 212 tests passed, 43 of them new. The compiler tests used this Mac's compiler and weren't skipped. They replace the platform and driver checks.
+- **Real Llama template:** I rendered the pinned template with Jinja 3.1.6, the locked version, using the same template settings as transformers 5.17.0. Its checksum matches the recipe. All 112 rows match the spike, the prompt hash matches MF-003a's GPU reload, and the three evidence examples have the same text. A message with both text and a call returns `content_not_rendered`. Two calls in one message, or a conversation that starts with an assistant message, return `template_error`. The template was only in memory, and Jinja was in a temporary environment. A stand-in tokenizer was used, so this doesn't check the real token IDs.
+- **Deliberate faults:** the first pass missed 2 of 46. One showed that a generation prompt that didn't match the reply wasn't tested, so I added a test. The other was in an unnecessary check, so I removed the check and replaced that fault. The tests now catch all 46, and every source file was restored.
+- **Base update:** PR 2 was built on `f604ed6`, where all 206 tests passed. After PR 36 merged, the branch moved to `673a658` and all the tests were run again. The fault and real-template checks used `f604ed6`. The files they use are the same on `673a658`.
+- The new modules don't import torch, transformers, huggingface_hub, unsloth, or Jinja when loaded. Contracts, generated files, recipes, lockfiles, the spike, and MF-003a evidence are unchanged. PR 2 doesn't change the frontend, so its checks weren't run locally.
+
+Checks not run and why:
+- **The real tokenizer, GPU, driver, and CUDA checks:** these need the GPU worker. G1 and G2 cover them in the GPU session before PR 4 merges. No GPU session was run for PR 2.
+- **Real model downloads:** tests use a stand-in for Hugging Face. G10 covers the real cache.
+- **Linux compiler checks:** these are skipped if the compiler or Python headers are missing. Check the GitHub Actions results.
+
+Next action: Codex reviews PR 2. PR 3 needs Andrew's approval.

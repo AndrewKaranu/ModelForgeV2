@@ -77,6 +77,12 @@ The worker needs three things:
 - a C compiler. Triton compiles a CUDA helper the first time a kernel runs. On Ubuntu, install it with `sudo apt-get install -y build-essential`.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). The runtime uses uv-managed CPython, which ships the `Python.h` headers Triton also needs. System Python headers are not required.
 
+After setting up the runtime as shown below, check the platform, compiler, Python headers, and NVIDIA driver. This needs neither torch nor a training run. Run it in `runtimes/unsloth`. It prints nothing if it finds no problems.
+
+```sh
+uv run --locked python -c "from modelforge.worker_preflight import check_host; [print(issue.code, issue.message) for issue in check_host()]"
+```
+
 Set up the runtime and run the spike from the repository root on the worker:
 
 ```sh
