@@ -1,0 +1,545 @@
+"""Run one stage of an Unsloth training attempt.
+
+    python -P sft_stage.py {preflight,train,verify} ATTEMPT_FOLDER
+
+The supervisor runs each stage in a new process, with this runtime's Python. Stages send typed
+messages to the supervisor. Anything printed, including a traceback, goes to the attempt's
+private output. Never put row text, paths, or exception text in a message.
+
+ML libraries are imported only where they're needed. Import Unsloth before transformers and peft.
+"""
+
+import io
+import math
+import os
+import shutil
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from modelforge.base_snapshot import BaseModelUnavailableError, download_base_snapshot, find_base_snapshot
+from modelforge.chat_rendering import EncodedRow, RecipeRefusedError, prompt_sha256, render_chat, template_arguments
+from modelforge.dataset_contracts import ArtifactRef, ConversationRow, TextMessage
+from modelforge.sft_preflight import prepare_split
+from modelforge.training_contracts import (
+    SETTING_FIELDS,
+    ArtifactFile,
+    ConfigIssue,
+    DatasetSplit,
+    LogLine,
+    MetricPoint,
+    Precision,
+    ReloadVerification,
+    ResolvedSftConfig,
+    RunError,
+    RuntimeFingerprint,
+    SftSettings,
+    TrainingMetrics,
+)
+from modelforge.unsloth_loading import (
+    AdapterError,
+    load_adapter,
+    load_adapter_weights,
+    load_base_model,
+    load_tokenizer,
+    pin_adapter_base,
+)
+from modelforge.worker_preflight import check_host, check_runtime
+from modelforge.worker_protocol import (
+    CHECKPOINTS,
+    CONFIG,
+    MODEL,
+    OUTBOX,
+    RUNTIME,
+    SPEC,
+    START_CHECKPOINT,
+    AttemptSpec,
+    CheckpointWritten,
+    PreflightOutcome,
+    StageChannel,
+    StageFailed,
+    TrainingDone,
+    UnsafeFileError,
+    VerificationDone,
+    open_worker_file,
+)
+
+
+RUNTIME_DIR = Path(__file__).resolve().parent
+# Trainer's own output. It's in the outbox, so it's deleted when the attempt is released.
+TRAINER_OUTPUT = f"{OUTBOX}/trainer"
+TRAINER_STATE = "trainer_state.json"
+SCALER = "scaler.pt"
+# Resuming doesn't use these. They can contain paths on this machine, and the second is a pickle.
+_UNUSED_FILES = ("README.md", "training_args.bin")
+_VERIFY_PROMPT = "Reply with a short greeting."
+_VERIFY_TOKENS = 16
+
+
+class StageError(Exception):
+    """A problem with a message that's safe to show."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool):
+        super().__init__(message)
+        self.error = RunError(code=code, message=message, retryable=retryable)
+
+
+# ==================== Inputs ====================
+
+
+def read_rows(folder: Path, files: Sequence[ArtifactFile]) -> list[ConversationRow]:
+    """Read this attempt's copy of a dataset, after checking every byte."""
+    rows = []
+    for file in files:
+        try:
+            with open_worker_file(folder, file.path) as stream:
+                content = stream.read()
+        except UnsafeFileError:
+            content = b""
+        if ArtifactRef.from_bytes(content) != file.artifact:
+            raise StageError(
+                "dataset_checksum_mismatch", retryable=True,
+                message="The worker's copy of a dataset is missing or damaged. Retry the run to make a new copy.",
+            )
+        rows.extend(ConversationRow.model_validate_json(line) for line in io.BytesIO(content))
+    return rows
+
+
+def _splits(spec: AttemptSpec) -> tuple[tuple[DatasetSplit, tuple[ArtifactFile, ...]], ...]:
+    splits = (("train", spec.train), ("validation", spec.validation))
+    return tuple((split, files) for split, files in splits if files)
+
+
+def encode_datasets(
+    folder: Path, spec: AttemptSpec, tokenizer: Any,
+) -> tuple[dict[DatasetSplit, tuple[EncodedRow, ...]], tuple[ConfigIssue, ...]]:
+    """Check and encode every row. Preflight and training both use this, so they can't disagree."""
+    encoded: dict[DatasetSplit, tuple[EncodedRow, ...]] = {}
+    issues: list[ConfigIssue] = []
+    for split, files in _splits(spec):
+        prepared = prepare_split(
+            tokenizer, spec.config.recipe, spec.config.settings.max_seq_length, split, read_rows(folder, files),
+        )
+        encoded[split] = prepared.rows
+        issues.extend(prepared.issues)
+    return encoded, tuple(issues)
+
+
+def saved_values(folder: Path) -> tuple[ResolvedSftConfig, RuntimeFingerprint]:
+    """The values this attempt saved before training. Reading the config also checks its fingerprint."""
+    config = ResolvedSftConfig.model_validate_json((folder / CONFIG).read_bytes())
+    template_arguments(config.recipe)
+    return config, RuntimeFingerprint.model_validate_json((folder / RUNTIME).read_bytes())
+
+
+def check_same_worker(torch: Any, config: ResolvedSftConfig, runtime: RuntimeFingerprint) -> None:
+    """Stop if anything about this worker has changed since preflight."""
+    measured = check_runtime(torch, config.recipe, RUNTIME_DIR)
+    if measured.issues or (measured.runtime, measured.precision) != (runtime, config.precision):
+        raise StageError(
+            "worker_incompatible", retryable=True, message="The worker changed after preflight. Retry the run.",
+        )
+
+
+# ==================== Preflight ====================
+
+
+def preflight(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
+    """Report every worker and dataset problem that can be found. Only this stage uses the network."""
+    recipe = spec.config.recipe
+    template_arguments(recipe)
+    worker_issues = list(check_host())
+    if any(issue.code == "unsupported_platform" for issue in worker_issues):
+        # The runtime can't be installed here, so nothing else can be checked.
+        channel.send(PreflightOutcome(worker_issues=tuple(worker_issues)))
+        return
+    runtime: RuntimeFingerprint | None = None
+    precision: Precision | None = None
+    if not worker_issues:
+        import torch
+
+        measured = check_runtime(torch, recipe, RUNTIME_DIR)
+        worker_issues.extend(measured.issues)
+        runtime, precision = measured.runtime, measured.precision
+
+    dataset_issues: tuple[ConfigIssue, ...] = ()
+    try:
+        tokenizer = load_tokenizer(download_base_snapshot(recipe), recipe)
+        _, dataset_issues = encode_datasets(folder, spec, tokenizer)
+    except BaseModelUnavailableError:
+        # If the worker has problems too, report those first. The download can be tried again later.
+        if not worker_issues:
+            raise
+    channel.send(PreflightOutcome(
+        worker_issues=tuple(worker_issues), dataset_issues=dataset_issues, runtime=runtime, precision=precision,
+    ))
+
+
+# ==================== Training ====================
+
+
+def total_steps(settings: SftSettings, rows: int) -> int:
+    """How many optimizer steps the whole run has, counted the same way as Trainer."""
+    if settings.max_steps is not None:
+        return settings.max_steps
+    batches = math.ceil(rows / settings.per_device_batch_size)
+    return settings.epochs * max(1, math.ceil(batches / settings.gradient_accumulation_steps))
+
+
+def last_value(history: Sequence[Mapping[str, Any]], step: int, name: str) -> float | None:
+    """The last value Trainer logged at this step. A resumed run's history includes earlier attempts."""
+    return next((entry[name] for entry in reversed(history) if entry.get("step") == step and name in entry), None)
+
+
+def build_trainer(
+    config: ResolvedSftConfig, model: Any, tokenizer: Any,
+    rows: Mapping[DatasetSplit, Sequence[EncodedRow]], output: Path, callback: Any,
+) -> Any:
+    from unsloth import FastLanguageModel
+    from datasets import Dataset
+    from transformers import DataCollatorForSeq2Seq, Trainer, TrainingArguments
+
+    settings = config.settings
+    model = FastLanguageModel.get_peft_model(
+        model, r=settings.lora_r, lora_alpha=settings.lora_alpha, lora_dropout=settings.lora_dropout,
+        target_modules=list(config.recipe.lora_target_modules), bias="none",
+        use_gradient_checkpointing="unsloth", random_state=settings.seed, max_seq_length=settings.max_seq_length,
+    )
+
+    def dataset(split: DatasetSplit) -> Any:
+        return Dataset.from_list([{
+            "input_ids": list(row.input_ids), "attention_mask": [1] * len(row.input_ids), "labels": list(row.labels),
+        } for row in rows[split]])
+
+    arguments = TrainingArguments(
+        output_dir=str(output),
+        max_steps=settings.max_steps if settings.max_steps is not None else -1,
+        num_train_epochs=settings.epochs if settings.epochs is not None else 1,
+        per_device_train_batch_size=settings.per_device_batch_size,
+        per_device_eval_batch_size=settings.per_device_batch_size,
+        gradient_accumulation_steps=settings.gradient_accumulation_steps,
+        learning_rate=settings.learning_rate, warmup_steps=settings.warmup_steps,
+        lr_scheduler_type="linear", weight_decay=0.0, optim="adamw_8bit",
+        # By default, Trainer logs an average of earlier losses in place of a NaN or infinite one.
+        logging_strategy="steps", logging_steps=1, logging_nan_inf_filter=False,
+        eval_strategy="steps" if settings.eval_every_steps is not None else "no",
+        eval_steps=settings.eval_every_steps,
+        save_strategy="steps", save_steps=settings.save_every_steps, save_total_limit=settings.keep_checkpoints,
+        bf16=config.precision == "bf16", fp16=config.precision == "fp16",
+        seed=settings.seed, data_seed=settings.seed,
+        report_to="none", disable_tqdm=True, remove_unused_columns=False,
+        # A stage must not leave other processes running.
+        dataloader_num_workers=0,
+    )
+    return Trainer(
+        model=model, args=arguments, train_dataset=dataset("train"),
+        eval_dataset=dataset("validation") if "validation" in rows else None,
+        data_collator=DataCollatorForSeq2Seq(
+            tokenizer, padding=True, label_pad_token_id=-100, pad_to_multiple_of=8,
+        ),
+        processing_class=tokenizer, callbacks=[callback],
+    )
+
+
+def _same_rows(dataset: Any, rows: Sequence[EncodedRow]) -> bool:
+    return len(dataset) == len(rows) and all(
+        tuple(item["input_ids"]) == row.input_ids and tuple(item["labels"]) == row.labels
+        for item, row in zip(dataset, rows, strict=True)
+    )
+
+
+def changed_settings(
+    config: ResolvedSftConfig, trainer: Any, rows: Mapping[DatasetSplit, Sequence[EncodedRow]],
+) -> list[str]:
+    """Read every setting back from the live trainer, and return the ones that don't match the config."""
+    settings, arguments, model = config.settings, trainer.args, trainer.model
+    lora = model.peft_config["default"]
+    # Packing would join rows. Another loss target would change their labels.
+    same_rows = _same_rows(trainer.train_dataset, rows["train"]) and (
+        "validation" not in rows or _same_rows(trainer.eval_dataset, rows["validation"]))
+    observed = {
+        "epochs": arguments.num_train_epochs if arguments.max_steps <= 0 else None,
+        "max_steps": arguments.max_steps if arguments.max_steps > 0 else None,
+        "learning_rate": arguments.learning_rate,
+        "per_device_batch_size": arguments.per_device_train_batch_size,
+        "gradient_accumulation_steps": arguments.gradient_accumulation_steps,
+        "warmup_steps": arguments.warmup_steps,
+        "lora_r": lora.r,
+        "lora_alpha": lora.lora_alpha,
+        "lora_dropout": lora.lora_dropout,
+        "quantization": "4bit" if getattr(model, "is_loaded_in_4bit", False) else "none",
+        "max_seq_length": getattr(model, "max_seq_length", None),
+        "seed": arguments.seed if arguments.seed == arguments.data_seed else None,
+        "loss_target": "assistant_only" if same_rows else None,
+        "packing": not same_rows,
+        "eval_every_steps": arguments.eval_steps if arguments.eval_strategy == "steps" else None,
+        "save_every_steps": arguments.save_steps if arguments.save_strategy == "steps" else None,
+        "keep_checkpoints": arguments.save_total_limit,
+        "precision": "bf16" if arguments.bf16 else "fp16" if arguments.fp16 else None,
+        "lora_target_modules": sorted(lora.target_modules),
+        "effective_batch_size": (
+            arguments.per_device_train_batch_size * arguments.gradient_accumulation_steps * max(1, arguments.n_gpu)
+        ),
+        "logging_nan_inf_filter": arguments.logging_nan_inf_filter,
+    }
+    expected = {
+        **{name: getattr(settings, name) for name in SETTING_FIELDS},
+        "precision": config.precision,
+        "lora_target_modules": sorted(config.recipe.lora_target_modules),
+        "effective_batch_size": config.effective_batch_size,
+        "logging_nan_inf_filter": False,
+    }
+    # A setting that isn't read back counts as changed.
+    return sorted(name for name in expected if name not in observed or observed[name] != expected[name])
+
+
+def make_callback(
+    torch: Any, folder: Path, config: ResolvedSftConfig, start_step: int, channel: StageChannel,
+) -> Any:
+    from transformers import TrainerCallback
+
+    class Reporter(TrainerCallback):
+        """Send progress and finished checkpoints to the supervisor."""
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            if state.global_step != start_step:
+                raise StageError(
+                    "checkpoint_incompatible", retryable=True,
+                    message=(
+                        f"Training would continue from step {state.global_step} instead of step {start_step}. "
+                        "Choose another checkpoint or start from the beginning."
+                    ),
+                )
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            values = {name: logs[name] for name in ("loss", "eval_loss") if name in (logs or {})}
+            if not values:
+                return
+            if not all(math.isfinite(value) for value in values.values()):
+                # Trainer logs before it saves, so this step never becomes a checkpoint.
+                raise StageError(
+                    "non_finite_loss", retryable=False,
+                    message=(
+                        f"The loss at step {state.global_step} isn't a finite number. "
+                        "Check the dataset or lower the learning rate, then start a new run."
+                    ),
+                )
+            # With fp16, the gradient norm can be infinite for a few steps while the scaler adjusts.
+            values.update({
+                name: logs[name] for name in ("learning_rate", "grad_norm")
+                if name in logs and math.isfinite(logs[name])
+            })
+            channel.send(MetricPoint(
+                type="metric", step=state.global_step, epoch=state.epoch or 0.0,
+                peak_vram_mib=torch.cuda.max_memory_reserved() // 2**20 or None, **values,
+            ))
+
+        def on_save(self, args, state, control, **kwargs):
+            # Trainer calls this after it has written every file and deleted its old checkpoints.
+            save_checkpoint(
+                Path(args.output_dir) / f"checkpoint-{state.global_step}", folder, config, state.global_step)
+            channel.send(CheckpointWritten(global_step=state.global_step))
+
+    return Reporter()
+
+
+def check_scaler(checkpoint: Path, config: ResolvedSftConfig) -> None:
+    """Without this file, Trainer resumes fp16 training with a new gradient scaler and no error."""
+    if config.precision == "fp16" and not (checkpoint / SCALER).is_file():
+        raise StageError(
+            "checkpoint_invalid", retryable=True,
+            message="This checkpoint doesn't have the state that fp16 training needs to resume.",
+        )
+
+
+def save_checkpoint(source: Path, folder: Path, config: ResolvedSftConfig, step: int) -> None:
+    """Copy a finished checkpoint to the outbox. Nothing changes the copy after this."""
+    target = folder / OUTBOX / CHECKPOINTS / str(step)
+    # This copies the files, so Trainer can delete its own checkpoint later.
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(*_UNUSED_FILES))
+    check_scaler(target, config)
+    pin_adapter_base(target, config.recipe.base_model)
+
+
+def train(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
+    import unsloth  # noqa: F401  Import this before transformers and peft.
+    import torch
+
+    config, runtime = saved_values(folder)
+    check_same_worker(torch, config, runtime)
+    snapshot = find_base_snapshot(config.recipe)
+    tokenizer = load_tokenizer(snapshot, config.recipe)
+    rows, issues = encode_datasets(folder, spec.model_copy(update={"config": config}), tokenizer)
+    if issues:
+        raise StageError(
+            "dataset_incompatible", retryable=False,
+            message="The dataset can't be used with this recipe, although it passed preflight. Start a new run.",
+        )
+    steps = total_steps(config.settings, len(rows["train"]))
+    start = spec.start_checkpoint
+    start_step = start.global_step if start is not None else 0
+
+    torch.cuda.reset_peak_memory_stats()
+    trainer = build_trainer(
+        config, load_base_model(config, snapshot), tokenizer, rows, folder / TRAINER_OUTPUT,
+        make_callback(torch, folder, config, start_step, channel),
+    )
+    if changed := changed_settings(config, trainer, rows):
+        raise StageError(
+            "settings_not_applied", retryable=False,
+            message=f"These settings didn't reach the trainer: {', '.join(changed)}.",
+        )
+
+    checkpoint = folder / START_CHECKPOINT
+    if start is not None:
+        check_scaler(checkpoint, config)
+        try:
+            load_adapter_weights(trainer.model, checkpoint)
+        except AdapterError:
+            raise StageError(
+                "checkpoint_incompatible", retryable=True,
+                message="This checkpoint's adapter doesn't match the model. Choose another checkpoint.",
+            ) from None
+        channel.send(LogLine(type="log", stream="system", text=f"Resuming from step {start_step} of {steps}."))
+    if start_step >= steps:
+        # Trainer checks whether to stop only after a step. If this step is partway through an
+        # epoch, calling train() would add an extra one. The checkpoint already has the final adapter.
+        from transformers import TrainerState
+
+        trainer.state = TrainerState.load_from_json(str(checkpoint / TRAINER_STATE))
+    else:
+        trainer.train(resume_from_checkpoint=str(checkpoint) if start is not None else None)
+    if trainer.state.global_step != steps:
+        raise StageError(
+            "runtime_error", retryable=True,
+            message=f"Training ended at step {trainer.state.global_step} instead of step {steps}. Retry the run.",
+        )
+
+    final_eval_loss = None
+    if "validation" in rows:
+        if last_value(trainer.state.log_history, steps, "eval_loss") is None:
+            trainer.evaluate()
+        final_eval_loss = last_value(trainer.state.log_history, steps, "eval_loss")
+    # Use the log, because Trainer's own average covers only the steps since the last resume.
+    final_train_loss = last_value(trainer.state.log_history, steps, "loss")
+    if final_train_loss is None or (final_eval_loss is None) != ("validation" not in rows):
+        raise StageError(
+            "runtime_error", retryable=True, message="Training finished without its final losses. Retry the run.",
+        )
+    save_model(trainer.model, tokenizer, folder / OUTBOX / MODEL, config)
+    channel.send(TrainingDone(metrics=TrainingMetrics(
+        global_steps=steps, supervised_tokens=sum(row.supervised_tokens for row in rows["train"]),
+        final_train_loss=final_train_loss, final_eval_loss=final_eval_loss,
+        peak_vram_mib=torch.cuda.max_memory_reserved() // 2**20 or None,
+    )))
+
+
+def save_model(model: Any, tokenizer: Any, target: Path, config: ResolvedSftConfig) -> None:
+    """Save the final adapter and tokenizer, without training state or paths on this machine."""
+    model.save_pretrained(str(target))
+    tokenizer.save_pretrained(str(target))
+    for name in _UNUSED_FILES:
+        (target / name).unlink(missing_ok=True)
+    pin_adapter_base(target, config.recipe.base_model)
+
+
+# ==================== Verification ====================
+
+
+def verify(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
+    """Load the saved adapter on the pinned base model in this new process, then generate from it."""
+    from unsloth import FastLanguageModel  # Import this before transformers and peft.
+    import torch
+
+    def failed(message: str) -> StageError:
+        return StageError("artifact_invalid", message, retryable=False)
+
+    config, runtime = saved_values(folder)
+    check_same_worker(torch, config, runtime)
+    recipe, saved = config.recipe, folder / OUTBOX / MODEL
+    snapshot = find_base_snapshot(recipe)
+    model = load_base_model(config, snapshot)
+    try:
+        model = load_adapter(model, saved)
+    except AdapterError:
+        raise failed("The saved adapter doesn't load completely on the base model.") from None
+    FastLanguageModel.for_inference(model)
+
+    # The saved tokenizer must encode the prompt exactly as the pinned one does.
+    prompts = []
+    for source in (snapshot, saved):
+        try:
+            tokenizer = load_tokenizer(source, recipe)
+        except (OSError, ValueError):
+            # RecipeRefusedError is a ValueError. Here, it means the saved template has changed.
+            if source == snapshot:
+                raise
+            raise failed("The saved tokenizer can't be loaded, or its chat template changed.") from None
+        prompt = render_chat(
+            tokenizer, recipe, [TextMessage(role="user", content=_VERIFY_PROMPT)], add_generation_prompt=True)
+        prompts.append((prompt, list(tokenizer(prompt, add_special_tokens=False)["input_ids"])))
+    if prompts[0] != prompts[1]:
+        raise failed("The saved tokenizer doesn't encode text in the same way as the base model's.")
+
+    inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
+    with torch.no_grad():
+        result = model.generate(
+            **inputs, max_new_tokens=_VERIFY_TOKENS, do_sample=False, temperature=None, top_p=None,
+            pad_token_id=tokenizer.pad_token_id, return_dict_in_generate=True, output_logits=True,
+        )
+    generated = result.sequences[0, inputs["input_ids"].shape[1]:]
+    if len(generated) == 0:
+        raise failed("The saved model didn't generate any text.")
+    if not result.logits or not all(bool(torch.isfinite(scores).all()) for scores in result.logits):
+        raise failed("The saved model's output has values that aren't finite numbers.")
+    channel.send(VerificationDone(verification=ReloadVerification(
+        verified_at=datetime.now(UTC), method="clean_reload_generate", passed=True,
+        prompt_sha256=prompt_sha256(prompt), output_sha256=prompt_sha256(tokenizer.decode(generated)),
+    )))
+
+
+# ==================== Process ====================
+
+
+STAGES: Mapping[str, Callable[[Path, AttemptSpec, StageChannel], None]] = {
+    "preflight": preflight, "train": train, "verify": verify,
+}
+
+
+def _is_out_of_memory(error: BaseException) -> bool:
+    # If torch was never imported, this can't be a GPU error.
+    torch = sys.modules.get("torch")
+    return torch is not None and isinstance(error, torch.OutOfMemoryError)
+
+
+def main(arguments: Sequence[str]) -> int:
+    if len(arguments) != 2 or arguments[0] not in STAGES:
+        print("Usage: python -P sft_stage.py {preflight,train,verify} ATTEMPT_FOLDER", file=sys.stderr)
+        return 2
+    # Jobs share one GPU lock, so use one GPU. With more, Trainer would also use larger batches.
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+    folder = Path(arguments[1])
+    spec = AttemptSpec.model_validate_json((folder / SPEC).read_bytes())
+    channel = StageChannel()
+    try:
+        STAGES[arguments[0]](folder, spec, channel)
+    except (StageError, RecipeRefusedError, BaseModelUnavailableError) as problem:
+        channel.send(StageFailed(error=problem.error))
+        return 1
+    except Exception as error:
+        if not _is_out_of_memory(error):
+            # The traceback goes to the attempt's private output. The supervisor reports a crash,
+            # which can be retried from a checkpoint.
+            raise
+        channel.send(StageFailed(error=RunError(
+            code="out_of_memory", retryable=False,
+            message="The GPU ran out of memory. Use a smaller batch size or sequence length, then start a new run.",
+        )))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

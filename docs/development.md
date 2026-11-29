@@ -31,6 +31,24 @@ MODELFORGE_WEB_DIST=apps/web/dist uv run --locked uvicorn modelforge.api:local_a
 
 Open `http://127.0.0.1:8000`. For PowerShell, set `$env:MODELFORGE_WEB_DIST = 'apps/web/dist'` before running the `uv run` command.
 
+### Train with Unsloth
+
+Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller in WSL2. **These steps haven't been tested on a GPU yet.** [The first GPU session](tasks/mf-006b-unsloth-worker.md#first-gpu-session) will test them.
+
+1. Install the training runtime. It has its own environment, so this doesn't change the main one.
+
+   ```sh
+   (cd runtimes/unsloth && uv sync --locked)
+   ```
+
+2. Start the controller with the runtime's folder.
+
+   ```sh
+   MODELFORGE_SFT_RUNTIME=runtimes/unsloth uv run --locked uvicorn modelforge.api:local_app --factory --host 127.0.0.1 --port 8000
+   ```
+
+If the runtime isn't complete, the controller stops and says what to fix. Without this setting, the app works as usual, but training requests return `training_unavailable`. Preflight downloads the pinned model on the first run and tells you how to fix any worker problems. Keep the controller on loopback, because training output can include dataset text and local paths.
+
 ### Open the app from another machine or port
 
 The controller only accepts requests for `localhost`, `127.0.0.1`, or `[::1]`, on any port. In the browser, use one of those names, not a machine name or network address. Keep `--host 127.0.0.1`. The [local request checks](architecture.md#local-request-checks) aren't authentication, and they don't make it safe to listen on other network interfaces.

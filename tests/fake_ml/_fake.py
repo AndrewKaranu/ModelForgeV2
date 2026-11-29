@@ -1,0 +1,73 @@
+"""Shared state for the stand-in ML libraries. They load no real models, and only tests use them.
+
+They copy how the pinned libraries behave where the training stages depend on it. That
+includes the problems that the stages must avoid. I read these in the locked packages:
+Unsloth 2026.11.12, transformers 5.17.0, and PEFT 0.22.0.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+CONTROL = Path(os.environ["MODELFORGE_FAKE_ML"])
+
+
+def plan(name, default=None):
+    path = CONTROL / "ml.json"
+    return json.loads(path.read_text()).get(name, default) if path.exists() else default
+
+
+def record(event, **values):
+    with (CONTROL / "ml.jsonl").open("a") as log:
+        log.write(json.dumps({"event": event, "pid": os.getpid(), **values}) + "\n")
+
+
+def imported(name):
+    record("import", name=name, after=sorted({"unsloth", "transformers", "peft"} & set(sys.modules) - {name}))
+
+
+class Model:
+    """One trained number. Each step's update depends on the optimizer's state."""
+
+    def __init__(self, name_or_path, max_seq_length, in_4bit):
+        self.name_or_path, self.max_seq_length, self.is_loaded_in_4bit = name_or_path, max_seq_length, in_4bit
+        self.weight, self.peft_config = 0.0, {}
+
+    def save_pretrained(self, folder):
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        # PEFT saves the path that the base model was loaded from, and no revision.
+        (folder / "adapter_config.json").write_text(json.dumps({
+            "base_model_name_or_path": self.name_or_path, "revision": None, "r": self.peft_config["default"].r}))
+        tensors = {"lora": self.weight, **plan("extra_saved_tensors", {})}
+        (folder / "adapter_model.safetensors").write_text(json.dumps(tensors))
+        (folder / "README.md").write_text(f"base_model: {self.name_or_path}")
+
+    def load_adapter(self, folder, name, is_trainable=False, strict_adapter_check="warn"):
+        if name not in self.peft_config:
+            raise ValueError(f"Unknown adapter {name}")
+        self._load(folder, strict_adapter_check)
+
+    def _load(self, folder, strict_adapter_check):
+        if plan("adapter_out_of_memory"):
+            import torch
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        tensors = json.loads((Path(folder) / "adapter_model.safetensors").read_text())
+        if set(tensors) != {"lora"} and strict_adapter_check == "error":
+            raise RuntimeError(f"Error(s) in loading adapter from {folder}")
+        # By default, PEFT only warns, and leaves missing tensors at their initial values.
+        self.weight = tensors.get("lora", 0.0)
+        record("load_adapter", folder=str(folder), strict=strict_adapter_check)
+
+    def generate(self, *, input_ids, max_new_tokens, **options):
+        record("generate", options=sorted(options), weight=self.weight)
+        new = [ord(letter) for letter in plan("generated", f"Hi {self.weight:.3f}")][:max_new_tokens]
+        from torch import Tensor
+        scores = [float("nan")] if plan("bad_output") else [0.5]
+
+        class Result:
+            sequences = Tensor([[*input_ids.values[0], *new]])
+            logits = tuple(Tensor(scores) for _ in new)
+
+        return Result()

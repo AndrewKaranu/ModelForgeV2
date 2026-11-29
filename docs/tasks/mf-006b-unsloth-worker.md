@@ -1,14 +1,14 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b is in review ([PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40)). Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4's code is written and passes its tests with stand-ins for the ML libraries. **It hasn't run on a GPU.**
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
 Milestone: First SFT experiment
 Dependencies: [MF-003a](mf-003a-unsloth-spike.md), [MF-006a](mf-006a-durable-jobs.md), and [MF-002d](mf-002c-training-contracts.md#chat-template-arguments), all merged
 Issue or PR: [#13](https://github.com/AndrewKaranu/ModelForgeV2/issues/13)
-Base commits: `c7995f4` for PR 1, `673a658` for PR 2, `332b9e9` for PR 3a, and `c7acb4b` for PR 3b
-Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, `mf-006b-pr3a-supervisor` for PR 3a, and `mf-006b-pr3b-checkpoints` for PR 3b, all in `.claude/worktrees/epic-napier-8ade35`
+Base commits: `c7995f4` for PR 1, `673a658` for PR 2, `332b9e9` for PR 3a, `c7acb4b` for PR 3b, and `3fcdb9e` for PR 4
+Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, `mf-006b-pr3a-supervisor` for PR 3a, `mf-006b-pr3b-checkpoints` for PR 3b, and `mf-006b-pr4-unsloth-stages` for PR 4, all in `.claude/worktrees/epic-napier-8ade35`
 
 ## Outcome
 
@@ -16,7 +16,7 @@ Unsloth training runs through the durable job system. It survives browser discon
 
 ## Approved decisions
 
-Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. PR 3 is now split into 3a and 3b. [PR 3a](#what-pr-3a-adds) adds everything listed for PR 3 except checkpoints, and [PR 3b](#what-pr-3b-adds) adds those. PR 4 isn't implemented yet.
+Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. PR 3 is now split into 3a and 3b. [PR 3a](#what-pr-3a-adds) adds everything listed for PR 3 except checkpoints, and [PR 3b](#what-pr-3b-adds) adds those. [PR 4](#what-pr-4-adds) adds the Unsloth stages.
 
 - **Where it runs:** the controller and worker run together in WSL2, and the API stays on loopback. A small host class keeps the boundary open for remote workers. The Mac connects through an SSH tunnel.
 - **Processes (PR 3):** each attempt gets its own supervisor, which uses the locked runtime's Python. It runs `preflight`, `train`, and `verify` as separate processes. Workers write a numbered journal, and only the controller opens SQLite. File locks show whether processes are still running. Last contact is for display only and never changes the run state.
@@ -37,9 +37,9 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
 | 2 | Rendering, masks, base lookup, and dataset and worker checks | Merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) |
 | 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) |
-| 3b | Saving checkpoints, deleting old ones, and resuming from them | In review ([PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40)) |
+| 3b | Saving checkpoints, deleting old ones, and resuming from them | Merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40) |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
-| 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
+| 4 | Unsloth stages and the first GPU checks | Code ready. GPU checks G1–G4 and G10 haven't run and need Andrew's approval. They must pass on the final code before it merges. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
 
 PR 1 doesn't include training, preflight checks, saving or loading checkpoints, reading output, UI changes, or GPU work. It doesn't change recipes, dependencies, the spike, or MF-003a evidence.
@@ -110,7 +110,7 @@ A stopped or cancelled attempt has 30 seconds to exit before the controller uses
 
 **Environment:** workers get only the variables listed in `local_attempt_host.py`. This includes `CC`, so Triton and preflight use the same compiler. Hugging Face telemetry is off, and its saved token isn't sent automatically. Proxy settings aren't passed, because they can contain passwords. Training and verification are offline.
 
-**Availability:** a normal install can't start training. Submitting or retrying a run returns `training_unavailable`. Its attempts can still be stopped and recovered, and their output can still be read. Training needs POSIX, so on Windows, run the controller in WSL2.
+**Availability:** without `MODELFORGE_SFT_RUNTIME`, which PR 4 adds, an install can't start training. Submitting or retrying a run returns `training_unavailable`. Its attempts can still be stopped and recovered, and their output can still be read. Training needs POSIX, so on Windows, run the controller in WSL2.
 
 **Limits**
 - Stages inherit the locks. But Python's `subprocess` closes inherited files by default, so a program started by a stage doesn't normally hold them. When the supervisor exits, the guard ends that program too, unless it left the process group. While the supervisor is running, a program left by one stage could overlap the next. After the supervisor exits, the locks could be free for a moment before the guard ends the program. PR 4's stages must wait for any programs they start.
@@ -156,19 +156,69 @@ If the file doesn't match before launch, the attempt never starts. If any of the
 - The outbox grows while the controller is stopped. When it restarts, it copies every saved checkpoint in order, including any that `keep_checkpoints` then deletes.
 - Saving needs space for up to two extra copies of a checkpoint: one in the outbox, and one being copied. Trainer also keeps its own.
 - If the train stage exits before its message reaches the supervisor, that checkpoint isn't saved.
-- The checks don't require `scaler.pt`, because the checkpoint contract doesn't. If a checkpoint has it, it's checked like any other file. Transformers 5.17.0 saves it when training uses a gradient scaler, as fp16 does. If it's missing on resume, Trainer continues with a new scaler and no error. PR 4 must require it for fp16 runs. The RTX 3070 Ti uses bf16, so this doesn't affect it.
+- The checkpoint contract doesn't require `scaler.pt`. [PR 4's stage](#what-pr-4-adds) requires it for fp16 runs.
 - `spec.json`, the saved config, and the runtime are checked just before each stage starts. If one changes after that check but before the stage reads it, the supervisor won't notice until the next stage. The same is true of the checkpoint copy after it's checked.
 
-## What PR 4 must add
+## What PR 4 adds
 
-- **Preflight stage:** call `check_host()` before importing torch. The supervisor doesn't check the platform itself. Report every worker and dataset issue together in `PreflightOutcome`.
-- **Setup:** load the recipes, and pass a `TrainingSetup` to `build_local_app()`. The first item in its command must be the training runtime's Python.
-- **Stages:** send messages with `StageChannel`. Never put exception text in `StageFailed` or a `LogLine`. Save the adapter in `outbox/model`, with no training state.
-- **Inputs:** check the dataset copies against `AttemptSpec` before reading them. PR 3b checks only the checkpoint copy.
-- **Checkpoints:** set the base repository and revision in `adapter_config.json`. After Trainer finishes saving, copy the checkpoint to `outbox/checkpoints/STEP`, then send `CheckpointWritten`. Don't change the copy, or link it to Trainer's files. Don't report the starting step again, or any checkpoint after `TrainingDone`. Keep Trainer's own output in `outbox`, so it's deleted when the attempt is released.
-- **Resume:** if `AttemptSpec.start_checkpoint` is set, pass `inputs/checkpoint` to Trainer. Check that it starts at that step. The final loss must still be available when no steps are left. For fp16, require `scaler.pt` when saving and resuming. Otherwise, Trainer continues with a new scaler and no error. This changes the shared checkpoint contract, so agree on it first.
+| File | Purpose |
+|---|---|
+| `runtimes/unsloth/sft_stage.py` | Runs `preflight`, `train`, or `verify`, each in a new process. |
+| `packages/modelforge/unsloth_loading.py` | Loads the pinned tokenizer, base model, and adapters. MF-004a must use it too. It imports ML libraries only when they're needed. |
+| `tests/fake_ml/` and `tests/fake_stage.py` | Run the real stages with stand-ins for the ML libraries, hardware checks, and download. |
 
-PR 4 must add the training stage and model loader to `TRAINER_SOURCES`, so changes to either block resume.
+**Setup:** set `MODELFORGE_SFT_RUNTIME` to an installed `runtimes/unsloth` folder. The controller starts that folder's Python directly, because `uv run` could change the runtime. If the folder, its Python, or its recipes aren't usable, the controller doesn't start, and the error says what to fix. Without the setting, training is unavailable, as before. See [the development guide](../development.md#train-with-unsloth).
+
+**Preflight** checks the host before it imports torch. It then checks the runtime, downloads the pinned model, and checks every row. Worker and dataset problems are reported together. If the download fails and the worker has problems too, those are reported first. On an unsupported platform, nothing else is checked. Only preflight can use the network, and it never imports Unsloth.
+
+**Loading**
+- `load_base_model()` uses the folder from `find_base_snapshot()` and works only with `HF_HUB_OFFLINE=1`. It never uses a saved Hugging Face token. Unsloth reports each model it chooses before it loads it, and any folder except the pinned one stops the load.
+- Every stage loads the tokenizer with `load_tokenizer()`, not the one Unsloth returns. Unsloth can change its tokenizer's chat template, padding token, and padding side, so it might not match the one preflight used.
+- An adapter must load every tensor. By default, PEFT only warns about missing or unexpected ones.
+
+**Training** reads the saved config and measures the worker again. If the worker has changed since preflight, training stops. It encodes every row again with the code that preflight used. It then reads every setting back from the live trainer, as well as the precision, LoRA modules, and effective batch size. Packing and the loss target are checked by comparing the trainer's rows with the encoded ones. Any difference fails the run with `settings_not_applied`. A setting that isn't read back also counts as a difference. Training uses one GPU, because jobs share one GPU lock.
+
+**Checkpoints** are copied to the outbox after Trainer has saved every file and deleted its old ones. Two files are left out: `README.md` can have a local model path, and `training_args.bin` is a pickle with the output path. Resuming doesn't need either. Each `adapter_config.json` records the pinned repository and revision. The final model is saved in the same way. For fp16, `scaler.pt` is required when saving and before resuming. The stage checks this, so the shared checkpoint contract doesn't change.
+
+**Verification** loads the saved adapter on the pinned base model in a new process. The saved tokenizer must have the recipe's chat template, and encode the test prompt exactly as the pinned tokenizer does. The model must then generate at least one token, and every output value must be finite.
+
+**Results and errors:** final losses come from Trainer's log at the last step. Trainer's own average covers only the steps since the last resume. With a validation dataset, training always ends with an evaluation. Running out of GPU memory fails the run with `out_of_memory`. Other crashes can be retried from a checkpoint. Messages never include exception text. Tracebacks go only to the attempt's private output.
+
+Changes to the stage or the model loader now block resume. Both are part of `modelforge_trainer`.
+
+### What the locked packages do
+
+I downloaded these packages from the URLs in `uv.lock`, checked their hashes, and read their source without installing or running them: Unsloth and unsloth-zoo 2026.11.12, transformers 5.17.0, PEFT 0.22.0, and accelerate 1.16.0. **These findings come from reading the source. The GPU checks must confirm them.**
+
+- **Resuming at the last step trains an extra one.** Trainer checks whether to stop only after each step. With the 30-step fixture run, step 30 is partway through an epoch, so resuming there would train step 31 and save a checkpoint. Unsloth changes other parts of this loop, but not its step logic. If no steps are left, the stage loads the checkpoint's adapter and doesn't call `train()`. After training, it also checks that the run ended at the expected step.
+- **Trainer hides bad losses by default.** `logging_nan_inf_filter` replaces NaN and infinite losses with an average of earlier ones. The MF-003a spike used this default, so **its `all_losses_finite` result doesn't rule out a bad training loss**. The stage turns the filter off, and a bad loss fails the run before that step's checkpoint is saved. Infinite gradient norms are left out instead, because they're normal while an fp16 scaler adjusts.
+- **Unsloth can load a different model.** It can replace a repository name and then ignore the requested revision. If the model folder has an adapter config, it loads the base model named there, without a revision.
+- **Trainer's resume only warns about adapter tensors that don't match.** The stage loads them strictly first.
+- **Trainer saves the gradient scaler only if it has one.** If `scaler.pt` is missing on resume, Trainer uses a new scaler and reports no error.
+- **Trainer logs, evaluates, and saves, in that order.** It then calls `on_save`, after deleting its old checkpoints.
+
+### First GPU session
+
+**This needs Andrew's approval. Nothing on the PC has been used for PR 4.** It covers G1–G4 and G10 on PR 4's final code. Any change to the trainer code afterwards means running them again.
+
+1. Check that no other GPU job is running. Record checksums for every file in `~/mf-003a` without writing there (G0).
+2. Create `~/mf-006b/<short-sha>-1/` only if it doesn't exist, with `src/`, `data/`, `state/`, `hf/`, and `evidence/` inside it. Set `MODELFORGE_DATA_DIR`, `XDG_STATE_HOME`, and `HF_HOME` to folders inside it. Check out the exact commit in `src/`. Run `uv sync --locked` there for the controller, and again in `src/runtimes/unsloth` for training. Use a free loopback port. Ask before installing any system package.
+3. Run the checks in the table. Save commands, safe logs, events, manifests, metrics, and hashes.
+4. Check the `~/mf-003a` checksums again. Keep the session folder for review.
+
+| Check | What it must show for PR 4 |
+|---|---|
+| G1 | Preflight passes. With no compiler, and with Python headers hidden, it reports the right issue before training. System files aren't changed. |
+| G2 | With the real tokenizer, all 112 fixture rows have the same text, tokens, and labels as in the spike. Rows with text and a tool call, rows with several calls, and version 1 are refused. |
+| G3 | The 30-step run imports, trains, and verifies. Every setting is read back, and losses are finite with the filter off. Saved files have no local paths. Compare it with MF-003a. |
+| G4 | Make a longer reference run. Start another run with the same settings, then disconnect its clients, kill the controller, and restart it. Training continues in the same attempt, with no missing or repeated events. Its losses and adapter match the reference. |
+| G10 | `main` points to a decoy revision, but only the pinned files load. A pinned revision that isn't in the offline cache fails. The adapter reloads in a new process with every tensor, and prompt hashes match. |
+
+I also want to run two short checks for problems that stand-ins can't rule out. Both need approval, and PR 5 covers them if they don't run in this session:
+- **Retry after the last step:** stop verification once the last checkpoint is saved, then retry. No steps should be trained, and the final adapter should match.
+- **Short resume:** resume from a checkpoint once. PR 5's G5 is the full comparison.
+
+Don't run `wsl --shutdown`.
 
 Each later ledger migration must replace the `run_events_ledger_version` trigger with one for its own version. Otherwise, it would reject every new write.
 
@@ -373,4 +423,38 @@ The reviewer's local run and both CI runs passed all 358 tests. I reproduced all
 
 **Results after the fixes, on macOS:** all 369 Python tests pass in 347 seconds, 11 more than on `04f20cc`. The 151 tests in `test_training_ledger`, `test_sft_jobs`, and `test_sft_checkpoints` also pass with SIGINT and SIGHUP ignored. The fixtures and API schemas didn't change when regenerated. Dependencies, lockfiles, recipes, the spike, and MF-003a evidence didn't change either. No test processes were left running. CI hasn't run on these fixes yet. WSL2, Unsloth, real checkpoints, and the GPU are still untested.
 
-Next action: review these fixes. PR 4 needs Andrew's approval.
+Both CI runs passed on `1782edd`. PR 40 merged at that commit, and Andrew approved starting PR 4.
+
+## PR 4 acceptance evidence
+
+**This evidence doesn't show that Unsloth training works.** The tests run the real stages, supervisor, and controller in real processes. The ML libraries, hardware checks, and download are stand-ins. No GPU session has run. G1–G4 and G10 must pass on the final code before PR 4 merges.
+
+The stand-ins copy how the locked packages behave where the stages depend on it, including the problems the stages must avoid. A test confirms that the stand-in Trainer trains an extra step after the last one, hides bad losses by default, and saves local paths. It also confirms that PEFT only warns by default. Otherwise, a simpler stand-in could let the stages' protections be removed without failing a test. The stand-in model depends on its optimizer state, so a wrong resume changes the final adapter. I also checked that every `TrainingArguments` and `Trainer` argument the stage sets, and every training argument it reads back, exists in transformers 5.17.0.
+
+- **Loading:** train and verify are offline, and every load uses the pinned folder. Another model, an unconfirmed model, an adapter config in the base folder, another revision, or a changed template stops the stage before any model is loaded. In the unconfirmed case, the stage stops after the load, but doesn't use the model. Unsloth is imported first.
+- **Training:** the run saves checkpoints at steps 10, 20, and 30, and publishes an adapter with no local paths. Losses and evaluations are reported, and the supervised token count is exact. Training length matches the stand-in Trainer's with partial batches, and when it's set in epochs or steps.
+- **Resume:** a resumed run has exactly the same losses and adapter as an uninterrupted one. That also holds for the adapter after both the controller is replaced and the worker group is killed. Retrying after the last step never trains, and gives the same metrics and adapter. Tests cover this with regular evaluations, only a final evaluation, no validation data, the end of an epoch, and a length set in epochs. A resume that would start at the wrong step stops first. So does one whose adapter doesn't match.
+- **Settings:** the tests change each setting, the precision, LoRA modules, effective batch size, and loss filter, and find every change. A new setting that isn't read back also counts as a change.
+- **Errors:** tests cover bad training and evaluation losses, running out of memory, the wrong final step, a missing scaler, damaged dataset copies, and a worker that changes after preflight. They also cover five problems with saved files during verification. Every stage refuses version 1.
+- **Setup:** relative folders work. Incomplete runtimes are refused with a clear error. Training is available only when a runtime is set.
+
+Commands run and observed results on macOS:
+- `uv run --locked python -m unittest discover -s tests`: all 406 tests passed in 435 seconds, 37 more than PR 3b.
+- The 188 tests in `test_training_ledger`, `test_sft_jobs`, `test_sft_checkpoints`, and `test_unsloth_worker` also passed with SIGINT and SIGHUP ignored.
+- The fixtures and API schemas didn't change when regenerated. Dependencies, lockfiles, recipes, dataset fixtures, the spike, MF-003a evidence, and the web app didn't change either. No test processes were left running.
+
+**Deliberate faults:** all 67 are caught on the final code. They ran in four separate copies, after the worker tests passed on the correct code in each one. Before counting any result, I checked that the fault compiled and that a named test caught it.
+
+The first run had 68 faults. The tests caught 63 and missed five:
+- **Two tests could pass for the wrong reason.** If a failed download was ignored, preflight passed without checking any rows. Training then failed with the same error code, so the test didn't notice. In the other test, a checkpoint linked to Trainer's file could change before it was checksummed, so it matched its own checksum. The tests now check that only preflight ran, and the contents of the saved file.
+- **One was a test gap.** The token count was only checked to be above zero. It's now compared with a separate calculation.
+- **One was in code that wasn't needed,** so I simplified it. The check on the final step already covers that case.
+- **One didn't change the result.** It led me to check relative runtime folders, as in the development guide, which no test covered. Workers start in another folder, so the path must be absolute. The code was already correct. I added a test and replaced that fault with one that uses the relative path.
+
+I then reran the whole list on the final code.
+
+Checks not run and why:
+- WSL2, the real ML libraries, the real tokenizer and model, and the GPU. Each GPU session needs Andrew's approval. The source findings in [PR 4's design](#what-the-locked-packages-do) also need to be confirmed there. One question is whether Unsloth returns output values in a form the verification check can use.
+- GitHub Actions. It hasn't run on PR 4 yet.
+
+Next action: review PR 4, then run the [first GPU session](#first-gpu-session) on the reviewed code if Andrew approves it. Don't merge PR 4 until that session passes. If it leads to code changes, rerun every affected check on the final code.

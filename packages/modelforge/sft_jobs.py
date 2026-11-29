@@ -7,10 +7,12 @@ to the user, and never changes a run or starts another worker.
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import BinaryIO
 
 from pydantic import ValidationError
@@ -36,6 +38,7 @@ from .training_contracts import (
     SftConfigError,
     resolve_sft_request,
 )
+from .worker_preflight import STAGE_FILE
 from .worker_protocol import (
     CHECKPOINTS,
     MODEL,
@@ -95,6 +98,32 @@ class TrainingSetup:
     # The training runtime's Python, then the command the supervisor uses to run each stage.
     command: Sequence[str]
     recipes: Mapping[str, ModelRecipe]
+
+
+def load_training_setup(runtime_dir: Path) -> TrainingSetup:
+    """Use an installed training runtime. Raises RuntimeError if it isn't complete."""
+    # Workers start in another folder, so these paths must be absolute. Don't resolve the Python
+    # link, because that would lose the runtime's packages.
+    runtime_dir = Path(os.path.abspath(runtime_dir))
+    python, stage = runtime_dir / ".venv" / "bin" / "python", runtime_dir / STAGE_FILE
+    if not stage.is_file() or not (runtime_dir / "uv.lock").is_file():
+        raise RuntimeError(f"{runtime_dir} isn't a ModelForge training runtime. Check MODELFORGE_SFT_RUNTIME.")
+    if not python.is_file():
+        raise RuntimeError(f"The training runtime isn't installed. In {runtime_dir}, run `uv sync --locked`.")
+    recipes: dict[str, ModelRecipe] = {}
+    for path in sorted((runtime_dir / "recipes").glob("*.json")):
+        try:
+            recipe = ModelRecipe.model_validate_json(path.read_bytes())
+        except ValidationError:
+            raise RuntimeError(f"The training recipe {path.name} can't be read.") from None
+        if recipe.recipe_id in recipes:
+            raise RuntimeError(f"More than one training recipe is named {recipe.recipe_id}.")
+        recipes[recipe.recipe_id] = recipe
+    if not recipes:
+        raise RuntimeError(f"{runtime_dir} doesn't have any training recipes.")
+    # Start this Python directly, because `uv run` could change the runtime. -P keeps Python from
+    # importing modules from the runtime's folder.
+    return TrainingSetup(command=(str(python), str(python), "-P", str(stage)), recipes=recipes)
 
 
 class _InputError(Exception):

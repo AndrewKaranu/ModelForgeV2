@@ -14,6 +14,7 @@ from modelforge import worker_preflight
 from modelforge.training_contracts import ModelRecipe, same_runtime
 from modelforge.worker_preflight import (
     RUNTIME_PACKAGES,
+    STAGE_FILE,
     TRAINER_SOURCES,
     check_host,
     check_runtime,
@@ -175,7 +176,7 @@ class RuntimeTests(TestCase):
             (runtime.runtime_id, runtime.cuda_version, runtime.driver_version, runtime.gpu_name, runtime.gpu_memory_mib),
             (RECIPE.runtime_id, "13.0", "610.88", "RTX", 8191))
         self.assertEqual(set(runtime.packages), {*RUNTIME_PACKAGES, "python", "modelforge_trainer"})
-        self.assertEqual(runtime.packages["modelforge_trainer"], trainer_sha256())
+        self.assertEqual(runtime.packages["modelforge_trainer"], trainer_sha256((*TRAINER_SOURCES, RUNTIME / STAGE_FILE)))
         self.assertEqual(runtime.packages["unsloth_zoo"], "2026.11.12")
 
     def test_emulated_bf16_uses_fp16(self):
@@ -186,7 +187,7 @@ class RuntimeTests(TestCase):
         self.assertTrue(same_runtime(saved, self.check().runtime))
         with patch("platform.python_version", return_value="3.12.99"):
             self.assertFalse(same_runtime(saved, self.check().runtime))
-        with patch_worker(trainer_sha256=lambda: "0" * 64):
+        with patch_worker(trainer_sha256=lambda sources: "0" * 64):
             self.assertFalse(same_runtime(saved, self.check().runtime))
 
     def test_another_runtime_id_is_refused(self):
@@ -249,7 +250,10 @@ class RuntimeTests(TestCase):
                 self.assertIsNone(worker_preflight._driver_version())
 
     def test_trainer_hash_covers_names_and_content_but_not_line_endings(self):
-        self.assertEqual({path.name for path in TRAINER_SOURCES}, {"chat_rendering.py", "sft_preflight.py"})
+        self.assertEqual({path.name for path in TRAINER_SOURCES}, {
+            "chat_rendering.py", "sft_preflight.py", "unsloth_loading.py"})
+        self.assertEqual(STAGE_FILE, "sft_stage.py")
+        self.assertTrue(all(path.is_file() for path in (*TRAINER_SOURCES, RUNTIME / STAGE_FILE)))
         directory = Path(self.enterContext(TemporaryDirectory()))
         first, second = directory / "a.py", directory / "b.py"
         first.write_bytes(b"one\ntwo\n")
