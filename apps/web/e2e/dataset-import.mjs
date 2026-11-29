@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const mixed = join(root, 'docs/tasks/fixtures/mf-001b-mixed-conversations.jsonl');
+const alpaca = join(root, 'docs/tasks/fixtures/mf-001b-legacy-alpaca.jsonl');
+
+async function freePort() {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  const closed = once(server, 'close');
+  server.close();
+  await closed;
+  return port;
+}
+
+async function stop(worker) {
+  if (!worker || worker.exitCode !== null || worker.signalCode !== null) return;
+  const exited = once(worker, 'exit');
+  worker.kill();
+  await exited;
+}
+
+async function controller(python, data, port, origin) {
+  const worker = spawn(python, [
+    '-m', 'uvicorn', 'modelforge.api:local_app', '--factory', '--host', '127.0.0.1',
+    '--port', String(port), '--log-level', 'warning',
+  ], {
+    cwd: root,
+    env: { ...process.env, MODELFORGE_DATA_DIR: data, MODELFORGE_WEB_DIST: join(root, 'apps/web/dist') },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  worker.stderr.on('data', chunk => { stderr += chunk; });
+  const deadline = Date.now() + 10000;
+  while (worker.exitCode === null && Date.now() < deadline) {
+    const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(500) }).catch(() => null);
+    if (response?.ok) return worker;
+    await delay(75);
+  }
+  await stop(worker);
+  throw new Error(`Controller failed to start\n${stderr}`);
+}
+
+async function selectFile(page, path) {
+  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await page.locator('input[type=file]').setInputFiles(path);
+  await page.getByRole('button', { name: 'Validate file' }).click();
+  await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+}
+
+const counts = page => page.locator('.row-counts dd').allTextContents();
+const publishResponse = response => response.request().method() === 'POST' && response.url().endsWith('/publish');
+
+test('browser imports, inspects, saves, and reopens real datasets across a controller restart', { timeout: 75000 }, async (t) => {
+  const python = execFileSync('uv', ['run', '--locked', 'python', '-c', 'import sys; print(sys.executable)'], {
+    cwd: root, encoding: 'utf8',
+  }).trim();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const data = await mkdtemp(join(tmpdir(), 'modelforge-live-browser-'));
+  let worker;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await stop(worker);
+    await rm(data, { recursive: true, force: true });
+  });
+
+  worker = await controller(python, data, port, origin);
+  browser = await chromium.launch();
+  const page = await browser.newPage({ acceptDownloads: true, viewport: { width: 1200, height: 900 } });
+  page.setDefaultTimeout(6500);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin);
+  await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
+  await selectFile(page, mixed);
+  assert.deepEqual(await counts(page), ['5', '2', '3']);
+  await page.getByRole('button', { name: 'Invalid', exact: true }).click();
+  await page.locator('summary').filter({ hasText: 'Line 4' }).click();
+  await page.getByText('messages[2].tool_call_id', { exact: true }).waitFor();
+  assert.equal(await page.locator('.rows > details').count(), 3);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('button', { name: 'Download errors' }).click(),
+  ]);
+  assert.equal(download.suggestedFilename(), 'rejected-rows.jsonl');
+  const report = await readFile(await download.path(), 'utf8');
+  assert.deepEqual(report.trimEnd().split('\n').map(line => JSON.parse(line).source.line_number), [3, 4, 5]);
+  assert(await page.getByRole('button', { name: 'Save 2 valid rows' }).isDisabled());
+  await page.getByRole('textbox', { name: 'Dataset name' }).fill('Browser restart test');
+  await page.getByRole('checkbox', { name: 'Exclude 3 invalid rows' }).check();
+  const [published] = await Promise.all([
+    page.waitForResponse(publishResponse), page.getByRole('button', { name: 'Save 2 valid rows' }).click(),
+  ]);
+  assert.equal(published.status(), 201);
+  const manifest = await published.json();
+  const pinned = `/api/datasets/${manifest.dataset_id}/versions/${manifest.version_id}`;
+  const versionURL = `${origin}/#/data/${manifest.dataset_id}/versions/${manifest.version_id}`;
+  await page.waitForURL(versionURL, { waitUntil: 'commit' });
+  await page.getByRole('heading', { name: 'Saved rows' }).waitFor();
+  assert.deepEqual(await counts(page), ['5', '2', '3']);
+
+  await stop(worker);
+  await page.getByText('Local controller offline').waitFor();
+  await page.getByRole('link', { name: '← Datasets' }).click();
+  await page.getByRole('alert').getByText(/Could not reach the local controller/).waitFor();
+  worker = await controller(python, data, port, origin);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('link', { name: /Browser restart test/ }).click();
+  await page.waitForURL(versionURL, { waitUntil: 'commit' });
+
+  const fresh = await browser.newPage();
+  await fresh.goto(versionURL);
+  await fresh.getByRole('heading', { name: 'Browser restart test', exact: true }).waitFor();
+  await fresh.locator('summary').filter({ hasText: 'Line 2' }).click();
+  assert.equal(await fresh.locator('.rows > details').count(), 2);
+  assert.deepEqual(await fresh.locator('.row[open] .message-meta > span').allTextContents(),
+    ['User', 'Assistant', 'Tool result', 'Assistant']);
+  assert.deepEqual(await fresh.locator('.row[open] .tool-call code, .row[open] .message-tool code').allTextContents(),
+    ['call_order_1', 'call_order_1']);
+  assert.equal(await (await fresh.request.get(origin + pinned + '/rejections')).text(), report);
+
+  // Let the controller commit a second dataset and withhold its response from the tab.
+  await selectFile(page, alpaca);
+  await page.getByRole('textbox', { name: 'Dataset name' }).fill('Interrupted browser save');
+  await page.getByRole('checkbox', { name: 'Exclude 1 invalid row' }).check();
+  let lost;
+  let originalKey;
+  await page.route('**/publish', async route => {
+    originalKey = route.request().headers()['idempotency-key'];
+    const response = await route.fetch();
+    lost = await response.json();
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole('button', { name: 'Save 2 valid rows' }).click();
+  await page.getByRole('button', { name: 'Retry save' }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Dataset name' }).inputValue(), 'Interrupted browser save');
+  await page.reload();
+  await page.getByRole('heading', { name: 'Recover interrupted save' }).waitFor();
+  const [recovered] = await Promise.all([
+    page.waitForResponse(publishResponse), page.getByRole('button', { name: 'Recover save' }).click(),
+  ]);
+  assert.equal(recovered.status(), 201);
+  assert.equal(recovered.request().headers()['idempotency-key'], originalKey);
+  assert.deepEqual(await recovered.json(), lost);
+  await page.getByRole('heading', { name: 'Interrupted browser save', exact: true }).waitFor();
+  await page.getByRole('link', { name: '← Datasets' }).click();
+  await page.getByRole('link', { name: /Interrupted browser save/ }).waitFor();
+  assert.equal(await page.locator('.dataset-list li').count(), 2);
+  assert.deepEqual(errors, []);
+});

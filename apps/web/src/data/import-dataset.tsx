@@ -9,8 +9,8 @@ import {
 } from '../api/generated/dataset-import';
 import type { BodyStartDatasetImport, ImportReady, ListImportRowsData } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
-import { dataPath, downloadFile, errorMessage, versionPath } from './dataset-ui';
-import { formatLabels, sampleFiles } from './fixture-client';
+import { dataPath, downloadFile, errorMessage, formatLabels, pendingPublish, rememberPublish, requestError, versionPath } from './dataset-ui';
+import type { PublishAttempt } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
 
 type FormatHint = NonNullable<BodyStartDatasetImport['format_hint']>;
@@ -23,11 +23,13 @@ const filters: { value: RowFilter; label: string }[] = [
 export function ImportDataset({ client }: { client: Client }) {
   const validation = useRef<AbortController | null>(null);
   const publishing = useRef<AbortController | null>(null);
-  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const attempt = useRef<PublishAttempt | null>(null);
+  const [recovery, setRecovery] = useState(pendingPublish);
   const [file, setFile] = useState<File | null>(null);
   const [format, setFormat] = useState<FormatHint>('auto');
   const [name, setName] = useState('');
   const [review, setReview] = useState<ImportReady | null>(null);
+  const [pendingImportId, setPendingImportId] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
   const [fileError, setFileError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -42,41 +44,62 @@ export function ImportDataset({ client }: { client: Client }) {
 
   function resetReview() {
     validation.current?.abort();
+    const saved = pendingPublish();
+    const interrupted = saved?.key === attempt.current?.key ? saved : null;
+    if (interrupted) setRecovery(interrupted);
     attempt.current = null;
     setReview(null);
+    setPendingImportId(null);
     setValidating(false);
     setExcluded(false);
     setFileError('');
     setSaveError('');
     setConflictingSave(null);
+    return interrupted;
   }
 
   function choose(next: File) {
     resetReview();
     setFile(next);
     setFormat('auto');
-    setName(next.name.replace(/\.jsonl$/i, '').slice(0, 200));
+    setName(next.name.replace(/\.(jsonl|ndjson)$/i, '').slice(0, 200));
   }
 
   async function validate() {
     if (!file) return;
-    resetReview();
+    const resumeId = pendingImportId;
+    if (resumeId) setFileError('');
+    else if (resetReview()) return;
     setValidating(true);
     const controller = new AbortController();
     validation.current = controller;
     const { signal } = controller;
     try {
-      const start = await startDatasetImport({ client, signal, body: { file, format_hint: format } });
-      if (!start.data) throw new Error(errorMessage(start.error, 'This file could not be opened.'));
-      const path = { import_id: start.data.import_id };
-      while (!signal.aborted) {
-        await new Promise<void>(resolve => window.setTimeout(resolve, 240));
+      let importId = resumeId;
+      if (!importId) {
+        const start = await startDatasetImport({ client, signal, body: { file, format_hint: format } });
+        if (!start.data) throw new Error(requestError(start, 'This file could not be uploaded.'));
         signal.throwIfAborted();
-        const status = await getDatasetImport({ client, signal, path });
-        if (!status.data) throw new Error(errorMessage(status.error, 'Validation could not be completed.'));
-        if (status.data.state === 'failed') throw new Error(status.data.error.message);
+        importId = start.data.import_id;
+        setPendingImportId(importId);
+      }
+      const path = { import_id: importId };
+      while (!signal.aborted) {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 400));
+        signal.throwIfAborted();
+        const status = await getDatasetImport({ client, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), path });
+        signal.throwIfAborted();
+        if (!status.data) {
+          if (status.error?.code === 'import_expired' || status.error?.code === 'import_not_found') setPendingImportId(null);
+          throw new Error(requestError(status, 'Validation status could not be loaded.'));
+        }
+        if (status.data.state === 'failed') {
+          setPendingImportId(null);
+          throw new Error(status.data.error.message);
+        }
         if (status.data.state === 'ready') {
-          if (!signal.aborted) setReview(status.data);
+          setPendingImportId(null);
+          setReview(status.data);
           return;
         }
       }
@@ -87,31 +110,44 @@ export function ImportDataset({ client }: { client: Client }) {
     }
   }
 
-  async function save(event: FormEvent<HTMLFormElement>) {
+  function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (publishing.current || !review || !review.validation.accepted_rows || !name.trim()) return;
     if (review.validation.rejected_rows && !excluded) return;
     const body = { name: name.trim(), allow_excluded_rows: excluded };
-    const signature = JSON.stringify(body);
-    if (signature === conflictingSave) return;
-    if (attempt.current?.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
+    if (JSON.stringify(body) === conflictingSave) return;
+    if (attempt.current?.body.name !== body.name || attempt.current.body.allow_excluded_rows !== body.allow_excluded_rows) {
+      attempt.current = { importId: review.import_id, key: crypto.randomUUID(), body };
+    }
+    void publish(attempt.current);
+  }
+
+  async function publish(current: PublishAttempt) {
+    if (publishing.current) return;
     const controller = new AbortController();
+    const timeout = AbortSignal.timeout(30000);
     publishing.current = controller;
+    rememberPublish(current);
     setSaving(true);
     setSaveError('');
     try {
       const result = await publishDatasetImport({
-        client, path: { import_id: review.import_id }, signal: controller.signal, body,
-        headers: { 'Idempotency-Key': attempt.current.key },
+        client, path: { import_id: current.importId }, signal: AbortSignal.any([controller.signal, timeout]),
+        body: current.body, headers: { 'Idempotency-Key': current.key },
       });
       if (controller.signal.aborted) return;
       if (result.data) {
+        rememberPublish(null);
         window.location.hash = versionPath(result.data);
       } else if (result.error?.code === 'import_already_published') {
+        rememberPublish(null);
         window.location.hash = versionPath(result.error);
       } else {
-        if (result.error?.code === 'idempotency_conflict') setConflictingSave(signature);
-        setSaveError(errorMessage(result.error, 'The save could not be completed. Retry with the same settings.'));
+        if (result.error?.code === 'idempotency_conflict') setConflictingSave(JSON.stringify(current.body));
+        if (result.error?.code && result.response && result.response.status < 500) rememberPublish(null);
+        setSaveError(timeout.aborted
+          ? 'Save confirmation timed out. Retry to recover the result.'
+          : requestError(result, 'The save could not be completed. Retry with the same settings.'));
       }
     } catch (error) {
       if (!controller.signal.aborted) setSaveError(errorMessage(error, 'The save could not be completed.'));
@@ -124,35 +160,55 @@ export function ImportDataset({ client }: { client: Client }) {
   const counts = review?.validation;
   const invalid = counts?.rejected_rows ?? 0;
   const saveBlocked = conflictingSave === JSON.stringify({ name: name.trim(), allow_excluded_rows: excluded });
-
-  return (
+  const heading = (
     <>
       <a className="back-link" href={dataPath}>← Datasets</a>
       <div className="page-heading">
         <div><h1>Import dataset</h1><p>Preview conversations and review invalid rows before saving a version.</p></div>
       </div>
+    </>
+  );
+
+  if (recovery) {
+    return (
+      <>
+        {heading}
+        <section className="panel source-panel" aria-labelledby="recovery-heading">
+          <div className="section-heading">
+            <div><h2 id="recovery-heading">Recover interrupted save</h2><p>Check the outcome of the last save for {recovery.body.name}.</p></div>
+          </div>
+          <div className="recovery-actions">
+            <button className="button button-primary" disabled={saving || !!conflictingSave} onClick={() => void publish(recovery)}>
+              {saving ? 'Recovering…' : 'Recover save'}
+            </button>
+            <button className="button button-secondary" disabled={saving} onClick={() => {
+              rememberPublish(null);
+              setRecovery(null);
+              setSaveError('');
+              setConflictingSave(null);
+            }}>Start new import</button>
+          </div>
+          {saveError && <p className="error-banner" role="alert">{saveError}</p>}
+        </section>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {heading}
 
       <section className="panel source-panel" aria-labelledby="source-heading">
         <div className="section-heading">
-          <div><h2 id="source-heading">Source file</h2><p>Load a built-in sample or choose a matching sample file.</p></div>
+          <div><h2 id="source-heading">Source file</h2><p>Messages JSONL or Alpaca JSONL, up to 64 MiB.</p></div>
           <label className="button button-secondary file-picker">
-            Choose sample file
+            Choose JSONL file
             <input type="file" accept=".jsonl,.ndjson" disabled={saving} onChange={event => {
               const selected = event.currentTarget.files?.[0];
               if (selected) choose(selected);
               event.currentTarget.value = '';
             }} />
           </label>
-        </div>
-        <div className="sample-grid">
-          {sampleFiles.map(sample => (
-            <button key={sample.id} type="button" className="sample" disabled={saving}
-              onClick={() => choose(new File([sample.content], sample.name, { type: 'application/x-ndjson' }))}>
-              <span className="file-icon" aria-hidden="true">{'{ }'}</span>
-              <span><strong>{sample.label}</strong><small>{sample.description}</small></span>
-              <span className="sample-action" aria-hidden="true">↗</span>
-            </button>
-          ))}
         </div>
         {file && (
           <div className="source-controls">
@@ -168,11 +224,11 @@ export function ImportDataset({ client }: { client: Client }) {
               </select>
             </label>
             <button className="button button-primary" disabled={validating || saving} onClick={() => void validate()}>
-              {validating ? 'Validating…' : 'Validate file'}
+              {validating ? 'Validating…' : pendingImportId ? 'Retry status' : 'Validate file'}
             </button>
           </div>
         )}
-        {validating && <p className="list-status" role="status">Checking the sample. Counts will appear when validation finishes.</p>}
+        {validating && <p className="list-status" role="status">Checking the file. Counts will appear when validation finishes.</p>}
         {fileError && <p className="error-banner" role="alert">{fileError}</p>}
       </section>
 
@@ -221,7 +277,7 @@ function ImportRows({ client, review }: { client: Client; review: ImportReady })
     const result = await listImportRows({
       client, signal, path: { import_id: review.import_id }, query: { status: filter, offset },
     });
-    if (!result.data) throw new Error(errorMessage(result.error, 'The preview rows could not be loaded.'));
+    if (!result.data) throw new Error(requestError(result, 'The preview rows could not be loaded.'));
     return result.data;
   }, [client, filter, review.import_id]);
 
@@ -229,7 +285,7 @@ function ImportRows({ client, review }: { client: Client; review: ImportReady })
     setReportError('');
     const result = await downloadImportRejections({ client, path: { import_id: review.import_id } });
     if (result.data) downloadFile(result.data, 'rejected-rows.jsonl');
-    else setReportError(errorMessage(result.error, 'The report could not be downloaded.'));
+    else setReportError(requestError(result, 'The report could not be downloaded.'));
   }
 
   return (

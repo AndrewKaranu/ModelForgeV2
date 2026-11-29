@@ -2,6 +2,8 @@
 
 Andrew and Codex built this first pass for [issue #8](https://github.com/AndrewKaranu/ModelForgeV2/issues/8). It follows the [dataset import journey](mf-001b-dataset-import-journey.md) and uses the [dataset import API contract](mf-002b-dataset-import-api.md).
 
+For the current workbench and browser checks, use the [live import walkthrough](mf-007b-live-dataset-api.md). The fixture walkthrough below describes MF-007a as shipped.
+
 ## Walkthrough
 
 Start the web app from the repository root with `npm --prefix apps/web run dev` and open `http://127.0.0.1:5173`. The UI displays **Fixture mode** on each screen. Saves are sample snapshots in the current browser and origin. The local controller is optional for the walkthrough.
