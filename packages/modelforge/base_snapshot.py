@@ -1,0 +1,90 @@
+"""Find a recipe's base model at its pinned revision.
+
+Load the returned folder, not the repository name or an adapter folder. A folder can't
+resolve to another revision, but a name can follow a branch, or be changed by a library.
+"""
+
+import json
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+
+from .chat_rendering import RecipeRefusedError, template_arguments
+from .training_contracts import ModelRecipe, RunError
+
+
+# Weights, tokenizer, and config files only. This leaves out pickled weights and Python code.
+_FILES = ("*.json", "*.safetensors", "*.jinja", "*.model", "*.txt")
+_WEIGHTS = "model.safetensors"
+_WEIGHTS_INDEX = "model.safetensors.index.json"
+
+
+class BaseModelUnavailableError(RuntimeError):
+    """The pinned base model can't be used. Messages never include local paths."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.error = RunError(code="base_model_unavailable", message=message, retryable=True)
+
+
+def _hub_snapshot(**arguments) -> str:
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(**arguments)
+
+
+def _is_complete(folder: Path) -> bool:
+    """Check the files needed for loading.
+
+    Building masks needs token positions, so the tokenizer must be a fast one, which is
+    stored in tokenizer.json. A tokenizer config can exist without it.
+
+    Offline, Hugging Face can return a partial download if it has no saved file list to check.
+    """
+    names = ["config.json", "tokenizer.json", "tokenizer_config.json"]
+    try:
+        if (folder / _WEIGHTS_INDEX).is_file():
+            shards = set(json.loads((folder / _WEIGHTS_INDEX).read_text(encoding="utf-8"))["weight_map"].values())
+            if not shards or any(PurePosixPath(shard).name != shard for shard in shards):
+                return False
+            names.extend(shards)
+        else:
+            names.append(_WEIGHTS)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return all((folder / name).is_file() for name in names)
+
+
+def _snapshot(recipe: ModelRecipe, download: Callable[..., str], *, local_files_only: bool) -> Path:
+    template_arguments(recipe)  # Refuse an unusable recipe before downloading anything.
+    base = recipe.base_model
+    if recipe.tokenizer_revision != base.revision:
+        raise RecipeRefusedError("Recipes with different model and tokenizer revisions aren't supported yet.")
+    name = f"{base.repo_id} at {base.revision[:12]}"
+    try:
+        # The first recipe is public, so never send a saved Hugging Face token.
+        found = download(
+            repo_id=base.repo_id, revision=base.revision, allow_patterns=list(_FILES),
+            local_files_only=local_files_only, token=False,
+        )
+        # Follow links, so a link to another revision's folder is refused.
+        folder = Path(found).resolve(strict=True)
+    except Exception:
+        action = "Run preflight again" if local_files_only else "Check the worker's network connection and disk space"
+        raise BaseModelUnavailableError(f"Couldn't get {name}. {action}, then retry.") from None
+
+    repository = "models--" + base.repo_id.replace("/", "--")
+    if (folder.name, folder.parent.name, folder.parent.parent.name) != (base.revision, "snapshots", repository):
+        raise BaseModelUnavailableError(f"The files found aren't {name}. Check the Hugging Face cache, then retry.")
+    if not _is_complete(folder):
+        raise BaseModelUnavailableError(f"The download of {name} is incomplete. Run preflight again, then retry.")
+    return folder
+
+
+def download_base_snapshot(recipe: ModelRecipe, *, download: Callable[..., str] = _hub_snapshot) -> Path:
+    """Download the pinned base model if needed, and return its folder. Only preflight uses the network."""
+    return _snapshot(recipe, download, local_files_only=False)
+
+
+def find_base_snapshot(recipe: ModelRecipe, *, download: Callable[..., str] = _hub_snapshot) -> Path:
+    """Return the pinned base model's folder without using the network, or fail."""
+    return _snapshot(recipe, download, local_files_only=True)

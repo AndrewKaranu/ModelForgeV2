@@ -31,15 +31,15 @@ Added by [MF-002d](https://github.com/AndrewKaranu/ModelForgeV2/issues/27). `Mod
 - Arguments are part of the config fingerprint, so a checkpoint can't resume after any name, value, or JSON type changes. An empty value is left out of the hash. Configs saved before this field existed keep their fingerprint and still validate.
 - Validated arguments are stored in a `FrozenMapping`, a read-only mapping with its own copy of the data. It isn't a `dict` subclass, because `dict`'s own methods could still edit one. It is saved as a normal JSON object. To pass arguments to code that needs a `dict`, use `dict(recipe.chat_template_kwargs)`. This prevents accidental edits, not code that deliberately changes Python internals.
 - `model_copy(update=...)` skips validation, as it does for every contract, so it can still add an editable dictionary. Don't use it to set arguments outside tests. `can_resume` recalculates the config's fingerprint and refuses a config that no longer matches its `config_sha256`. This protects resume only, not new runs.
-- An empty value means that the config records no arguments. It doesn't prove that none were used. `llama-3.2-1b-instruct-qlora` version 1 was trained with `date_string` set to `26 Jul 2024`, but its saved config is empty. `can_resume` can't detect this, because the config and its fingerprint haven't changed. A worker that loads version 1 must use that date everywhere it renders prompts, or refuse the run. The spike's `template_arguments()` supplies the date for that exact recipe only.
+- An empty value means that the config records no arguments. It doesn't prove that none were used. `llama-3.2-1b-instruct-qlora` version 1 was trained with `date_string` set to `26 Jul 2024`, but its saved config is empty. `can_resume` can't detect this, because the config and its fingerprint haven't changed. The [shared renderer](#shared-rendering-rules) refuses version 1. The spike's `template_arguments()` supplies the date for that exact recipe only.
 - Changing a published recipe's arguments requires a new `recipe_version`.
 
-### Approved MF-006b rendering rules
+### Shared rendering rules
 
-MF-006b PR 2 will add one shared renderer, and MF-004a must use it too. See the [MF-006b decisions](mf-006b-unsloth-worker.md#approved-decisions).
+Use `modelforge.chat_rendering` for every prompt, including in MF-004a. `template_arguments()` is the only source of template arguments, and `check_chat_template()` checks the tokenizer's template. Compare prompts using `prompt_sha256()`. See the [MF-006b decisions](mf-006b-unsloth-worker.md#approved-decisions).
 
 - **Tool results:** training and inference pass `ToolResult.content` unchanged as a string. Tool-call arguments stay objects. Recipe version 2 was verified this way, so it doesn't need a new version. Any change needs a recorded recipe setting, a new recipe version, and new GPU evidence.
-- **Recipe version 1:** the worker and evaluation must refuse every `llama-3.2-1b-instruct-qlora` version 1 recipe, rather than supplying its original date. The MF-003a spike still supplies that date for its saved outputs.
+- **Recipe version 1:** the renderer and the base model lookup refuse every `llama-3.2-1b-instruct-qlora` version 1 recipe, even if its other fields have changed. They never supply its original date. The MF-003a spike still supplies that date for its saved outputs.
 
 ## Requested and resolved settings
 
@@ -52,7 +52,7 @@ Call `parse_sft_request()` on raw request JSON, then `resolve_sft_request()` wit
 | `unsupported_setting` | The value is valid in general, but the recipe can't honor it. Examples: a disallowed quantization, a sequence length over the recipe limit, or packing on a recipe not verified with loss masking. |
 | `recipe_not_found`, `recipe_version_mismatch` | The requested recipe ID or version isn't available. |
 | `unverified_recipe_not_acknowledged` | The recipe is unverified and the request didn't set `acknowledge_unverified_recipe`. |
-| `dataset_incompatible` | A row can't be used with the recipe, for example because it has tools the recipe doesn't support, or too many tokens. `row` gives the split, row ID, and reason, but never the row's content. Only this code can have a `row`. [MF-006b](mf-006b-unsloth-worker.md) adds these checks. |
+| `dataset_incompatible` | A row can't be used with the recipe, for example because it has tools the recipe doesn't support, or too many tokens. `row` gives the split, row ID, and reason, but never the row's content. Only this code can have a `row`. `modelforge.sft_preflight` checks every row and never drops or truncates one. `check_row_support()` doesn't need a tokenizer, so MF-006b PR 3 can also use it when a run is submitted. |
 
 Each `SettingResolution` source is one of the following:
 - `requested`: the client set the value.
