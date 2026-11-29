@@ -8,8 +8,10 @@ import signal
 import sys
 from pathlib import Path
 
+from modelforge import checkpoint_store
 from modelforge.api import build_local_app
 from modelforge.artifact_store import ArtifactStore
+from modelforge.checkpoint_store import CheckpointStore
 from modelforge.job_ledger import JobLedger
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.sft_jobs import TrainingSetup
@@ -25,6 +27,8 @@ CALLS = {
     "put": (ArtifactStore, "put"), "apply": (JobLedger, "apply"), "interrupt": (JobLedger, "interrupt"),
     "request_stop": (LocalAttemptHost, "request_stop"), "released": (JobLedger, "mark_released"),
     "discard": (LocalAttemptHost, "discard_files"), "cancel": (JobLedger, "cancel"),
+    "copy": (checkpoint_store, "copy_new"), "publish": (CheckpointStore, "publish"), "remove": (CheckpointStore, "remove"),
+    "discard_checkpoint": (LocalAttemptHost, "discard_checkpoint"),
 }
 
 

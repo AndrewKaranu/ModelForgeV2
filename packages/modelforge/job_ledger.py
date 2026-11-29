@@ -1,7 +1,7 @@
 """SQLite ledger for local execution attempts and their durable events."""
 
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .artifact_store import ArtifactIntegrityError, ArtifactStore
+from .checkpoint_store import CheckpointError, check_resume, checkpoint_id, damaged_checkpoint
 from .dataset_contracts import ArtifactRef
 from .job_migrations import LEDGER_VERSION, migrate_run_metadata
 from .run_contracts import (
@@ -38,6 +39,8 @@ from .training_contracts import (
     MAX_LISTED_ISSUES,
     ArtifactReady,
     AttemptPinned,
+    CheckpointManifest,
+    CheckpointSaved,
     ConnectionHealth,
     EventPayload,
     LogLine,
@@ -51,10 +54,12 @@ from .training_contracts import (
     RuntimeFingerprint,
     StateChanged,
     WorkerContact,
+    can_resume,
     finalize_precision,
 )
 from .worker_protocol import (
     AttemptFailed,
+    CheckpointReported,
     ModelSaved,
     PreflightReported,
     StateEntered,
@@ -90,7 +95,6 @@ class TrainingAttempt(AttemptOwner):
     # Whether it's the run's current attempt and the run is active.
     active: bool
     launched: bool
-    start_checkpoint_id: str | None
     journal_position: int
 
 
@@ -521,7 +525,7 @@ class JobLedger:
             # An old attempt doesn't get its run's new fence.
             run_id=row["run_id"], attempt_id=row["attempt_id"], fence=row["fence"] if row["active"] else "",
             active=bool(row["active"]), launched=row["launched_at"] is not None,
-            start_checkpoint_id=row["start_checkpoint_id"], journal_position=row["journal_position"],
+            journal_position=row["journal_position"],
         ) for row in rows)
 
     def claim_training(self) -> bool:
@@ -555,7 +559,10 @@ class JobLedger:
         """The config an attempt must use. It never comes from the current recipes."""
         with self._connection() as db:
             row = self._active(db, attempt)
-            pinned = self._pinned_config(db, attempt.run_id)
+            try:
+                pinned = self._pinned_config(db, attempt.run_id)
+            except ValidationError:
+                raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
         if pinned is not None:
             return pinned
         if row["config_json"] is None:
@@ -564,6 +571,52 @@ class JobLedger:
             return ResolvedSftConfig.model_validate_json(row["config_json"])
         except ValidationError:
             raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
+
+    def start_checkpoint(self, attempt: AttemptOwner) -> CheckpointManifest | None:
+        """The checkpoint an attempt must start from, or None for step 0. Its files still need checking."""
+        with self._connection() as db:
+            self._active(db, attempt)
+            return self._start_manifest(db, attempt.run_id, attempt.attempt_id)
+
+    def _start_manifest(self, db: sqlite3.Connection, run_id: str, attempt_id: str) -> CheckpointManifest | None:
+        """Check the starting checkpoint against what the attempt that made it saved."""
+        (start_id,) = db.execute(
+            "SELECT start_checkpoint_id FROM run_attempts WHERE attempt_id = ?", (attempt_id,),
+        ).fetchone()
+        if start_id is None:
+            return None
+        row = db.execute("""
+            SELECT saved.*, source.config_json, source.runtime_json
+            FROM run_checkpoints AS saved JOIN run_attempts AS source ON source.attempt_id = saved.attempt_id
+            WHERE saved.run_id = ? AND saved.checkpoint_id = ? AND saved.expired_at IS NULL
+        """, (run_id, start_id)).fetchone()
+        if row is None:
+            raise damaged_checkpoint()
+        try:
+            with self.artifacts.open(ArtifactRef.model_validate_json(row["manifest_json"])) as stream:
+                manifest = CheckpointManifest.model_validate_json(stream.read())
+        except (FileNotFoundError, ArtifactIntegrityError, ValidationError):
+            raise damaged_checkpoint() from None
+        owner = (manifest.checkpoint_id, manifest.run_id, manifest.attempt_id, manifest.global_step)
+        if owner != (start_id, run_id, row["attempt_id"], row["global_step"]) or not self._made_by(manifest, row):
+            raise CheckpointError(
+                "checkpoint_incompatible",
+                "This checkpoint doesn't match the attempt that saved it. "
+                "Choose another checkpoint or start from the beginning.",
+            )
+        return manifest
+
+    @staticmethod
+    def _made_by(manifest: CheckpointManifest, attempt: sqlite3.Row) -> bool:
+        """Whether a checkpoint has exactly the config and runtime that this attempt saved."""
+        if attempt["config_json"] is None or attempt["runtime_json"] is None:
+            return False
+        try:
+            config = ResolvedSftConfig.model_validate_json(attempt["config_json"])
+            runtime = RuntimeFingerprint.model_validate_json(attempt["runtime_json"])
+        except ValidationError:
+            return False
+        return manifest.runtime == runtime and can_resume(manifest, config, runtime)
 
     def mark_launched(self, attempt: AttemptOwner, worker_id: str) -> None:
         """Record a launch before it happens, so a stopped controller can't forget the process."""
@@ -587,13 +640,35 @@ class JobLedger:
         Attempts this database doesn't know are never included, so their files are kept.
         """
         with self._connection() as db:
-            return {attempt_id for attempt_id in attempt_ids if db.execute("""
-                SELECT 1 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
-                WHERE attempt.attempt_id = ? AND runs.kind = 'sft'
-                    AND (attempt.launched_at IS NULL OR attempt.released_at IS NOT NULL)
-                    AND NOT (runs.attempt_id = attempt.attempt_id
-                        AND runs.state IN ('queued', 'validating', 'running', 'finalizing'))
-            """, (attempt_id,)).fetchone()}
+            return {attempt_id for attempt_id in attempt_ids if self._finished(db, attempt_id)}
+
+    @staticmethod
+    def _finished(db: sqlite3.Connection, attempt_id: str) -> bool:
+        return db.execute("""
+            SELECT 1 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
+            WHERE attempt.attempt_id = ? AND runs.kind = 'sft'
+                AND (attempt.launched_at IS NULL OR attempt.released_at IS NOT NULL)
+                AND NOT (runs.attempt_id = attempt.attempt_id
+                    AND runs.state IN ('queued', 'validating', 'running', 'finalizing'))
+        """, (attempt_id,)).fetchone() is not None
+
+    def unused_checkpoints(self, saved: Mapping[str, str]) -> set[str]:
+        """Which of these checkpoints' files can be deleted. Each checkpoint maps to its attempt.
+
+        These are checkpoints marked unavailable, and ones a finished attempt never saved in
+        the database. Files from attempts this database doesn't know are kept.
+        """
+        unused = set()
+        with self._connection() as db:
+            for name, attempt_id in saved.items():
+                row = db.execute("SELECT expired_at FROM run_checkpoints WHERE checkpoint_id = ?", (name,)).fetchone()
+                if row is None:
+                    removable = self._finished(db, attempt_id)
+                else:
+                    removable = row["expired_at"] is not None
+                if removable:
+                    unused.add(name)
+        return unused
 
     def record_contact(self, attempt_id: str, at: datetime) -> None:
         """Save when the worker was last seen. This is for display only."""
@@ -672,12 +747,18 @@ class JobLedger:
                         ResolvedSftConfig.model_validate_json(row["config_json"]), config.precision)
                 require(config == expected, "The saved config isn't the one this run must use.")
                 require(body.runtime.runtime_id == config.recipe.runtime_id, "The runtime isn't the one the recipe needs.")
+                require(body.start_checkpoint_id == saved["start_checkpoint_id"],
+                        "The attempt didn't use its starting checkpoint.")
+                start = self._start_manifest(db, row["run_id"], attempt_id)
+                if start is not None:
+                    check_resume(start, config, body.runtime)
                 db.execute("""
                     UPDATE run_attempts SET config_json = ?, runtime_json = ? WHERE attempt_id = ?
                 """, (config.model_dump_json(), body.runtime.model_dump_json(), attempt_id))
-                # MF-006b PR 3b adds starting from a checkpoint.
                 append(AttemptPinned(
                     type="attempt_pinned", config_sha256=config.config_sha256, runtime_id=body.runtime.runtime_id,
+                    start_checkpoint_id=body.start_checkpoint_id,
+                    start_step=start.global_step if start is not None else 0,
                 ))
             case StateEntered():
                 require(saved["preflight_json"] is not None and saved["config_json"] is not None,
@@ -687,6 +768,34 @@ class JobLedger:
                 allowed = PAYLOAD_STATES.get(body.type)
                 require(allowed is None or row["state"] in allowed, f"A {body.type} message came at the wrong time.")
                 append(body)
+            case CheckpointReported():
+                require(row["state"] in PAYLOAD_STATES["checkpoint_saved"], "A checkpoint was saved at the wrong time.")
+                ref = body.manifest.artifact
+                checkpoint = self.read_checkpoint(ref, row["run_id"], attempt_id)
+                if not self._made_by(checkpoint, saved):
+                    raise JobError("artifact_invalid", "The checkpoint doesn't match this attempt's saved values.")
+                (latest,) = db.execute("""
+                    SELECT MAX(global_step) FROM run_checkpoints WHERE attempt_id = ? OR checkpoint_id = ?
+                """, (attempt_id, saved["start_checkpoint_id"])).fetchone()
+                require(latest is None or checkpoint.global_step > latest, "A checkpoint is out of order.")
+                db.execute("""
+                    INSERT INTO run_checkpoints (
+                        checkpoint_id, run_id, attempt_id, global_step, manifest_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                """, (checkpoint.checkpoint_id, row["run_id"], attempt_id, checkpoint.global_step,
+                      ref.model_dump_json(), checkpoint.created_at.astimezone(UTC).isoformat(timespec="microseconds")))
+                # Mark old checkpoints unavailable before their files are deleted. Newest means saved last.
+                keep = ResolvedSftConfig.model_validate_json(saved["config_json"]).settings.keep_checkpoints
+                db.execute("""
+                    UPDATE run_checkpoints SET expired_at = ?
+                    WHERE run_id = ? AND expired_at IS NULL AND rowid NOT IN (
+                        SELECT rowid FROM run_checkpoints WHERE run_id = ? ORDER BY rowid DESC LIMIT ?
+                    )
+                """, (_now(), row["run_id"], row["run_id"], keep))
+                append(CheckpointSaved(
+                    type="checkpoint_saved", checkpoint_id=checkpoint.checkpoint_id,
+                    global_step=checkpoint.global_step, manifest=ref,
+                ))
             case ModelSaved():
                 require(row["state"] in PAYLOAD_STATES["artifact_ready"], "The run must be finalizing to save a model.")
                 ref = body.manifest.artifact
@@ -707,6 +816,19 @@ class JobLedger:
                 move("succeeded", first=False)
             case AttemptFailed():
                 move("interrupted" if body.error.retryable else "failed", body.error)
+
+    def read_checkpoint(self, ref: ArtifactRef, run_id: str, attempt_id: str) -> CheckpointManifest:
+        """Read a new checkpoint's manifest. Its ID becomes a folder name, so only the expected one is allowed."""
+        with self.artifacts.open(ref) as stream:
+            try:
+                manifest = CheckpointManifest.model_validate_json(stream.read())
+            except ValidationError:
+                raise JobError("artifact_invalid", "The checkpoint manifest is not valid.") from None
+        if (manifest.run_id, manifest.attempt_id, manifest.checkpoint_id) != (
+            run_id, attempt_id, checkpoint_id(attempt_id, manifest.global_step),
+        ):
+            raise JobError("artifact_invalid", "The checkpoint does not belong to this run attempt.")
+        return manifest
 
     def _read_preflight(self, ref: ArtifactRef, run_id: str, attempt_id: str) -> PreflightReport:
         with self.artifacts.open(ref) as stream:

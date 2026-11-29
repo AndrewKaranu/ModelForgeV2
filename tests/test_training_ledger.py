@@ -16,13 +16,15 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
+from modelforge.checkpoint_store import CheckpointError, CheckpointStore, checkpoint_id, matches
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import Attempt, JobError, JobLedger
 from modelforge.local_attempt_host import JournalError, LocalAttemptHost, worker_environment
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
-from modelforge.run_contracts import PreflightReport, SftJobRequest
+from modelforge.run_contracts import PreflightReport, RetryRunRequest, SftJobRequest
 from modelforge.training_contracts import (
     ArtifactFile,
+    CheckpointManifest,
     LogLine,
     MetricPoint,
     ModelArtifactManifest,
@@ -35,6 +37,7 @@ from modelforge.training_contracts import (
 from modelforge.worker_protocol import (
     AttemptFailed,
     AttemptSpec,
+    CheckpointReported,
     ModelSaved,
     PreflightOutcome,
     PreflightReported,
@@ -44,6 +47,7 @@ from modelforge.worker_protocol import (
     WorkerMessage,
     measure_files,
     open_worker_file,
+    remove_folder,
     write_new,
 )
 
@@ -55,6 +59,7 @@ REQUEST = SftJobRequest.model_validate_json(json.dumps(
 DRAFT = resolve_sft_request(REQUEST.sft, {RECIPE.recipe_id: RECIPE})
 CONFIG = finalize_precision(DRAFT, "bf16")
 RUNTIME = MODEL.runtime
+CHECKPOINT = CheckpointManifest.model_validate_json((FIXTURES / "checkpoint-resumable.json").read_bytes())
 LOST = RunError(code="worker_disconnected", message="Lost.", retryable=True)
 START = datetime(2026, 11, 29, tzinfo=UTC)
 
@@ -102,6 +107,24 @@ class JournalTests(TestCase):
             "run_id": self.run_id, "attempt_id": self.attempt.attempt_id, "resolved_config": CONFIG, **changes})
         return ModelSaved(manifest=self.put(manifest))
 
+    def checkpoint(self, step, **changes):
+        return CheckpointReported(manifest=self.put(CHECKPOINT.model_copy(update={
+            "checkpoint_id": checkpoint_id(self.attempt.attempt_id, step), "run_id": self.run_id,
+            "attempt_id": self.attempt.attempt_id, "global_step": step, "config_sha256": CONFIG.config_sha256,
+            "train_dataset": CONFIG.train_dataset, "runtime": RUNTIME, **changes,
+        })))
+
+    def resume(self, step):
+        """Interrupt the run after saving a checkpoint, then start an attempt from it."""
+        self.to_running()
+        self.apply(self.checkpoint(step))
+        source = checkpoint_id(self.attempt.attempt_id, step)
+        self.ledger.interrupt(self.attempt, LOST)
+        self.ledger.retry(self.run_id)
+        self.claim()
+        self.apply(self.preflight())
+        return source
+
     def snapshot(self):
         with closing(sqlite3.connect(self.ledger.database_path)) as db:
             return list(db.iterdump())
@@ -113,10 +136,29 @@ class JournalTests(TestCase):
         self.assertEqual(refused.exception.code, code)
         self.assertEqual(self.snapshot(), before)
 
-    def to_finalizing(self):
-        for body in (self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME),
-                     StateEntered(state="running"), StateEntered(state="finalizing")):
+    def to_running(self):
+        for body in (self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME), StateEntered(state="running")):
             self.apply(body)
+
+    def to_finalizing(self):
+        self.to_running()
+        self.apply(StateEntered(state="finalizing"))
+
+    def assert_saved_all_or_nothing(self, message, triggers):
+        """A failure at any of these writes must change nothing, and the message can be saved later."""
+        before = self.snapshot()
+        for number, trigger in enumerate(triggers):
+            name = f"injected_{number}"
+            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                event, _, condition = trigger.partition(" WHEN ")
+                db.execute(f"CREATE TRIGGER {name} {event} {'WHEN ' + condition if condition else ''} "
+                           "BEGIN SELECT RAISE(FAIL, 'injected'); END")
+            with self.subTest(trigger), self.assertRaisesRegex(sqlite3.IntegrityError, "injected"):
+                self.ledger.apply(self.attempt, message)
+            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                db.execute(f"DROP TRIGGER {name}")
+            self.assertEqual(self.snapshot(), before)
+        self.ledger.apply(self.attempt, message)
 
     def test_messages_are_saved_once_in_order_with_their_own_times(self):
         saved = [self.apply(body) for body in (
@@ -147,7 +189,8 @@ class JournalTests(TestCase):
         self.ledger.interrupt(old, LOST)
         bodies = (
             log, self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME), StateEntered(state="running"),
-            MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0), self.model(), AttemptFailed(error=LOST),
+            MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0), self.checkpoint(1), self.model(),
+            AttemptFailed(error=LOST),
         )
         self.ledger.retry(self.run_id)
         self.claim()
@@ -227,24 +270,83 @@ class JournalTests(TestCase):
 
     def test_a_failed_save_keeps_nothing_and_can_be_repeated(self):
         self.to_finalizing()
-        message, before = self.message(self.model()), self.snapshot()
-        for number, trigger in enumerate((
+        self.assert_saved_all_or_nothing(self.message(self.model()), (
             "AFTER INSERT ON run_events", "AFTER UPDATE OF artifact_json ON runs",
             "AFTER UPDATE OF state ON runs WHEN NEW.state = 'succeeded'",
             "AFTER UPDATE OF journal_position ON run_attempts",
-        )):
-            name = f"injected_{number}"
-            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
-                event, _, condition = trigger.partition(" WHEN ")
-                db.execute(f"CREATE TRIGGER {name} {event} {'WHEN ' + condition if condition else ''} "
-                           "BEGIN SELECT RAISE(FAIL, 'injected'); END")
-            with self.subTest(trigger), self.assertRaisesRegex(sqlite3.IntegrityError, "injected"):
-                self.ledger.apply(self.attempt, message)
-            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
-                db.execute(f"DROP TRIGGER {name}")
-            self.assertEqual(self.snapshot(), before)
-        self.ledger.apply(self.attempt, message)
+        ))
         self.assertEqual(self.ledger.get(self.run_id).state, "succeeded")
+
+    def test_a_checkpoint_and_the_ones_it_replaces_change_together(self):
+        self.to_running()
+        for step in (1, 2, 3):
+            self.apply(self.checkpoint(step))
+        message = self.message(self.checkpoint(4))
+        self.assert_saved_all_or_nothing(message, (
+            "AFTER INSERT ON run_checkpoints", "AFTER UPDATE OF expired_at ON run_checkpoints",
+            "AFTER INSERT ON run_events", "AFTER UPDATE OF journal_position ON run_attempts",
+        ))
+        after = self.snapshot()
+        self.ledger.apply(self.attempt, message)
+        self.assertEqual(self.snapshot(), after)
+        saved = self.ledger.checkpoints(self.run_id, 0, 10).checkpoints
+        self.assertEqual([(item.global_step, item.available) for item in saved],
+                         [(4, True), (3, True), (2, True), (1, False)])
+        self.assertEqual(saved[0].created_at, CHECKPOINT.created_at)
+        validate_run_events(self.ledger.events(self.run_id, 0, 100).events)
+
+    def test_a_checkpoint_needs_the_right_state_owner_values_and_step(self):
+        self.assert_refused(self.checkpoint(1))
+        self.to_running()
+        for changes in (
+            {"run_id": "other"}, {"attempt_id": "other"}, {"checkpoint_id": "../../outside"},
+            {"checkpoint_id": checkpoint_id(self.attempt.attempt_id, 2)}, {"kind": "weights_only"},
+            {"config_sha256": DRAFT.config_sha256},
+            {"train_dataset": CONFIG.train_dataset.model_copy(update={"version_id": "other"})},
+            {"runtime": RUNTIME.model_copy(update={"gpu_name": "other"})},
+        ):
+            with self.subTest(changes=changes):
+                self.assert_refused(self.checkpoint(1, **changes), "artifact_invalid")
+        invalid = ArtifactFile(path="x", artifact=self.store.put(io.BytesIO(b"{}")))
+        self.assert_refused(CheckpointReported(manifest=invalid), "artifact_invalid")
+        self.apply(self.checkpoint(5))
+        for step in (5, 4):
+            self.assert_refused(self.checkpoint(step))
+        self.apply(StateEntered(state="finalizing"))
+        self.apply(self.checkpoint(6))
+
+    def test_a_resumed_attempt_saves_where_it_started(self):
+        source = self.resume(5)
+        for start in (None, "other"):
+            self.assert_refused(ValuesPinned(config=CONFIG, runtime=RUNTIME, start_checkpoint_id=start))
+        before = self.snapshot()
+        with self.assertRaises(CheckpointError) as refused:
+            self.ledger.apply(self.attempt, self.message(ValuesPinned(
+                config=CONFIG, runtime=RUNTIME.model_copy(update={"packages": {"other": "1"}}),
+                start_checkpoint_id=source,
+            )))
+        self.assertEqual(refused.exception.error.code, "checkpoint_incompatible")
+        self.assertEqual(self.snapshot(), before)
+        # Another GPU can resume.
+        runtime = RUNTIME.model_copy(update={"gpu_name": "other"})
+        self.apply(ValuesPinned(config=CONFIG, runtime=runtime, start_checkpoint_id=source))
+        pinned = self.ledger.events(self.run_id, 0, 100).events[-1].payload
+        self.assertEqual((pinned.start_checkpoint_id, pinned.start_step), (source, 5))
+        self.apply(StateEntered(state="running"))
+        for step in (4, 5):
+            self.assert_refused(self.checkpoint(step, runtime=runtime))
+        self.apply(self.checkpoint(6, runtime=runtime))
+
+    def test_an_attempt_without_a_checkpoint_cannot_claim_one(self):
+        self.to_running()
+        self.apply(self.checkpoint(5))
+        source = checkpoint_id(self.attempt.attempt_id, 5)
+        self.ledger.interrupt(self.attempt, LOST)
+        self.ledger.retry(self.run_id, RetryRunRequest(start_from="beginning"))
+        self.claim()
+        self.apply(self.preflight())
+        self.assertIsNone(self.ledger.start_checkpoint(self.attempt))
+        self.assert_refused(ValuesPinned(config=CONFIG, runtime=RUNTIME, start_checkpoint_id=source))
 
     def test_a_final_error_interrupts_or_fails_the_run(self):
         self.apply(AttemptFailed(error=LOST))
@@ -313,7 +415,7 @@ class HostTests(TestCase):
         self.folder = self.root / "attempts" / "attempt"
 
     def prepare(self):
-        self.host.prepare(self.spec, self.store.open)
+        self.host.prepare(self.spec, self.store.open, self.fail)
 
     def line(self, number, text="x"):
         return WorkerMessage(
@@ -331,7 +433,7 @@ class HostTests(TestCase):
             return self.store.open(ref)
 
         with self.assertRaises(OSError):
-            self.host.prepare(self.spec, fail_second)
+            self.host.prepare(self.spec, fail_second, self.fail)
         self.assertFalse(self.folder.exists())
         self.prepare()
         copied = self.folder / "inputs/train/0.jsonl"
@@ -507,6 +609,113 @@ class HostTests(TestCase):
                 open_worker_file(base, path).close()
         with self.assertRaises(UnsafeFileError):
             measure_files(folder)
+
+        # Links are also refused between the base folder and the one being measured.
+        self.assertEqual([file.path for file in measure_files(folder, "inner")], ["file"])
+        (folder / "linked-inner").symlink_to(folder / "inner", target_is_directory=True)
+        (outside / "inner").mkdir()
+        (outside / "inner/file").write_text("ok")
+        for base, name in (
+            (folder, "linked-inner"), (folder, "folder-link/inner"), (self.root / "root-link", "inner"),
+        ):
+            with self.subTest(base=base.name, name=name), self.assertRaises(UnsafeFileError):
+                measure_files(base, name)
+
+    def test_removing_a_folder_never_follows_links(self):
+        outside = self.root / "outside"
+        (outside / "inner").mkdir(parents=True)
+        (outside / "inner/file").touch()
+        base = self.root / "base"
+        (base / "a/b").mkdir(parents=True)
+        (base / "a/b/link").symlink_to(outside, target_is_directory=True)
+        (base / "link").symlink_to(outside, target_is_directory=True)
+        (base / "file").touch()
+        (self.root / "root-link").symlink_to(outside, target_is_directory=True)
+        for folder, path in (
+            (base, "link"), (base, "link/inner"), (base, "file"), (base, "missing"), (base, "a/missing/b"),
+            (base, "../outside"), (base, ""), (self.root / "root-link", "inner"), (self.root / "missing", "a"),
+        ):
+            with self.subTest(path=path):
+                remove_folder(folder, path)
+        self.assertEqual(sorted(path.name for path in base.iterdir()), ["a", "file", "link"])
+        remove_folder(base, "a/b")
+        self.assertEqual(list((base / "a").iterdir()), [])
+        self.assertTrue((outside / "inner/file").exists())
+
+    def test_every_folder_that_holds_a_measured_file_is_synced(self):
+        (self.root / "measured/a/b").mkdir(parents=True)
+        (self.root / "measured/a/b/file").write_text("x")
+        with patch("modelforge.worker_protocol.sync_directory") as synced, patch("os.fsync") as files:
+            measured = measure_files(self.root / "measured")
+            self.assertEqual(files.call_count, 1)
+            self.assertEqual({call.args[0] for call in synced.call_args_list}, {
+                self.root, *(self.root / path for path in ("measured", "measured/a", "measured/a/b"))})
+            synced.reset_mock()
+            self.assertEqual(measure_files(self.root / "measured", sync=False), measured)
+            self.assertEqual((synced.call_count, files.call_count), (0, 1))
+
+    def test_a_published_checkpoint_is_reused_only_if_it_matches(self):
+        content = {file.path: file.path.encode() for file in CHECKPOINT.files}
+        manifest = CHECKPOINT.model_copy(update={"checkpoint_id": checkpoint_id("a" * 32, 1), "files": tuple(
+            ArtifactFile(path=path, artifact=ArtifactRef.from_bytes(data)) for path, data in content.items())})
+        store, opened = CheckpointStore(self.root), []
+
+        def open_file(file):
+            opened.append(file.path)
+            return io.BytesIO(content[file.path])
+
+        # A stopped controller can leave a partial copy.
+        (store.root / f".{manifest.checkpoint_id}/old").mkdir(parents=True)
+        order = []
+        rename, measure = os.rename, measure_files
+
+        def renamed(*paths):
+            order.append("rename")
+            rename(*paths)
+
+        def measured(base, name, *, sync):
+            order.append((base, name, sync))
+            return measure(base, name, sync=sync)
+
+        with patch("modelforge.checkpoint_store.os.rename", renamed), \
+                patch("modelforge.checkpoint_store.measure_files", measured):
+            store.publish(manifest, open_file)
+        # The whole copy is checked and on disk before the folder appears.
+        self.assertEqual(order, [(store.root, f".{manifest.checkpoint_id}", True), "rename"])
+        self.assertEqual((sorted(opened), store.saved()), (sorted(content), {manifest.checkpoint_id: "a" * 32}))
+        store.publish(manifest, self.fail)
+        store.check(manifest)
+
+        # Neither the files nor their checks can go through a linked folder.
+        self.assertTrue(matches(store.root, manifest.checkpoint_id, manifest.files))
+        linked = CheckpointStore(self.root / "linked")
+        linked.root.parent.mkdir()
+        linked.root.symlink_to(store.root, target_is_directory=True)
+        self.assertFalse(matches(linked.root, manifest.checkpoint_id, manifest.files))
+        with self.assertRaises(UnsafeFileError):
+            linked.open(manifest, manifest.files[0]).close()
+        with self.assertRaisesRegex(CheckpointError, "is a link"):
+            linked.check(manifest)
+
+        path = store.root / manifest.checkpoint_id / "optimizer.pt"
+        path.write_bytes(b"x" * path.stat().st_size)
+        with self.assertRaises(ArtifactIntegrityError):
+            store.publish(manifest, open_file)
+        self.assertEqual(path.read_bytes(), b"x" * path.stat().st_size)
+        with self.assertRaises(CheckpointError) as damaged:
+            store.check(manifest)
+        self.assertEqual(damaged.exception.error.code, "checkpoint_invalid")
+        store.remove(manifest.checkpoint_id)
+        self.assertEqual(store.saved(), {})
+
+        content["optimizer.pt"] = b"changed"
+        with self.assertRaises(ArtifactIntegrityError):
+            store.publish(manifest, open_file)
+        self.assertEqual(list(store.root.iterdir()), [])
+
+    def test_an_attempt_cannot_start_from_another_runs_checkpoint(self):
+        with self.assertRaisesRegex(ValueError, "must belong to this run"):
+            AttemptSpec(**{**dict(self.spec), "start_checkpoint": CHECKPOINT})
 
     def test_new_files_are_complete_and_never_replace_others(self):
         path = self.root / "file"

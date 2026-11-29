@@ -24,10 +24,13 @@ from modelforge.training_contracts import (
     TrainingMetrics,
 )
 from modelforge.worker_protocol import (
+    CHECKPOINTS,
     MODEL,
     OUTBOX,
     STAGE_CHANNEL,
+    START_CHECKPOINT,
     AttemptSpec,
+    CheckpointWritten,
     PreflightOutcome,
     StageChannel,
     StageFailed,
@@ -54,6 +57,10 @@ def main() -> None:
         }) + "\n")
     channel = StageChannel()
     (folder / OUTBOX / f"{stage}.created").touch()
+    if stage == "preflight":
+        # As if the attempt's copy were damaged after the controller checked the stored files.
+        for name, text in plan.get("change_start", {}).items():
+            (folder / START_CHECKPOINT / name).write_text(text)
     if text := plan.get("print"):
         sys.stdout.buffer.write(text.encode("utf-8"))
         sys.stdout.flush()
@@ -75,7 +82,7 @@ def main() -> None:
     if "exit" in plan:
         sys.exit(plan["exit"])
     for _ in range(plan.get("results", 1)):
-        send_result(stage, plan, spec, folder, channel)
+        send_result(stage, plan, spec, folder, control, channel)
     sys.exit(plan.get("exit_after", 0))
 
 
@@ -86,22 +93,57 @@ def _is_lock(descriptor: int, folder: Path) -> bool:
         return False
 
 
-def send_result(stage, plan, spec, folder, channel) -> None:
+def save_checkpoint(step, plan, spec, folder, channel) -> None:
+    checkpoint = folder / OUTBOX / CHECKPOINTS / str(step)
+    checkpoint.mkdir()
+    files = {
+        "adapter_config.json": "{}", "adapter_model.safetensors": f"{spec.attempt_id} {step}", "optimizer.pt": "x",
+        "scheduler.pt": "x", "rng_state.pth": "x", "extra/nested/state.json": "{}",
+        "trainer_state.json": json.dumps({"global_step": step, "epoch": step / 2}), **plan.get("checkpoint_files", {}),
+    }
+    for name, text in files.items():
+        if text is not None:
+            (checkpoint / name).parent.mkdir(parents=True, exist_ok=True)
+            (checkpoint / name).write_text(text)
+    if plan.get("checkpoint_link"):
+        (checkpoint / "linked.json").symlink_to(folder / "spec.json")
+    channel.send(CheckpointWritten(global_step=step))
+
+
+def send_result(stage, plan, spec, folder, control, channel) -> None:
     model = folder / OUTBOX / MODEL
     if stage == "preflight":
         channel.send(PreflightOutcome.model_validate_json(json.dumps({
             "worker_issues": plan.get("worker_issues", []), "dataset_issues": plan.get("dataset_issues", []),
             "precision": plan.get("precision", "bf16"),
             "runtime": RuntimeFingerprint(
-                runtime_id=plan.get("runtime_id", spec.config.recipe.runtime_id), packages={"stand-in": "1"},
+                runtime_id=plan.get("runtime_id", spec.config.recipe.runtime_id),
+                packages=plan.get("packages", {"stand-in": "1"}),
             ).model_dump(),
         })))
     elif stage == "train":
         config = ResolvedSftConfig.model_validate_json((folder / "resolved-config.json").read_bytes())
         channel.send(LogLine(type="log", stream="system", text="Training started"))
-        for step in range(1, plan.get("steps", 3) + 1):
+        start = 0
+        if spec.start_checkpoint is not None:
+            # Like Trainer, continue from the step saved in the files.
+            start = json.loads((folder / START_CHECKPOINT / "trainer_state.json").read_text())["global_step"]
+        save_every = plan.get("save_every")
+        for step in range(start + 1, plan.get("steps", 3) + 1):
             channel.send(MetricPoint(type="metric", step=step, epoch=float(step), loss=1.0 / step))
+            if save_every and step % save_every == 0:
+                save_checkpoint(step, plan, spec, folder, channel)
+            if step == plan.get("wait_at"):
+                (control / "step.waiting").touch()
+                while not (control / "continue").exists():
+                    time.sleep(0.02)
+            if step == plan.get("kill_at"):
+                os.kill(os.getpid(), signal.SIGKILL)
             time.sleep(plan.get("step_seconds", 0))
+        for step in plan.get("checkpoints", ()):
+            save_checkpoint(step, plan, spec, folder, channel)
+        for step in plan.get("report_again", ()):
+            channel.send(CheckpointWritten(global_step=step))
         model.mkdir()
         for name, text in plan.get("files", {
             "adapter_config.json": "{}", "adapter_model.safetensors": spec.attempt_id, "tokenizer/tokenizer.json": "{}",
@@ -114,6 +156,8 @@ def send_result(stage, plan, spec, folder, channel) -> None:
             global_steps=3, supervised_tokens=10, final_train_loss=0.5,
             final_eval_loss=None if config.validation_dataset is None else 0.6,
         )))
+        for step in plan.get("report_late", ()):
+            channel.send(CheckpointWritten(global_step=step))
     else:
         if plan.get("change_model"):
             (model / "adapter_model.safetensors").write_text("changed")

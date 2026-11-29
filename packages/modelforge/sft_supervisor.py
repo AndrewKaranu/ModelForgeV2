@@ -4,7 +4,9 @@ The controller starts this in a new session with the locked runtime's Python. It
 import torch. Each stage is a separate process, so a crash can't take the supervisor with it,
 and verification loads the model cleanly.
 
-    python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...
+    python -m modelforge.sft_supervisor ATTEMPT_FOLDER SPEC_SHA256 STAGE_COMMAND...
+
+The controller builds the spec from its database. Its checksum shows that spec.json hasn't changed.
 
 The supervisor runs each stage as `STAGE_COMMAND... STAGE ATTEMPT_FOLDER`. It's the only
 writer of the attempt's journal and never opens the run database.
@@ -14,6 +16,7 @@ process that can end an attempt without a handle on it. It can only signal its o
 it can't reach another process, even if an ID is reused.
 """
 
+import json
 import os
 import queue
 import select
@@ -23,18 +26,21 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, NonNegativeFloat, PositiveInt, ValidationError
 
+from .checkpoint_store import CheckpointError, check_resume, checkpoint_id, matches
 from .dataset_contracts import ArtifactRef
 from .process_lock import gpu_lock_path, try_lock, wait_for_lock
 from .run_contracts import PreflightReport
 from .training_contracts import (
     ArtifactFile,
+    CheckpointManifest,
     LogLine,
     MetricPoint,
     ModelArtifactManifest,
@@ -47,6 +53,7 @@ from .training_contracts import (
 )
 from .worker_protocol import (
     ATTEMPT_LOCK,
+    CHECKPOINTS,
     CONFIG,
     HEARTBEAT,
     JOURNAL,
@@ -59,12 +66,15 @@ from .worker_protocol import (
     SPEC,
     STAGE_CHANNEL,
     STAGE_MESSAGE,
+    START_CHECKPOINT,
     START_SECONDS,
     STARTED,
     STOP,
     SUPERVISOR_LOCK,
     AttemptFailed,
     AttemptSpec,
+    CheckpointReported,
+    CheckpointWritten,
     Heartbeat,
     JournalBody,
     ModelSaved,
@@ -81,6 +91,8 @@ from .worker_protocol import (
     VerificationDone,
     WorkerMessage,
     measure_files,
+    open_worker_file,
+    read_json_file,
     sync_directory,
     write_latest,
     write_new,
@@ -97,6 +109,19 @@ _DRAIN_SECONDS = 10.0
 _GPU_BUSY = WorkerIssue(
     code="gpu_busy", message="Another ModelForge job is using the GPU. Wait for it to finish, then retry.",
 )
+
+
+class _TrainerState(BaseModel):
+    """The values Trainer resumes from. Its other values are ignored.
+
+    Types must match exactly. Python treats 2.0 and true as integers when it compares them, but
+    Trainer can't resume from them.
+    """
+
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+    global_step: PositiveInt
+    epoch: NonNegativeFloat
 
 
 class _Stopped(Exception):
@@ -199,11 +224,19 @@ class Journal:
 
 
 class Supervisor:
-    def __init__(self, folder: Path, spec: AttemptSpec, command: Sequence[str], attempt_lock: int, guard: Guard):
+    def __init__(
+        self, folder: Path, spec: AttemptSpec, content: bytes, command: Sequence[str], attempt_lock: int,
+        guard: Guard,
+    ):
+        """`content` is the verified contents of spec.json."""
         self.folder, self.spec, self.command, self.guard = folder, spec, tuple(command), guard
+        # Stages read these files, so they're checked before each one starts.
+        self._saved_files = {SPEC: content}
         self.outbox = folder / OUTBOX
         # Stages inherit these locks.
         self._locks = [attempt_lock]
+        # The latest step with a checkpoint, including the one this attempt starts from.
+        self._saved_step = spec.start_checkpoint.global_step if spec.start_checkpoint is not None else 0
         self._journal = Journal(folder, spec)
 
     def run(self) -> None:
@@ -223,7 +256,8 @@ class Supervisor:
 
     def _run(self) -> None:
         self._check_stop()
-        self.outbox.mkdir(mode=0o700)
+        (self.outbox / CHECKPOINTS).mkdir(mode=0o700, parents=True)
+        sync_directory(self.outbox)
         sync_directory(self.folder)
         if (gpu := try_lock(gpu_lock_path())) is None:
             outcome = PreflightOutcome(worker_issues=(_GPU_BUSY,))
@@ -234,7 +268,9 @@ class Supervisor:
 
         self._check_stop()
         self._journal.write(StateEntered(state="running"))
-        trained = self._stage("train", TrainingDone)
+        trained = self._stage(
+            "train", TrainingDone, lambda written: self._save_checkpoint(config, runtime, written.global_step),
+        )
         self._journal.write(StateEntered(state="finalizing"))
         saved = self._measure_model()
         verified = self._stage("verify", VerificationDone)
@@ -251,6 +287,11 @@ class Supervisor:
         if not self.guard.is_running():
             # Without it, nothing could end this attempt if the supervisor failed.
             raise _crashed("The process that protects this training attempt stopped. Retry the run.")
+
+    def _check_saved_files(self) -> None:
+        for name, content in self._saved_files.items():
+            if read_json_file(self.folder, name) != content:
+                raise _crashed("The training worker's saved settings changed. Retry the run.")
 
     def _save(self, name: str, content: bytes) -> ArtifactFile:
         write_new(self.outbox / name, content)
@@ -291,14 +332,57 @@ class Supervisor:
                     "Use the original worker, or start a new run."
                 ),
             ))
-        write_new(self.folder / CONFIG, config.model_dump_json().encode("utf-8"))
-        write_new(self.folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
-        self._journal.write(ValuesPinned(config=config, runtime=runtime))
+        start = self.spec.start_checkpoint
+        if start is not None:
+            # The controller checked the stored files. Check this copy too, after preflight has
+            # measured this worker's runtime, and before saving any values.
+            try:
+                check_resume(start, config, runtime)
+            except CheckpointError as problem:
+                raise _Failed(problem.error) from None
+            if not matches(self.folder, START_CHECKPOINT, start.files):
+                raise _Failed(RunError(
+                    code="checkpoint_invalid", retryable=True,
+                    message="The worker's copy of the checkpoint is damaged. Retry the run to make a new copy.",
+                ))
+        for name, value in ((CONFIG, config), (RUNTIME, runtime)):
+            self._saved_files[name] = value.model_dump_json().encode("utf-8")
+            write_new(self.folder / name, self._saved_files[name])
+        self._journal.write(ValuesPinned(
+            config=config, runtime=runtime, start_checkpoint_id=start.checkpoint_id if start is not None else None,
+        ))
         return config, runtime
+
+    def _save_checkpoint(self, config: ResolvedSftConfig, runtime: RuntimeFingerprint, step: int) -> None:
+        if step <= self._saved_step:
+            raise _crashed("The train process saved its checkpoints out of order.")
+        name = f"{CHECKPOINTS}/{step}"
+        try:
+            files = measure_files(self.folder, f"{OUTBOX}/{name}")
+            # Use the step that Trainer would resume from, and read it the same way.
+            with open_worker_file(self.folder, f"{OUTBOX}/{name}/trainer_state.json") as stream:
+                state = _TrainerState.model_validate(json.loads(stream.read().decode("utf-8")))
+            if state.global_step != step:
+                raise ValueError("The trainer state is from another step")
+            manifest = CheckpointManifest(
+                schema_version=1, checkpoint_id=checkpoint_id(self.spec.attempt_id, step),
+                run_id=self.spec.run_id, attempt_id=self.spec.attempt_id, global_step=step,
+                epoch=state.epoch, created_at=datetime.now(UTC), kind="resumable",
+                config_sha256=config.config_sha256, train_dataset=config.train_dataset, runtime=runtime,
+                files=files,
+            )
+        except (UnsafeFileError, FileNotFoundError, NotADirectoryError, ValueError):
+            raise _Failed(RunError(
+                code="checkpoint_invalid", retryable=True,
+                message="Training saved a checkpoint that's incomplete or can't be read. Retry the run.",
+            )) from None
+        content = manifest.model_dump_json().encode("utf-8")
+        self._journal.write(CheckpointReported(manifest=self._save(f"{name}.manifest.json", content)))
+        self._saved_step = step
 
     def _measure_model(self) -> tuple[ArtifactFile, ...]:
         try:
-            files = measure_files(self.outbox / MODEL)
+            files = measure_files(self.folder, f"{OUTBOX}/{MODEL}")
             # Check this before verification, which would use the GPU on a model that can't be published.
             check_model_files(files)
             return files
@@ -326,9 +410,13 @@ class Supervisor:
         content = manifest.model_dump_json().encode("utf-8")
         self._journal.write(ModelSaved(manifest=self._save(MODEL_MANIFEST, content)))
 
-    def _stage[T](self, name: StageName, result_type: type[T]) -> T:
+    def _stage[T](
+        self, name: StageName, result_type: type[T],
+        save_checkpoint: Callable[[CheckpointWritten], None] | None = None,
+    ) -> T:
         """Run a stage, forward its progress, and return its result. Nothing it starts is trusted to exit."""
         self._check_stop()
+        self._check_saved_files()
         environment = dict(os.environ)
         if name != "preflight":
             # Only preflight may download anything.
@@ -378,6 +466,8 @@ class Supervisor:
                     if result is not None:
                         raise _crashed(f"The {name} process sent two results.")
                     result = message
+                elif isinstance(message, CheckpointWritten) and save_checkpoint is not None and result is None:
+                    save_checkpoint(message)
                 elif isinstance(message, LogLine) or (name == "train" and isinstance(message, MetricPoint)):
                     self._journal.write(message)
                 else:
@@ -422,15 +512,15 @@ def _send_heartbeats(folder: Path) -> None:
 
 
 def main(arguments: Sequence[str]) -> int:
-    if len(arguments) < 2:
-        print("Usage: python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...", file=sys.stderr)
+    if len(arguments) < 3:
+        print("Usage: python -m modelforge.sft_supervisor ATTEMPT_FOLDER SPEC_SHA256 STAGE_COMMAND...", file=sys.stderr)
         return 2
     if not leads_session():
         # The guard can kill the whole group, so it must contain only this attempt.
         print("The supervisor must start in its own session.", file=sys.stderr)
         return 2
     os.umask(0o077)
-    folder, command = Path(arguments[0]), arguments[1:]
+    folder, spec_sha256, command = Path(arguments[0]), arguments[1], arguments[2:]
     # If this process stalls after taking a lock, the guard still ends it.
     guard = Guard.start(folder)
     # Take the supervisor lock first. The controller checks the attempt lock first, so it can't
@@ -441,7 +531,12 @@ def main(arguments: Sequence[str]) -> int:
     attempt_lock = wait_for_lock(folder / ATTEMPT_LOCK, _LOCK_SECONDS)
     if attempt_lock is None:
         return 3
-    spec = AttemptSpec.model_validate_json((folder / SPEC).read_bytes())
+    content = read_json_file(folder, SPEC)
+    if content is None or sha256(content).hexdigest() != spec_sha256:
+        # Stop before recording a start. The controller checks the file again and interrupts the run.
+        print("The attempt's spec isn't the one it was launched with.", file=sys.stderr)
+        return 2
+    spec = AttemptSpec.model_validate_json(content)
     if spec.attempt_id != folder.name:
         print("The attempt folder doesn't match its spec.", file=sys.stderr)
         return 2
@@ -452,7 +547,7 @@ def main(arguments: Sequence[str]) -> int:
         return 0
     guard.mark_started()
     threading.Thread(target=_send_heartbeats, args=(folder,), daemon=True).start()
-    Supervisor(folder, spec, command, attempt_lock, guard).run()
+    Supervisor(folder, spec, content, command, attempt_lock, guard).run()
     # When this process exits, the guard ends anything a stage left behind.
     return 0
 

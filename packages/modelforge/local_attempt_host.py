@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -22,6 +23,7 @@ from .process_lock import is_locked
 from .training_contracts import ArtifactFile
 from .worker_protocol import (
     ATTEMPT_LOCK,
+    CHECKPOINTS,
     HEARTBEAT,
     INPUTS,
     JOURNAL,
@@ -29,6 +31,7 @@ from .worker_protocol import (
     OUTBOX,
     OUTPUT,
     SPEC,
+    START_CHECKPOINT,
     STARTED,
     STOP,
     SUPERVISOR_LOCK,
@@ -36,8 +39,11 @@ from .worker_protocol import (
     Heartbeat,
     UnsafeFileError,
     WorkerMessage,
+    copy_new,
+    measure_files,
     open_worker_file,
     read_json_file,
+    remove_folder,
     sync_directory,
     write_new,
 )
@@ -60,6 +66,10 @@ MAX_OUTPUT_BYTES = 64 * 1024
 
 class JournalError(Exception):
     """A complete journal line is invalid or out of order."""
+
+
+class SpecChangedError(Exception):
+    """The prepared spec isn't the one this attempt must use."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,7 @@ class LocalAttemptHost:
 
     def prepare(
         self, spec: AttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
+        open_checkpoint: Callable[[ArtifactFile], BinaryIO],
     ) -> None:
         """Create the attempt's folder and copy its inputs. Repeating this has no effect."""
         folder = self._folder(spec.attempt_id)
@@ -111,31 +122,39 @@ class LocalAttemptHost:
         # A stopped controller can leave a partial draft. Nothing has used it.
         shutil.rmtree(draft, ignore_errors=True)
         draft.mkdir(mode=0o700)
+        # Copy instead of linking, so the worker can't change stored files.
         for file in (*spec.train, *spec.validation):
-            path = draft / file.path
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Copy instead of linking, so the worker can't change stored files.
-            with open_input(file.artifact) as source, path.open("xb") as target:
-                os.fchmod(target.fileno(), 0o600)
-                shutil.copyfileobj(source, target, length=1024 * 1024)
-                target.flush()
-                os.fsync(target.fileno())
-            sync_directory(path.parent)
-        write_new(draft / SPEC, spec.model_dump_json().encode("utf-8"))
+            with open_input(file.artifact) as source:
+                copy_new(source, draft / file.path)
+        if spec.start_checkpoint is not None:
+            for file in spec.start_checkpoint.files:
+                with open_checkpoint(file) as source:
+                    copy_new(source, draft / START_CHECKPOINT / file.path)
+        # Sync every copy to disk.
+        measure_files(draft)
+        write_new(draft / SPEC, spec.encode())
         os.rename(draft, folder)
         sync_directory(self.root)
 
-    def launch(self, attempt_id: str) -> None:
-        """Start a supervisor that outlives the controller. Launching again is safe."""
+    def launch(self, spec: AttemptSpec) -> None:
+        """Start a supervisor that outlives the controller. Launching again is safe.
+
+        Raises SpecChangedError if the prepared spec isn't exactly this one. The supervisor gets
+        its checksum too, because the file could still change before it's read.
+        """
         if self.command is None:
             raise FileNotFoundError("No training worker is configured")
+        attempt_id, content = spec.attempt_id, spec.encode()
         folder = self._folder(attempt_id)
+        if read_json_file(folder, SPEC) != content:
+            raise SpecChangedError
+        arguments = (str(folder), sha256(content).hexdigest(), *self.command[1:])
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
         output = os.open(folder / OUTPUT, flags, 0o600)
         try:
             self._launched[attempt_id] = subprocess.Popen(
                 # -P keeps Python from importing modules from the attempt folder.
-                [self.command[0], "-P", "-m", "modelforge.sft_supervisor", str(folder), *self.command[1:]],
+                [self.command[0], "-P", "-m", "modelforge.sft_supervisor", *arguments],
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 cwd=folder, env=worker_environment(), start_new_session=True,
             )
@@ -240,6 +259,10 @@ class LocalAttemptHost:
     def open_output_file(self, attempt_id: str, file: ArtifactFile, folder: str = "") -> BinaryIO:
         """Open a file from the outbox. The caller checks its contents against its checksum."""
         return open_worker_file(self._folder(attempt_id), "/".join(filter(None, (OUTBOX, folder, file.path))))
+
+    def discard_checkpoint(self, attempt_id: str, step: int) -> None:
+        """Remove the outbox copy of a checkpoint that's been saved. `discard_files` also removes it."""
+        remove_folder(self._folder(attempt_id), f"{OUTBOX}/{CHECKPOINTS}/{step}")
 
     def read_output(self, attempt_id: str, offset: int, *, final: bool) -> OutputChunk:
         """Read raw terminal output by byte position, without splitting a character.

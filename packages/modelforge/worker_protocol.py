@@ -6,10 +6,12 @@ checksums, so a remote host could send the same messages without sharing a files
 
 import errno
 import os
+import shutil
 import stat
 from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import file_digest, sha256
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, Literal, Self
 from uuid import uuid4
 
@@ -18,6 +20,7 @@ from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter, model_valid
 from .dataset_contracts import ArtifactRef, NonBlank, _Contract
 from .training_contracts import (
     ArtifactFile,
+    CheckpointManifest,
     ConfigIssue,
     LogLine,
     MetricPoint,
@@ -43,6 +46,8 @@ STOP = "stop"
 KILL = "kill"
 OUTPUT = "worker.log"
 INPUTS = "inputs"
+# The attempt's copy of the checkpoint it starts from.
+START_CHECKPOINT = f"{INPUTS}/checkpoint"
 OUTBOX = "outbox"
 # Only the supervisor holds this lock.
 SUPERVISOR_LOCK = "supervisor.lock"
@@ -52,6 +57,8 @@ ATTEMPT_LOCK = "attempt.lock"
 PREFLIGHT_REPORT = "preflight.json"
 MODEL = "model"
 MODEL_MANIFEST = "model.manifest.json"
+# Each checkpoint is in a folder named after its step, next to its manifest.
+CHECKPOINTS = "checkpoints"
 
 STAGE_CHANNEL = "MODELFORGE_STAGE_CHANNEL"
 
@@ -74,6 +81,9 @@ class AttemptSpec(_Contract):
     )
     train: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
     validation: tuple[ArtifactFile, ...] = ()
+    start_checkpoint: CheckpointManifest | None = Field(
+        default=None, description="Its files are in inputs/checkpoint. Without it, training starts at step 0.",
+    )
 
     @model_validator(mode="after")
     def check_inputs(self) -> Self:
@@ -82,7 +92,13 @@ class AttemptSpec(_Contract):
         paths = [file.path for file in (*self.train, *self.validation)]
         if len(set(paths)) != len(paths):
             raise ValueError("Input paths must be unique")
+        if self.start_checkpoint is not None and self.start_checkpoint.run_id != self.run_id:
+            raise ValueError("The starting checkpoint must belong to this run")
         return self
+
+    def encode(self) -> bytes:
+        """The exact contents of spec.json."""
+        return self.model_dump_json().encode("utf-8")
 
 
 class SupervisorStart(_Contract):
@@ -120,6 +136,13 @@ class PreflightOutcome(_Contract):
         return not self.worker_issues and not self.dataset_issues
 
 
+class CheckpointWritten(_Contract):
+    """A complete checkpoint is in outbox/checkpoints/STEP, and won't change."""
+
+    type: Literal["checkpoint_written"] = "checkpoint_written"
+    global_step: PositiveInt
+
+
 class TrainingDone(_Contract):
     """The adapter is in outbox/model."""
 
@@ -140,7 +163,7 @@ class StageFailed(_Contract):
 
 
 StageMessage = Annotated[
-    PreflightOutcome | MetricPoint | LogLine | TrainingDone | VerificationDone | StageFailed,
+    PreflightOutcome | MetricPoint | LogLine | CheckpointWritten | TrainingDone | VerificationDone | StageFailed,
     Field(discriminator="type"),
 ]
 STAGE_MESSAGE: TypeAdapter[StageMessage] = TypeAdapter(StageMessage)
@@ -172,11 +195,19 @@ class ValuesPinned(_Contract):
     type: Literal["values_pinned"] = "values_pinned"
     config: ResolvedSftConfig
     runtime: RuntimeFingerprint
+    start_checkpoint_id: NonBlank | None = None
 
 
 class StateEntered(_Contract):
     type: Literal["state_entered"] = "state_entered"
     state: Literal["running", "finalizing"]
+
+
+class CheckpointReported(_Contract):
+    """Paths in the manifest are relative to outbox/checkpoints/STEP."""
+
+    type: Literal["checkpoint_reported"] = "checkpoint_reported"
+    manifest: ArtifactFile
 
 
 class ModelSaved(_Contract):
@@ -194,7 +225,8 @@ class AttemptFailed(_Contract):
 
 
 JournalBody = Annotated[
-    PreflightReported | ValuesPinned | StateEntered | MetricPoint | LogLine | ModelSaved | AttemptFailed,
+    PreflightReported | ValuesPinned | StateEntered | MetricPoint | LogLine | CheckpointReported | ModelSaved
+    | AttemptFailed,
     Field(discriminator="type"),
 ]
 
@@ -254,11 +286,20 @@ def write_latest(path: Path, content: bytes) -> None:
     os.replace(draft, path)
 
 
-def open_worker_file(folder: Path, relative: str) -> BinaryIO:
-    """Open a regular file inside an attempt folder without following any links."""
+def copy_new(source: BinaryIO, target: Path) -> None:
+    """Copy to a new private file. Use `measure_files` later to check it and sync it to disk."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with target.open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        shutil.copyfileobj(source, stream, length=1024 * 1024)
+
+
+@contextmanager
+def _open_parent(folder: Path, relative: str) -> Iterator[tuple[int, str]]:
+    """Open the directory that holds a path, without following any links. Returns the path's name too."""
     *parents, name = relative.split("/")
     if any(part in ("", ".", "..") for part in (*parents, name)):
-        raise UnsafeFileError("The path is not inside the attempt folder")
+        raise UnsafeFileError("The path is not inside the folder")
     directory = None
     try:
         directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -266,17 +307,33 @@ def open_worker_file(folder: Path, relative: str) -> BinaryIO:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child
-        # Without O_NONBLOCK, opening a named pipe would wait for a writer.
-        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        yield directory, name
     except (FileNotFoundError, NotADirectoryError):
-        raise UnsafeFileError("The file is missing or is inside a link") from None
+        raise UnsafeFileError("The path is missing or is inside a link") from None
     except OSError as error:
         if error.errno == errno.ELOOP:
-            raise UnsafeFileError("The file is a link") from None
+            raise UnsafeFileError("The path is a link") from None
         raise
     finally:
         if directory is not None:
             os.close(directory)
+
+
+def remove_folder(folder: Path, relative: str) -> None:
+    """Delete a folder inside another one, without following any links. Missing folders and links are ignored."""
+    try:
+        with _open_parent(folder, relative) as (directory, name):
+            if stat.S_ISDIR(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, dir_fd=directory)
+    except UnsafeFileError:
+        pass
+
+
+def open_worker_file(folder: Path, relative: str) -> BinaryIO:
+    """Open a regular file inside a folder without following any links."""
+    with _open_parent(folder, relative) as (directory, name):
+        # Without O_NONBLOCK, opening a named pipe would wait for a writer.
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
         raise UnsafeFileError("The path is not a regular file")
@@ -293,17 +350,26 @@ def _files(folder: Path, prefix: str = "") -> Iterator[str]:
                 yield prefix + entry.name
 
 
-def measure_files(folder: Path) -> tuple[ArtifactFile, ...]:
-    """Sync every file in a folder to disk and record its checksum. Links are refused."""
-    measured = []
+def measure_files(base: Path, name: str = "", *, sync: bool = True) -> tuple[ArtifactFile, ...]:
+    """Record the checksum of every file in a folder and, by default, sync them to disk.
+
+    `name` is the folder's path inside `base`. Links are refused anywhere from `base` to each
+    file, so choose a `base` that includes every folder that could have been replaced with one.
+    """
+    folder, measured = base / name, []
     for relative in _files(folder):
-        with open_worker_file(folder, relative) as stream:
-            os.fsync(stream.fileno())
+        with open_worker_file(base, f"{name}/{relative}" if name else relative) as stream:
+            if sync:
+                os.fsync(stream.fileno())
             digest = file_digest(stream, "sha256").hexdigest()
             size = os.fstat(stream.fileno()).st_size
         measured.append(ArtifactFile(path=relative, artifact=ArtifactRef(sha256=digest, size_bytes=size)))
-    for directory in {(folder / file.path).parent for file in measured} | {folder, folder.parent}:
-        sync_directory(directory)
+    if sync:
+        directories = {folder, folder.parent}
+        for file in measured:
+            directories.update(folder / parent for parent in PurePosixPath(file.path).parents)
+        for directory in directories:
+            sync_directory(directory)
     return tuple(measured)
 
 
