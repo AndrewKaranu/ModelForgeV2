@@ -16,7 +16,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
-from modelforge.checkpoint_store import CheckpointError, CheckpointStore, checkpoint_id
+from modelforge.checkpoint_store import CheckpointError, CheckpointStore, checkpoint_id, matches
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import Attempt, JobError, JobLedger
 from modelforge.local_attempt_host import JournalError, LocalAttemptHost, worker_environment
@@ -610,6 +610,17 @@ class HostTests(TestCase):
         with self.assertRaises(UnsafeFileError):
             measure_files(folder)
 
+        # Links are also refused between the base folder and the one being measured.
+        self.assertEqual([file.path for file in measure_files(folder, "inner")], ["file"])
+        (folder / "linked-inner").symlink_to(folder / "inner", target_is_directory=True)
+        (outside / "inner").mkdir()
+        (outside / "inner/file").write_text("ok")
+        for base, name in (
+            (folder, "linked-inner"), (folder, "folder-link/inner"), (self.root / "root-link", "inner"),
+        ):
+            with self.subTest(base=base.name, name=name), self.assertRaises(UnsafeFileError):
+                measure_files(base, name)
+
     def test_removing_a_folder_never_follows_links(self):
         outside = self.root / "outside"
         (outside / "inner").mkdir(parents=True)
@@ -662,18 +673,29 @@ class HostTests(TestCase):
             order.append("rename")
             rename(*paths)
 
-        def measured(folder, *, sync):
-            order.append((folder.name, sync))
-            return measure(folder, sync=sync)
+        def measured(base, name, *, sync):
+            order.append((base, name, sync))
+            return measure(base, name, sync=sync)
 
         with patch("modelforge.checkpoint_store.os.rename", renamed), \
                 patch("modelforge.checkpoint_store.measure_files", measured):
             store.publish(manifest, open_file)
         # The whole copy is checked and on disk before the folder appears.
-        self.assertEqual(order, [(f".{manifest.checkpoint_id}", True), "rename"])
+        self.assertEqual(order, [(store.root, f".{manifest.checkpoint_id}", True), "rename"])
         self.assertEqual((sorted(opened), store.saved()), (sorted(content), {manifest.checkpoint_id: "a" * 32}))
         store.publish(manifest, self.fail)
         store.check(manifest)
+
+        # Neither the files nor their checks can go through a linked folder.
+        self.assertTrue(matches(store.root, manifest.checkpoint_id, manifest.files))
+        linked = CheckpointStore(self.root / "linked")
+        linked.root.parent.mkdir()
+        linked.root.symlink_to(store.root, target_is_directory=True)
+        self.assertFalse(matches(linked.root, manifest.checkpoint_id, manifest.files))
+        with self.assertRaises(UnsafeFileError):
+            linked.open(manifest, manifest.files[0]).close()
+        with self.assertRaisesRegex(CheckpointError, "is a link"):
+            linked.check(manifest)
 
         path = store.root / manifest.checkpoint_id / "optimizer.pt"
         path.write_bytes(b"x" * path.stat().st_size)

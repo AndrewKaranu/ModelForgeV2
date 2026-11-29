@@ -1,6 +1,6 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b is ready for review. Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b is in review ([PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40)). Training can't be started yet.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
@@ -37,7 +37,7 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
 | 2 | Rendering, masks, base lookup, and dataset and worker checks | Merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) |
 | 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) |
-| 3b | Saving checkpoints, deleting old ones, and resuming from them | Ready for review |
+| 3b | Saving checkpoints, deleting old ones, and resuming from them | In review ([PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40)) |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
@@ -123,7 +123,7 @@ A stopped or cancelled attempt has 30 seconds to exit before the controller uses
 
 **Saving**
 1. When Trainer has finished saving, the train stage copies the checkpoint to `outbox/checkpoints/STEP`, then sends `checkpoint_written`. It must not change that copy afterwards.
-2. The supervisor checksums every file and syncs them to disk. It reads the step and epoch from `trainer_state.json`, so the manifest has the step that Trainer would resume from. It builds the manifest from the attempt's saved config and runtime, then adds it to the journal. Steps must increase, and must be after the step the attempt started from.
+2. The supervisor checksums every file and syncs them to disk. It reads the step and epoch from `trainer_state.json`, so the manifest has the step that Trainer would resume from. The step must be an integer. Python treats `2.0` as equal to `2`, and `true` as equal to `1`, but Trainer can't resume from those values. It builds the manifest from the attempt's saved config and runtime, then adds it to the journal. Steps must increase, and must be after the step the attempt started from.
 3. The controller checks the manifest's run, attempt, and ID before using the ID as a folder name. It copies the files to a hidden folder in `checkpoints`, and checks the exact file list and every checksum. After syncing the copy to disk, it renames the folder to `checkpoints/CHECKPOINT_ID`. The worker never has access to this copy. If a controller stopped after the rename, the next one uses the folder only if it passes the same checks.
 4. One transaction checks the fence, saved values, and step. It then saves the checkpoint, its event, and the journal position, and marks old checkpoints unavailable. The outbox copy is then deleted.
 
@@ -133,9 +133,16 @@ Checkpoints that are incomplete or don't match their step stop the attempt with 
 - checkpoints marked unavailable
 - files from a finished attempt that were never saved as a checkpoint, including partial copies
 
-It keeps files from attempts this database doesn't know, and folders with any other name. It never follows links. If the `checkpoints` folder itself is a link, nothing is saved or deleted there. Training continues, and its progress is saved once the folder is fixed. Use `MODELFORGE_DATA_DIR` to store data on another disk.
+It keeps files from attempts this database doesn't know, and folders with any other name. It never follows links. If the `checkpoints` folder itself is a link, nothing is saved, deleted, or resumed from there. Resuming gives `checkpoint_invalid`, with a message about the link. Running training continues, and its progress is saved once the folder is fixed. Use `MODELFORGE_DATA_DIR` to store data on another disk.
 
-**Resuming:** every check must pass before training starts. The run's saved config is used exactly, without reading the current recipes.
+**What the worker is told to do:** `spec.json` has the attempt's config, inputs, and starting checkpoint. It's on disk before launch, so it could change, even while no controller is running.
+- Before every launch, including after a restart, the controller builds the spec from the database again. It must match the prepared file exactly. The controller then gives its checksum to the supervisor on the command line.
+- Before recording its start, the supervisor checks that the file it read has that checksum.
+- Before each stage, the supervisor checks `spec.json` again. Once the config and runtime are saved, it checks those files too.
+
+If the file doesn't match before launch, the attempt never starts. If any of these files changes between stages, the attempt stops. Either way, the run is interrupted with `runtime_error`, and retrying creates a new spec. If a ModelForge update changes the spec format after an attempt is prepared but before it starts, the run is also interrupted.
+
+**Resuming:** every check must pass before training starts. The run's saved config is used exactly, without reading the current recipes. Stored files are opened from the `checkpoints` folder, and the worker's copies from the attempt folder. Neither folder can be a link, and nor can anything inside it.
 
 | Where | What's checked |
 |---|---|
@@ -149,7 +156,8 @@ It keeps files from attempts this database doesn't know, and folders with any ot
 - The outbox grows while the controller is stopped. When it restarts, it copies every saved checkpoint in order, including any that `keep_checkpoints` then deletes.
 - Saving needs space for up to two extra copies of a checkpoint: one in the outbox, and one being copied. Trainer also keeps its own.
 - If the train stage exits before its message reaches the supervisor, that checkpoint isn't saved.
-- The resume checks don't cover `scaler.pt`, because the checkpoint contract doesn't require it. PR 4 must check whether fp16 runs need it.
+- The checks don't require `scaler.pt`, because the checkpoint contract doesn't. If a checkpoint has it, it's checked like any other file. Transformers 5.17.0 saves it when training uses a gradient scaler, as fp16 does. If it's missing on resume, Trainer continues with a new scaler and no error. PR 4 must require it for fp16 runs. The RTX 3070 Ti uses bf16, so this doesn't affect it.
+- `spec.json`, the saved config, and the runtime are checked just before each stage starts. If one changes after that check but before the stage reads it, the supervisor won't notice until the next stage. The same is true of the checkpoint copy after it's checked.
 
 ## What PR 4 must add
 
@@ -158,7 +166,7 @@ It keeps files from attempts this database doesn't know, and folders with any ot
 - **Stages:** send messages with `StageChannel`. Never put exception text in `StageFailed` or a `LogLine`. Save the adapter in `outbox/model`, with no training state.
 - **Inputs:** check the dataset copies against `AttemptSpec` before reading them. PR 3b checks only the checkpoint copy.
 - **Checkpoints:** set the base repository and revision in `adapter_config.json`. After Trainer finishes saving, copy the checkpoint to `outbox/checkpoints/STEP`, then send `CheckpointWritten`. Don't change the copy, or link it to Trainer's files. Don't report the starting step again, or any checkpoint after `TrainingDone`. Keep Trainer's own output in `outbox`, so it's deleted when the attempt is released.
-- **Resume:** if `AttemptSpec.start_checkpoint` is set, pass `inputs/checkpoint` to Trainer. Check that it starts at that step. The final loss must still be available when no steps are left. Find out whether fp16 saves `scaler.pt`, and if so, require it.
+- **Resume:** if `AttemptSpec.start_checkpoint` is set, pass `inputs/checkpoint` to Trainer. Check that it starts at that step. The final loss must still be available when no steps are left. For fp16, require `scaler.pt` when saving and resuming. Otherwise, Trainer continues with a new scaler and no error. This changes the shared checkpoint contract, so agree on it first.
 
 PR 4 must add the training stage and model loader to `TRAINER_SOURCES`, so changes to either block resume.
 
@@ -338,6 +346,31 @@ I reran the five faults from the test gaps, plus five related ones, on the final
 Checks not run and why:
 - WSL2, Unsloth, real checkpoints, and the GPU. PR 4 and PR 5 cover these, and each GPU session needs Andrew's approval.
 - A full disk and power loss. The tests simulate disk errors and check that files are synced before a checkpoint folder appears.
-- GitHub Actions. It hasn't run on PR 3b yet.
+- GitHub Actions hadn't run when these results were recorded. Both runs later passed on `04f20cc`.
 
-Next action: review PR 3b. PR 4 needs Andrew's approval.
+### First review of `04f20cc`
+
+The reviewer's local run and both CI runs passed all 358 tests. I reproduced all three findings before fixing them.
+
+| Finding | Fix |
+|---|---|
+| **P2:** if the starting checkpoint was removed from `spec.json`, the worker trained from step 0 while the controller was stopped. The controller refused it only after reconnecting. | [The controller and the worker now check the spec](#what-pr-3b-adds) before launch, at startup, and before each stage. This covers the whole spec, including the config and inputs, and launches after a restart. |
+| **P2:** saving and deleting refused a linked `checkpoints` folder, but resume followed the link. | Checks and copies now open files from the `checkpoints` folder and refuse links anywhere along the path. The error says that the folder is a link. The supervisor checks from the attempt folder in the same way, so a linked `inputs` or `outbox` folder is refused too. |
+| **P2:** a step of `2.0` in `trainer_state.json` was accepted. Trainer can't resume from it. | The step must be an integer, and the epoch a number. The supervisor reads the file as Transformers 5.17.0 does, as UTF-8 with Python's `json` module. |
+
+**What I found while reproducing them:**
+- **The first finding was worse than reported.** While the controller was stopped, the worker trained all 6 steps and saved a model. The controller never accepted the model, but the whole training run was wasted. The same problem affected the config and inputs in the spec.
+- **A step of `true` was also accepted,** because Python treats it as equal to `1`.
+- **I confirmed the Trainer problem in the 5.17.0 source.** A float step reaches `range()`. The source also shows that a missing `scaler.pt` is skipped without an error. The PR 4 notes now cover this.
+
+**Related changes**
+- The spec is now rebuilt for every launch, so a problem can be found after a restart but before training starts. That attempt is now stopped and released. The run fails if the problem is permanent. Otherwise, it's interrupted.
+- The stored checkpoint is fully checked before its files are copied, but not again if an attempt is relaunched. By then, the worker has its own copy, which the supervisor checks. The manifest is still checked for each launch.
+
+**Deliberate faults:** this time I ran every fault on the final code. The list has 94, including new ones for these fixes. It leaves out faults in code that no longer exists, and the two that don't change the result. Before counting any result, I checked that the fault compiled and that a named test caught it. The tests passed on the correct code in all four copies first. **All 94 faults were caught.**
+
+**That still wasn't enough.** I checked which test caught the fault that matches the first finding. It was a cancellation test, not one for a changed spec. The test for a spec changed while the controller was stopped still passed with that fault. Its helper also changed the JSON's spacing, so the check was refusing that instead of the missing checkpoint. The fix was correct, but the test didn't prove it. The changed specs in these tests are now valid and use the app's own formatting. Only the cases for missing, unreadable, linked, or reformatted files are different. I reran the four faults in the spec checks before and at launch. All four are caught by changed-spec tests, including the reviewer's case. The app code hasn't changed since the full fault run.
+
+**Results after the fixes, on macOS:** all 369 Python tests pass in 347 seconds, 11 more than on `04f20cc`. The 151 tests in `test_training_ledger`, `test_sft_jobs`, and `test_sft_checkpoints` also pass with SIGINT and SIGHUP ignored. The fixtures and API schemas didn't change when regenerated. Dependencies, lockfiles, recipes, the spike, and MF-003a evidence didn't change either. No test processes were left running. CI hasn't run on these fixes yet. WSL2, Unsloth, real checkpoints, and the GPU are still untested.
+
+Next action: review these fixes. PR 4 needs Andrew's approval.

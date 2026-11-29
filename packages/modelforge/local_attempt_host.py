@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -65,6 +66,10 @@ MAX_OUTPUT_BYTES = 64 * 1024
 
 class JournalError(Exception):
     """A complete journal line is invalid or out of order."""
+
+
+class SpecChangedError(Exception):
+    """The prepared spec isn't the one this attempt must use."""
 
 
 @dataclass(frozen=True)
@@ -127,21 +132,29 @@ class LocalAttemptHost:
                     copy_new(source, draft / START_CHECKPOINT / file.path)
         # Sync every copy to disk.
         measure_files(draft)
-        write_new(draft / SPEC, spec.model_dump_json().encode("utf-8"))
+        write_new(draft / SPEC, spec.encode())
         os.rename(draft, folder)
         sync_directory(self.root)
 
-    def launch(self, attempt_id: str) -> None:
-        """Start a supervisor that outlives the controller. Launching again is safe."""
+    def launch(self, spec: AttemptSpec) -> None:
+        """Start a supervisor that outlives the controller. Launching again is safe.
+
+        Raises SpecChangedError if the prepared spec isn't exactly this one. The supervisor gets
+        its checksum too, because the file could still change before it's read.
+        """
         if self.command is None:
             raise FileNotFoundError("No training worker is configured")
+        attempt_id, content = spec.attempt_id, spec.encode()
         folder = self._folder(attempt_id)
+        if read_json_file(folder, SPEC) != content:
+            raise SpecChangedError
+        arguments = (str(folder), sha256(content).hexdigest(), *self.command[1:])
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
         output = os.open(folder / OUTPUT, flags, 0o600)
         try:
             self._launched[attempt_id] = subprocess.Popen(
                 # -P keeps Python from importing modules from the attempt folder.
-                [self.command[0], "-P", "-m", "modelforge.sft_supervisor", str(folder), *self.command[1:]],
+                [self.command[0], "-P", "-m", "modelforge.sft_supervisor", *arguments],
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 cwd=folder, env=worker_environment(), start_new_session=True,
             )

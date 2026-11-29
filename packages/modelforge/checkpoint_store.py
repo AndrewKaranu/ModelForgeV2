@@ -48,10 +48,13 @@ def checkpoint_id(attempt_id: str, step: int) -> str:
 _FOLDER = re.compile(r"\.?(checkpoint_([0-9a-f]{32})_[1-9][0-9]*)")
 
 
-def matches(folder: Path, files: tuple[ArtifactFile, ...], *, sync: bool = False) -> bool:
-    """Whether a folder has exactly these files, with no changes, extra files, or links."""
+def matches(base: Path, name: str, files: tuple[ArtifactFile, ...], *, sync: bool = False) -> bool:
+    """Whether a folder inside `base` has exactly these files, with no changes, extra files, or links.
+
+    As in `measure_files`, `base` and every folder below it can't be links either.
+    """
     try:
-        found = measure_files(folder, sync=sync)
+        found = measure_files(base, name, sync=sync)
     except (UnsafeFileError, FileNotFoundError, NotADirectoryError, ValueError):
         # A file name that a manifest can't contain raises ValueError.
         return False
@@ -88,7 +91,7 @@ class CheckpointStore:
             # Old checkpoints are never deleted through a link, so don't save new ones there.
             raise OSError("The checkpoints folder can't be a link")
         if os.path.lexists(folder):
-            if not matches(folder, manifest.files, sync=True):
+            if not matches(self.root, name, manifest.files, sync=True):
                 raise ArtifactIntegrityError("The stored checkpoint doesn't match its manifest")
             return
         self.root.mkdir(mode=0o700, exist_ok=True)
@@ -100,7 +103,7 @@ class CheckpointStore:
             for file in manifest.files:
                 with open_file(file) as source:
                     copy_new(source, draft / file.path)
-            if not matches(draft, manifest.files, sync=True):
+            if not matches(self.root, draft.name, manifest.files, sync=True):
                 raise ArtifactIntegrityError("The copied checkpoint doesn't match its manifest")
             os.rename(draft, folder)
         except BaseException:
@@ -111,12 +114,18 @@ class CheckpointStore:
 
     def check(self, manifest: CheckpointManifest) -> None:
         """Check a stored checkpoint's exact file list and every checksum."""
-        if not matches(self.root / manifest.checkpoint_id, manifest.files):
+        if self.root.is_symlink():
+            raise CheckpointError(
+                "checkpoint_invalid",
+                "The checkpoints folder is a link, so this checkpoint can't be used. "
+                "Replace the link with the real folder, then retry.",
+            )
+        if not matches(self.root, manifest.checkpoint_id, manifest.files):
             raise damaged_checkpoint()
 
     def open(self, manifest: CheckpointManifest, file: ArtifactFile) -> BinaryIO:
         """Open a file to copy it, after `check`. The worker checks its copy before using it."""
-        return open_worker_file(self.root / manifest.checkpoint_id, file.path)
+        return open_worker_file(self.root, f"{manifest.checkpoint_id}/{file.path}")
 
     def saved(self) -> Mapping[str, str]:
         """Every checkpoint with files, including unfinished copies, and the attempt that made it.

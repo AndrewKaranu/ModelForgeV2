@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,7 +31,7 @@ from modelforge.process_lock import gpu_lock_path, is_locked, try_lock
 from modelforge.run_contracts import SftJobRequest
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import SftConfigError, validate_run_events
-from modelforge.worker_protocol import write_new
+from modelforge.worker_protocol import AttemptSpec, write_new
 
 FIXTURES = ROOT / "runtimes/unsloth/fixtures"
 PRIVATE = "PRIVATE-ROW-TEXT"
@@ -99,6 +100,9 @@ class TrainingTestCase(TestCase):
 
     def folder(self, run):
         return self.root / "attempts" / run.attempt_id
+
+    def spec(self, run):
+        return AttemptSpec.model_validate_json((self.folder(run) / "spec.json").read_bytes())
 
     def end_every_process(self):
         host = LocalAttemptHost(self.root)
@@ -374,7 +378,7 @@ class OwnershipTests(TrainingTestCase):
     def test_launching_an_attempt_twice_runs_it_once(self):
         with patch.object(self.training.host, "launch", side_effect=self.training.host.launch) as launch:
             real = launch.side_effect
-            launch.side_effect = lambda attempt_id: (real(attempt_id), real(attempt_id))
+            launch.side_effect = lambda spec: (real(spec), real(spec))
             run = self.finish(self.submit())
         self.assert_succeeded_once(run)
 
@@ -385,7 +389,7 @@ class OwnershipTests(TrainingTestCase):
             self.drive(lambda: self.ledger.attempt(run.run_id, run.attempt_id).launched_at)
         write_new(self.folder(run) / "started.json", b'{"pid": 4242}')
         late = LocalAttemptHost(self.root, setup(self.control).command)
-        late.launch(run.attempt_id)
+        late.launch(self.spec(run))
         self.wait(lambda: not late.is_starting(run.attempt_id))
         self.assertFalse((self.folder(run) / "journal.jsonl").exists())
         self.assertEqual(self.stages(), [])
@@ -396,7 +400,7 @@ class OwnershipTests(TrainingTestCase):
         run = self.finish(self.submit())
         self.assertFalse((self.folder(run) / "started.json").exists())
         late = LocalAttemptHost(self.root, setup(self.control).command)
-        late.launch(run.attempt_id)
+        late.launch(self.spec(run))
         self.wait(lambda: late.probe(run.attempt_id) == "exited")
         self.assertEqual(self.stages(), [])
         self.assertFalse((self.folder(run) / "outbox").exists())
@@ -417,10 +421,10 @@ class OwnershipTests(TrainingTestCase):
         """Freeze the first few launched processes before they can start their guards."""
         real, frozen = self.training.host.launch, []
 
-        def launch(attempt_id):
-            real(attempt_id)
+        def launch(spec):
+            real(spec)
             if len(frozen) < count:
-                process = self.training.host._launched[attempt_id]
+                process = self.training.host._launched[spec.attempt_id]
                 os.kill(process.pid, signal.SIGSTOP)
                 frozen.append(process.pid)
 
@@ -558,7 +562,10 @@ class OwnershipTests(TrainingTestCase):
         run = self.submit()
         self.training.host.command = ("/usr/bin/false", "x")
         self.drive(lambda: self.folder(run).exists())
-        command = [sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)), "/usr/bin/false"]
+        command = [
+            sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)),
+            sha256(self.spec(run).encode()).hexdigest(), "/usr/bin/false",
+        ]
         # Review finding: a group's leader can share its session, so other programs can join its group.
         for leads_group in (False, True):
             with self.subTest(leads_group=leads_group):
@@ -611,9 +618,9 @@ class OwnershipTests(TrainingTestCase):
     def test_files_in_the_attempt_folder_cannot_replace_python_modules(self):
         real = self.training.host.launch
 
-        def launch(attempt_id):
-            (self.root / "attempts" / attempt_id / "pydantic.py").write_text("raise SystemExit(9)")
-            real(attempt_id)
+        def launch(spec):
+            (self.root / "attempts" / spec.attempt_id / "pydantic.py").write_text("raise SystemExit(9)")
+            real(spec)
 
         with patch.object(self.training.host, "launch", side_effect=launch):
             self.assert_succeeded_once(self.finish(self.submit()))

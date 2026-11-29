@@ -96,6 +96,10 @@ class AttemptSpec(_Contract):
             raise ValueError("The starting checkpoint must belong to this run")
         return self
 
+    def encode(self) -> bytes:
+        """The exact contents of spec.json."""
+        return self.model_dump_json().encode("utf-8")
+
 
 class SupervisorStart(_Contract):
     """Written once, so an attempt can start only once.
@@ -346,11 +350,15 @@ def _files(folder: Path, prefix: str = "") -> Iterator[str]:
                 yield prefix + entry.name
 
 
-def measure_files(folder: Path, *, sync: bool = True) -> tuple[ArtifactFile, ...]:
-    """Record every file's checksum and, by default, sync the files to disk. Links are refused."""
-    measured = []
+def measure_files(base: Path, name: str = "", *, sync: bool = True) -> tuple[ArtifactFile, ...]:
+    """Record the checksum of every file in a folder and, by default, sync them to disk.
+
+    `name` is the folder's path inside `base`. Links are refused anywhere from `base` to each
+    file, so choose a `base` that includes every folder that could have been replaced with one.
+    """
+    folder, measured = base / name, []
     for relative in _files(folder):
-        with open_worker_file(folder, relative) as stream:
+        with open_worker_file(base, f"{name}/{relative}" if name else relative) as stream:
             if sync:
                 os.fsync(stream.fileno())
             digest = file_digest(stream, "sha256").hexdigest()

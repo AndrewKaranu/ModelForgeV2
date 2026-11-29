@@ -22,7 +22,7 @@ from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
 from .job_ledger import JobError, JobLedger, TrainingAttempt
-from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, input_files
+from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
 from .run_contracts import JobRun, OutputPage, SftJobRequest
 from .sft_preflight import check_row_support
 from .training_contracts import (
@@ -75,6 +75,10 @@ _NO_WORKER = RunError(
 _NOT_STARTED = RunError(
     code="worker_incompatible", retryable=True,
     message="The training worker couldn't start. Check that the training runtime is installed, then retry.",
+)
+_SPEC_CHANGED = RunError(
+    code="runtime_error", retryable=True,
+    message="The training worker's saved settings changed before it started. Retry the run.",
 )
 _DATASET_UNAVAILABLE = RunError(
     code="dataset_unavailable", message="A dataset file this run needs is missing.", retryable=False,
@@ -285,12 +289,17 @@ class SftCoordinator:
         if self.host.is_starting(attempt_id):
             return
         if error is not None:
-            self.ledger.interrupt(attempt, error)
+            self._record(attempt, error)
         self.ledger.mark_released(attempt_id)
         self.host.discard_files(attempt_id)
         self._clean_checkpoints()
         for saved in (self._launches, self._launched_at, self._stop_requested, self._contacts):
             saved.pop(attempt_id, None)
+
+    def _record(self, attempt: TrainingAttempt, error: RunError) -> None:
+        """Interrupt the run if it can be retried. Otherwise, it fails."""
+        record = self.ledger.interrupt if error.retryable else self.ledger.fail
+        record(attempt, error)
 
     # ==================== Starting ====================
 
@@ -299,19 +308,19 @@ class SftCoordinator:
             if not self.available:
                 raise _InputError(_NO_WORKER)
             spec = self._spec(attempt)
+            if spec.start_checkpoint is not None:
+                # The worker checks the config, its own runtime, and its own copy of the files before training.
+                self.checkpoints.check(spec.start_checkpoint)
             self.host.prepare(
                 spec, self._open_input, lambda file: self.checkpoints.open(spec.start_checkpoint, file),
             )
             self.ledger.mark_launched(attempt, self.host.worker_id)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
             # A checkpoint problem interrupts the run. Nothing else is used in its place.
-            record = self.ledger.interrupt if problem.error.retryable else self.ledger.fail
-            record(attempt, problem.error)
+            self._record(attempt, problem.error)
             self.host.discard_files(attempt.attempt_id)
         except JobError as problem:
-            if problem.code == "config_invalid":
-                self.ledger.fail(attempt, RunError(code="config_invalid", message=str(problem), retryable=False))
-            elif problem.code != "stale_attempt":
+            if problem.code != "stale_attempt":
                 raise
             # A run cancelled before launch has no processes to stop.
             self.host.discard_files(attempt.attempt_id)
@@ -333,9 +342,17 @@ class SftCoordinator:
         if launches >= _MAX_LAUNCHES or self.host.command is None:
             self._finish(attempt, "not_started", _NOT_STARTED if self.host.command else _NO_WORKER)
             return
-        self._launches[attempt_id] = launches + 1
-        self._launched_at[attempt_id] = time.monotonic()
-        self.host.launch(attempt_id)
+        try:
+            # Build the spec from the database for every launch. The prepared file may have changed,
+            # even while no controller was running.
+            spec = self._spec(attempt)
+            self._launches[attempt_id] = launches + 1
+            self._launched_at[attempt_id] = time.monotonic()
+            self.host.launch(spec)
+        except SpecChangedError:
+            self._finish(attempt, "not_started", _SPEC_CHANGED)
+        except (_InputError, CheckpointError, RecipeRefusedError) as problem:
+            self._finish(attempt, "not_started", problem.error)
 
     def _open_input(self, ref: ArtifactRef) -> BinaryIO:
         try:
@@ -346,13 +363,16 @@ class SftCoordinator:
             raise _InputError(_DATASET_DAMAGED) from None
 
     def _spec(self, attempt: TrainingAttempt) -> AttemptSpec:
-        config = self.ledger.training_config(attempt)
+        """Build exactly what this attempt must do from the database and artifact store."""
+        try:
+            config = self.ledger.training_config(attempt)
+        except JobError as problem:
+            if problem.code != "config_invalid":
+                raise
+            raise _InputError(RunError(code="config_invalid", message=str(problem), retryable=False)) from None
         # A saved config doesn't go through the current recipes, so check it here too.
         template_arguments(config.recipe)
         start = self.ledger.start_checkpoint(attempt)
-        if start is not None:
-            # The worker checks the config, its own runtime, and its own copy of the files before training.
-            self.checkpoints.check(start)
         files = {}
         for split, dataset in _datasets(config):
             with self._open_input(dataset.manifest) as stream:

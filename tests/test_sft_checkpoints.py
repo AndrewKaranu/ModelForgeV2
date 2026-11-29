@@ -7,6 +7,7 @@ import shutil
 import signal
 import sqlite3
 import stat
+import subprocess
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -20,8 +21,8 @@ from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import RetryRunRequest
-from modelforge.training_contracts import CheckpointManifest, resolve_sft_request
-from modelforge.worker_protocol import UnsafeFileError
+from modelforge.training_contracts import CheckpointManifest, finalize_precision, resolve_sft_request
+from modelforge.worker_protocol import AttemptSpec, UnsafeFileError
 
 INVALID = ("interrupted", "checkpoint_invalid")
 INCOMPATIBLE = ("interrupted", "checkpoint_incompatible")
@@ -73,6 +74,13 @@ class CheckpointTestCase(TrainingTestCase):
     def execute(self, statement, *values):
         with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
             db.execute(statement, values)
+
+    def replace_with_link(self, folder):
+        """Move a folder somewhere else and leave a link to it. Returns its new path."""
+        moved = self.temporary / f"moved-{folder.parent.name}-{folder.name}"
+        folder.rename(moved)
+        folder.symlink_to(moved, target_is_directory=True)
+        return moved
 
     def interrupted(self, key="run", **train):
         """A run whose worker was lost at step 5, after it saved checkpoints at steps 2 and 4."""
@@ -136,6 +144,13 @@ class SavingTests(CheckpointTestCase):
             "another step's state": (changed(trainer_state__json='{"global_step": 1, "epoch": 1.0}'), INVALID),
             "state without an epoch": (changed(trainer_state__json='{"global_step": 2}'), INVALID),
             "state with a bad epoch": (changed(trainer_state__json='{"global_step": 2, "epoch": NaN}'), INVALID),
+            # Python treats these as equal to the right step, but Trainer can't resume from them.
+            "a float step": (changed(trainer_state__json='{"global_step": 2.0, "epoch": 1.0}'), INVALID),
+            "a step in exponent form": (changed(trainer_state__json='{"global_step": 2e0, "epoch": 1.0}'), INVALID),
+            "a true step": ({"steps": 1, "checkpoints": [1], "checkpoint_files": {
+                "trainer_state.json": '{"global_step": true, "epoch": 1.0}'}}, INVALID),
+            "a text step": (changed(trainer_state__json='{"global_step": "2", "epoch": 1.0}'), INVALID),
+            "a true epoch": (changed(trainer_state__json='{"global_step": 2, "epoch": true}'), INVALID),
             "unreadable state": (changed(trainer_state__json="["), INVALID),
             "state that isn't an object": (changed(trainer_state__json="[]"), INVALID),
             "a link": ({"steps": 1, "checkpoints": [2], "checkpoint_link": True}, INVALID),
@@ -233,6 +248,22 @@ class SavingTests(CheckpointTestCase):
         # Training finished, and its checkpoint is saved once the folder is fixed.
         (self.root / "checkpoints").unlink()
         self.assertEqual((self.finish(run).state, len(self.checkpoints(run))), ("succeeded", 1))
+
+    def test_worker_files_are_never_read_through_a_linked_outbox(self):
+        for name, plan, expected, message in (
+            ("checkpoint", {"checkpoints": [2]}, INVALID, "Training saved a checkpoint"),
+            ("model", {}, DAMAGED, "didn't save a usable model"),
+        ):
+            with self.subTest(name):
+                for path in ("go", "train.waiting"):
+                    (self.control / path).unlink(missing_ok=True)
+                run = self.start_until_waiting("train", self.submit(name), steps=1, **plan)
+                self.replace_with_link(self.folder(run) / "outbox")
+                self.release("go")
+                run = self.finish(run)
+                self.assertEqual(self.outcome(run), expected)
+                self.assertIn(message, run.error.message)
+                self.assertEqual(self.saved, [])
 
     def test_cancelling_while_a_checkpoint_is_copied_saves_nothing(self):
         self.plan(train={"steps": 2, "save_every": 2})
@@ -617,6 +648,45 @@ class ResumeTests(CheckpointTestCase):
         self.assertEqual(self.outcome(run), INVALID)
         self.assertEqual([path.name for path in (self.root / "attempts").glob(f"*{run.attempt_id}")], [])
 
+    def test_a_linked_checkpoints_folder_stops_a_resume_until_it_is_fixed(self):
+        # Review finding: resume followed the link, although saving and deleting didn't.
+        run = self.interrupted()
+        root = self.root / "checkpoints"
+        moved = self.replace_with_link(root)
+        run = self.assert_refused(run, INVALID)
+        self.assertIn("is a link", run.error.message)
+        root.unlink()
+        moved.rename(root)
+        run = self.retry(run)
+        self.assertEqual((run.state, self.starts(run)[-1][1]), ("succeeded", 4))
+
+    def test_a_folder_that_becomes_a_link_during_the_copy_stops_the_resume(self):
+        run = self.interrupted()
+        real = self.training.checkpoints.check
+
+        def check(manifest):
+            real(manifest)
+            self.replace_with_link(self.root / "checkpoints")
+
+        with patch.object(self.training.checkpoints, "check", side_effect=check):
+            run = self.retry(run)
+        self.assertEqual(self.outcome(run), INVALID)
+        self.assertEqual([path.name for path in (self.root / "attempts").glob(f"*{run.attempt_id}")], [])
+
+    def test_the_worker_never_reads_its_copy_through_a_link(self):
+        for name, folder in (("inputs", "inputs"), ("checkpoint", "inputs/checkpoint")):
+            with self.subTest(name):
+                for path in ("go", "preflight.waiting"):
+                    (self.control / path).unlink(missing_ok=True)
+                run = self.interrupted(name)
+                self.ledger.retry(run.run_id)
+                run = self.start_until_waiting("preflight", run)
+                self.replace_with_link(self.folder(run) / folder)
+                self.release("go")
+                before = len(self.stages("train"))
+                run = self.finish(run)
+                self.assertEqual((self.outcome(run), len(self.stages("train"))), (INVALID, before))
+
     def test_a_lost_worker_group_resumes_from_its_last_checkpoint(self):
         self.plan(train={"steps": 6, "save_every": 2, "wait_at": 5})
         run = self.submit()
@@ -643,6 +713,164 @@ class ResumeTests(CheckpointTestCase):
                 self.ledger.apply(current, message)
             self.assertEqual(refused.exception.code, "stale_attempt")
         self.assertEqual(self.checkpoints(run, available=False), before)
+
+
+class SpecTests(CheckpointTestCase):
+    """A worker must do exactly what the database says, even if its prepared spec has changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_ = self.interrupted()
+        self.ledger.retry(self.run_.run_id)
+        self.run_ = self.ledger.get(self.run_.run_id)
+        self.resume_plan()
+        (self.control / "stages.jsonl").unlink()
+
+    @property
+    def spec_path(self):
+        return self.folder(self.run_) / "spec.json"
+
+    def change_spec(self, **changes):
+        """Write a valid spec with different contents and the same formatting, so only its values can be refused."""
+        spec = self.spec(self.run_)
+        changed = spec.model_copy(update=changes or {"start_checkpoint": None}).encode()
+        self.assertEqual((self.spec_path.read_bytes(), AttemptSpec.model_validate_json(changed).encode()),
+                         (spec.encode(), changed))
+        self.assertNotEqual(changed, spec.encode())
+        self.spec_path.write_bytes(changed)
+
+    def assert_never_started(self, training=None, expected=CRASHED):
+        run = self.finish(self.run_, training=training)
+        self.assertEqual((self.outcome(run), self.stages()), (expected, []))
+        self.assertFalse((self.folder(run) / "started.json").exists())
+        self.assertFalse((self.folder(run) / "journal.jsonl").exists())
+        self.assertIsNotNone(self.ledger.attempt(run.run_id, run.attempt_id).released_at)
+        return run
+
+    def prepare_without_launching(self):
+        """As if the controller stopped after saving the launch, but before starting the worker."""
+        with patch.object(self.training.host, "launch"):
+            self.drive(lambda: self.ledger.attempt(self.run_.run_id, self.run_.attempt_id).launched_at)
+
+    def test_a_spec_changed_before_launch_never_starts(self):
+        # Review finding: without its checkpoint, the worker trained from step 0 until a controller checked.
+        older = self.manifest(self.checkpoints(self.run_)[0])
+        sft = self.request.sft
+        other = finalize_precision(resolve_sft_request(sft.model_copy(update={
+            "settings": sft.settings.model_copy(update={"seed": 99})}), self.training.recipes), "bf16")
+
+        def link():
+            self.spec_path.rename(self.control / "spec.json")
+            self.spec_path.symlink_to(self.control / "spec.json")
+
+        def change_dataset():
+            spec = self.spec(self.run_)
+            self.change_spec(train=tuple(
+                file.model_copy(update={"artifact": spec.validation[0].artifact}) for file in spec.train))
+
+        real = self.ledger.mark_launched
+        for name, change in (
+            ("no checkpoint", self.change_spec), ("another checkpoint", lambda: self.change_spec(start_checkpoint=older)),
+            ("another fence", lambda: self.change_spec(fence="other")),
+            ("another config", lambda: self.change_spec(config=other)), ("another dataset", change_dataset),
+            ("different formatting", lambda: self.spec_path.write_bytes(self.spec_path.read_bytes() + b"\n")),
+            ("missing", lambda: self.spec_path.unlink()), ("unreadable", lambda: self.spec_path.write_text("{")),
+            ("a link to the same contents", link),
+        ):
+            def changed(*args):
+                real(*args)
+                change()
+
+            with self.subTest(name), patch.object(self.ledger, "mark_launched", side_effect=changed):
+                run = self.assert_never_started()
+                self.assertIn("changed before it started", run.error.message)
+                self.assertTrue(run.error.retryable)
+            self.ledger.retry(run.run_id)
+            self.run_ = self.ledger.get(run.run_id)
+        # A new attempt gets a new spec and still uses the selected checkpoint.
+        run = self.finish(self.run_)
+        self.assertEqual((run.state, self.starts(run)[-1][1]), ("succeeded", 4))
+
+    def test_a_spec_changed_after_the_controllers_check_never_starts(self):
+        real = subprocess.Popen
+
+        def popen(*args, **options):
+            self.change_spec()
+            return real(*args, **options)
+
+        with patch("modelforge.local_attempt_host.subprocess.Popen", side_effect=popen):
+            self.drive(lambda: self.training.host._launched)
+        # The controller isn't running, so only the worker can stop this.
+        self.wait(lambda: not self.training.host.is_starting(self.run_.attempt_id))
+        self.assertEqual(self.stages(), [])
+        self.assertIn("isn't the one it was launched with", (self.folder(self.run_) / "worker.log").read_text())
+        self.assert_never_started(self.new_coordinator())
+
+    def test_a_spec_changed_while_the_controller_is_stopped_never_starts(self):
+        self.prepare_without_launching()
+        self.change_spec()
+        restarted = self.new_coordinator()
+        restarted.tick()
+        # That controller stops too, so nothing else could stop a worker it launched.
+        self.wait(lambda: not restarted.host.is_starting(self.run_.attempt_id))
+        self.assertEqual(self.stages(), [])
+        run = self.assert_never_started(self.new_coordinator())
+        self.assertIn("changed before it started", run.error.message)
+
+    def test_an_unchanged_spec_still_launches_after_a_restart(self):
+        self.prepare_without_launching()
+        before = self.spec_path.read_bytes()
+        # Only the worker's own copy is needed now.
+        shutil.rmtree(self.stored(self.checkpoints(self.run_)[-1]))
+        run = self.finish(self.run_, training=self.new_coordinator())
+        self.assertEqual((run.state, self.starts(run)[-1][1], self.spec_path.read_bytes()), ("succeeded", 4, before))
+
+    def test_problems_found_before_a_second_launch_end_the_attempt(self):
+        def remove_dataset():
+            (self.store.artifacts.objects / self.request.sft.train_dataset.manifest.sha256).unlink()
+
+        def remove_checkpoint():
+            self.execute("UPDATE run_checkpoints SET expired_at = '2026-11-29T00:00:00+00:00'")
+
+        self.prepare_without_launching()
+        remove_checkpoint()
+        run = self.assert_never_started(self.new_coordinator(), INVALID)
+        self.ledger.retry(run.run_id, RetryRunRequest(start_from="beginning"))
+        self.run_ = self.ledger.get(run.run_id)
+        self.prepare_without_launching()
+        remove_dataset()
+        self.assert_never_started(self.new_coordinator(), ("failed", "dataset_unavailable"))
+
+    def test_a_run_cancelled_during_a_launch_never_starts(self):
+        self.prepare_without_launching()
+        restarted = self.new_coordinator()
+        real = self.ledger.training_config
+
+        def cancel_first(attempt):
+            self.ledger.cancel(attempt.run_id)
+            return real(attempt)
+
+        with patch.object(self.ledger, "training_config", side_effect=cancel_first):
+            self.assert_never_started(restarted, ("cancelled", "cancelled_by_user"))
+
+    def test_files_changed_between_stages_stop_the_attempt(self):
+        for stage, name, expected in (
+            ("preflight", "spec.json", ["preflight"]), ("train", "spec.json", ["preflight", "train"]),
+            ("train", "resolved-config.json", ["preflight", "train"]),
+            ("train", "runtime.json", ["preflight", "train"]),
+        ):
+            with self.subTest(stage=stage, name=name):
+                for path in ("go", f"{stage}.waiting", "stages.jsonl"):
+                    (self.control / path).unlink(missing_ok=True)
+                run = self.start_until_waiting(stage, self.run_)
+                (self.folder(run) / name).write_bytes((self.folder(run) / name).read_bytes() + b" ")
+                self.release("go")
+                run = self.finish(run)
+                self.assertEqual((self.outcome(run), [item["stage"] for item in self.stages()]), (CRASHED, expected))
+                self.assertIn("saved settings changed", run.error.message)
+                self.assertIsNone(run.artifact)
+                self.ledger.retry(run.run_id)
+                self.run_ = self.ledger.get(run.run_id)
 
 
 class CheckpointControllerTests(CheckpointTestCase, ControllerTestCase):
