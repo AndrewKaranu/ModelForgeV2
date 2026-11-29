@@ -258,6 +258,37 @@ class JobApiTests(TestCase):
             self.assertEqual(artifact["result_sha256"], digest.hex())
             self.assertEqual(client.get(RUNS).json()["runs"], [latest])
 
+    def test_run_reads_stay_available_when_a_stored_request_cannot_be_read(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        unreadable = ledger.submit(REQUEST, "unreadable")
+        healthy = ledger.submit(REQUEST, "healthy")
+        stored_request = '{"kind":"future","steps":2}'
+        with closing(sqlite3.connect(ledger.database_path)) as db, db:
+            db.execute("UPDATE runs SET request_json = ? WHERE run_id = ?", (stored_request, unreadable.run_id))
+
+        with TestClient(app) as client:
+            healthy_path = f"{RUNS}/{healthy.run_id}"
+            succeeded = self.wait_for(lambda: client.get(healthy_path).json(), "succeeded")
+            listed = client.get(RUNS)
+            self.assertEqual(listed.status_code, 200, listed.text)
+            runs = listed.json()["runs"]
+            self.assertEqual([run["run_id"] for run in runs], [healthy.run_id, unreadable.run_id])
+            self.assertEqual(runs[0], succeeded)
+            self.assertEqual(runs[0]["request"], REQUEST.model_dump())
+            self.assertEqual(runs[1]["state"], "failed")
+            self.assertIsNone(runs[1]["request"])
+
+            path = f"{RUNS}/{unreadable.run_id}"
+            detail = client.get(path)
+            self.assertEqual(detail.status_code, 200, detail.text)
+            self.assertEqual(detail.json(), runs[1])
+            self.assertEqual(self.final_error(client, path)["code"], "config_invalid")
+
+        with closing(sqlite3.connect(ledger.database_path)) as db:
+            row = db.execute("SELECT request_json FROM runs WHERE run_id = ?", (unreadable.run_id,)).fetchone()
+        self.assertEqual(row, (stored_request,))
+
     def test_cancel_active_and_queued_runs_via_api(self):
         with TestClient(local_app()) as client:
             first = self.submit(client, "active", 200).json()

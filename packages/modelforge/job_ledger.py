@@ -42,7 +42,7 @@ class CpuJobArtifact(_Contract):
 class JobRun(_Contract):
     run_id: NonBlank
     attempt_id: NonBlank
-    request: CpuJobRequest
+    request: CpuJobRequest | None = Field(description="Null when this controller cannot read the stored request.")
     state: RunState
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -149,9 +149,13 @@ class JobLedger:
     @staticmethod
     def _run(row: sqlite3.Row) -> JobRun:
         artifact = row["artifact_json"]
+        try:
+            request = CpuJobRequest.model_validate_json(row["request_json"])
+        except ValidationError:
+            request = None
         return JobRun(
             run_id=row["run_id"], attempt_id=row["attempt_id"], state=row["state"],
-            request=CpuJobRequest.model_validate_json(row["request_json"]),
+            request=request,
             last_sequence=row["last_sequence"], created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             artifact=ArtifactRef.model_validate_json(artifact) if artifact is not None else None,

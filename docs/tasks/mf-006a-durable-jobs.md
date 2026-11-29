@@ -28,6 +28,8 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 | `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. |
 | `GET /api/runs/{run_id}/artifact` | Reads the verified CPU test artifact after success. |
 
+The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
+
 The CPU executor accepts 1–200 steps and runs independently of the browser. It waits briefly between steps, writes deduplicated progress logs, and publishes a deterministic checksum as a `cpu_test` artifact. Use the controller’s `/openapi.json` for the response and event schemas.
 
 ## Restart and publication
