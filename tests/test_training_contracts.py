@@ -1,5 +1,8 @@
 import json
+import operator
+import pickle
 import runpy
+from copy import deepcopy
 from itertools import product
 from pathlib import Path
 from unittest import TestCase
@@ -11,8 +14,10 @@ from modelforge.training_contracts import (
     ALLOWED_TRANSITIONS,
     TERMINAL_STATES,
     CheckpointManifest,
+    FrozenMapping,
     ModelArtifactManifest,
     ModelRecipe,
+    RESERVED_TEMPLATE_ARGUMENTS,
     ResolvedSftConfig,
     RunEvent,
     RunEventSequenceError,
@@ -141,6 +146,122 @@ class ResolutionTests(TestCase):
     def test_precision_changes_the_fingerprint(self):
         config = self.resolve(load("sft-request-minimal.json"))
         self.assertNotEqual(finalize_precision(config, "bf16").config_sha256, config.config_sha256)
+
+    def resolve_with_template_arguments(self, arguments):
+        raw = {**load("recipe-llama32-1b-qlora.json"), "chat_template_kwargs": arguments}
+        recipe = ModelRecipe.model_validate_json(json.dumps(raw))
+        request = parse_sft_request(json.dumps(load("sft-request-minimal.json")))
+        return finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), "bf16")
+
+    def test_template_arguments_change_the_fingerprint_unless_empty(self):
+        variants = (
+            {}, {"date_string": "26 Jul 2024"}, {"date_string": "27 Jul 2024"},
+            {"flag": True}, {"flag": 1}, {"flag": 1.0}, {"flag": "1"},
+        )
+        configs = [self.resolve_with_template_arguments(arguments) for arguments in variants]
+        self.assertEqual(len({config.config_sha256 for config in configs}), len(variants))
+        for config in configs:
+            with self.subTest(arguments=config.recipe.chat_template_kwargs):
+                self.assertEqual(ResolvedSftConfig.model_validate_json(config.model_dump_json()), config)
+
+        ordered = self.resolve_with_template_arguments({"a": 1, "b": 2})
+        self.assertEqual(ordered.config_sha256, self.resolve_with_template_arguments({"b": 2, "a": 1}).config_sha256)
+
+        # A config saved before the field existed has no such key and keeps its fingerprint.
+        saved = json.loads(configs[0].model_dump_json())
+        del saved["recipe"]["chat_template_kwargs"]
+        self.assertEqual(ResolvedSftConfig.model_validate_json(json.dumps(saved)), configs[0])
+
+    def test_template_arguments_cannot_be_edited_after_resolution(self):
+        raw = load("resolved-config.json")
+        for arguments in ({}, {"date_string": "27 Jul 2024"}):
+            edited = {**raw, "recipe": {**raw["recipe"], "chat_template_kwargs": arguments}}
+            with self.subTest(arguments=arguments), self.assertRaises(ValidationError):
+                ResolvedSftConfig.model_validate_json(json.dumps(edited))
+
+    def test_template_arguments_are_read_only(self):
+        # Review finding: an in-place edit left config_sha256 stale, and can_resume still passed.
+        config = self.resolve_with_template_arguments({"date_string": "26 Jul 2024"})
+        empty = self.resolve_with_template_arguments({})
+        edits = {
+            "set": lambda d: operator.setitem(d, "date_string", "x"),
+            "delete": lambda d: operator.delitem(d, "date_string"),
+            "merge": lambda d: operator.ior(d, {"date_string": "x"}),
+            "update": lambda d: d.update(date_string="x"),
+            "setdefault": lambda d: d.setdefault("other", "x"),
+            "pop": lambda d: d.pop("date_string", None),
+            "popitem": lambda d: d.popitem(),
+            "clear": lambda d: d.clear(),
+            # Review finding: dict's own methods could still edit a dict subclass.
+            "dict.__init__": lambda d: dict.__init__(d, date_string="x"),
+            "dict.__setitem__": lambda d: dict.__setitem__(d, "date_string", "x"),
+            "dict.update": lambda d: dict.update(d, date_string="x"),
+            "replace data": lambda d: setattr(d, "_data", {"date_string": "x"}),
+            "remove data": lambda d: delattr(d, "_data"),
+        }
+        for target in (config, empty):
+            arguments = target.recipe.chat_template_kwargs
+            before = dict(arguments)
+            for name, change in edits.items():
+                with self.subTest(edit=name, arguments=before):
+                    with self.assertRaises((TypeError, AttributeError)):
+                        change(arguments)
+                    self.assertEqual(dict(arguments), before)
+            # Review finding: calling __init__ again replaced the contents.
+            arguments.__init__({"date_string": "x"})
+            self.assertEqual(dict(arguments), before)
+            self.assertEqual(target.fingerprint(), target.config_sha256)
+
+    def test_template_arguments_do_not_share_the_callers_dict(self):
+        recipe = ModelRecipe.model_validate_json(json.dumps(load("recipe-llama32-1b-qlora.json")))
+        arguments = {"date_string": "26 Jul 2024"}
+        recipe = ModelRecipe.model_validate({**dict(recipe), "chat_template_kwargs": arguments})
+        arguments["date_string"] = "27 Jul 2024"
+        self.assertEqual(recipe.chat_template_kwargs, {"date_string": "26 Jul 2024"})
+
+        # Validation copies the dict first, so check the mapping's own copy as well.
+        source = {"date_string": "26 Jul 2024"}
+        mapping = FrozenMapping(source)
+        source["date_string"] = "27 Jul 2024"
+        self.assertEqual(mapping, {"date_string": "26 Jul 2024"})
+
+    def test_template_arguments_survive_validation_and_serialization(self):
+        recipe = self.resolve_with_template_arguments({"date_string": "26 Jul 2024", "flag": True}).recipe
+        arguments = recipe.chat_template_kwargs
+        self.assertEqual(dict(**arguments), {"date_string": "26 Jul 2024", "flag": True})
+        self.assertIs(type(recipe.model_dump()["chat_template_kwargs"]), dict)
+        self.assertEqual(json.loads(recipe.model_dump_json())["chat_template_kwargs"], dict(arguments))
+        for rebuilt in (
+            ModelRecipe.model_validate_json(recipe.model_dump_json()),
+            ModelRecipe.model_validate(recipe.model_dump()),
+            ModelRecipe.model_validate(dict(recipe)),
+        ):
+            self.assertEqual(rebuilt, recipe)
+            self.assertIs(type(rebuilt.chat_template_kwargs), type(arguments))
+        self.assertEqual(hash(recipe), hash(ModelRecipe.model_validate_json(recipe.model_dump_json())))
+        for copied in (deepcopy(recipe), recipe.model_copy(deep=True), pickle.loads(pickle.dumps(recipe))):
+            self.assertEqual(copied, recipe)
+            with self.assertRaises(TypeError):
+                copied.chat_template_kwargs["flag"] = False
+
+    def test_template_arguments_are_named_scalars(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        for value in (None, [], ["a"], {}, {"nested": True}, float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {"option": value}}))
+        for name in ("", " ", "two words", "1st", "with-dash", "option\n"):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {name: True}}))
+
+    def test_template_arguments_cannot_replace_pinned_or_renderer_inputs(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        # "self" is named here because a bound method's signature leaves it out.
+        self.assertLessEqual(
+            {"self", "chat_template", "messages", "add_generation_prompt", "bos_token"}, RESERVED_TEMPLATE_ARGUMENTS)
+        for name in sorted(RESERVED_TEMPLATE_ARGUMENTS):
+            with self.subTest(name=name), self.assertRaises(ValidationError) as raised:
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {name: "x"}}))
+            self.assertEqual(raised.exception.errors()[0]["type"], "reserved_template_argument")
 
     def test_rejected_fixtures_report_their_expected_issues(self):
         for name in ("sft-request-unknown-field.json", "sft-request-unsupported.json"):
@@ -391,6 +512,22 @@ class CheckpointAndArtifactTests(TestCase):
             "train_dataset": self.resumable.train_dataset.model_copy(update={"version_id": "dsv_support_2"})
         })
         self.assertFalse(can_resume(other_data, self.config, worker))
+
+    def test_resume_requires_the_same_template_arguments(self):
+        recipe = self.config.recipe.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        request = parse_sft_request(text("sft-request-full.json"))
+        changed = finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), self.config.precision)
+        self.assertEqual(changed.settings, self.config.settings)
+        self.assertFalse(can_resume(self.resumable, changed, self.resumable.runtime))
+
+    def test_resume_rejects_a_config_that_no_longer_matches_its_fingerprint(self):
+        # model_copy skips validation, so it can leave config_sha256 stale.
+        recipe = self.config.recipe.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        stale = self.config.model_copy(update={"recipe": recipe})
+        self.assertEqual(stale.config_sha256, self.resumable.config_sha256)
+        self.assertNotEqual(stale.fingerprint(), stale.config_sha256)
+        self.assertTrue(can_resume(self.resumable, self.config, self.resumable.runtime))
+        self.assertFalse(can_resume(self.resumable, stale, self.resumable.runtime))
 
     def test_resume_requires_finalized_precision(self):
         recipe = self.config.recipe

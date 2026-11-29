@@ -1,17 +1,21 @@
 """Versioned data shared by SFT requests, training workers, jobs, and run views."""
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from hashlib import sha256
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     Field,
+    FiniteFloat,
     NonNegativeFloat,
     NonNegativeInt,
+    PlainSerializer,
     PositiveFloat,
     PositiveInt,
     StringConstraints,
@@ -171,6 +175,87 @@ class SftSettingsRequest(_Contract):
     keep_checkpoints: PositiveInt | None = None
 
 
+# Names that the renderer sets itself, or that would replace a template, tokenizer, or
+# special token the recipe already pins. These match transformers' apply_chat_template.
+RESERVED_TEMPLATE_ARGUMENTS = frozenset({
+    "self", "conversation", "conversations", "messages", "tools", "documents", "chat_template",
+    "add_generation_prompt", "continue_final_message", "tokenize", "padding", "truncation",
+    "max_length", "return_tensors", "return_dict", "return_assistant_tokens_mask", "tokenizer_kwargs",
+    "bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token",
+    "additional_special_tokens",
+})
+
+
+def _template_argument(name: str) -> str:
+    if name in RESERVED_TEMPLATE_ARGUMENTS:
+        raise PydanticCustomError(
+            "reserved_template_argument", "{name} cannot be a chat template argument", {"name": name},
+        )
+    return name
+
+
+TemplateArgument = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"), AfterValidator(_template_argument),
+]
+TemplateValue = str | bool | int | FiniteFloat
+
+
+class FrozenMapping(Mapping[str, Any]):
+    """A read-only mapping that keeps its data in a separate dictionary.
+
+    Frozen models only block reassigning a field. A plain dict inside one could be edited
+    after its fingerprint was computed. This is not a dict subclass, because dict's own
+    methods could still edit it. Data is set in __new__, so calling __init__ again has no
+    effect.
+    """
+
+    __slots__ = ("_data",)
+    _data: Mapping[str, Any]
+
+    def __new__(cls, data: Mapping[str, Any] = MappingProxyType({})) -> Self:
+        self = super().__new__(cls)
+        object.__setattr__(self, "_data", MappingProxyType(dict(data)))
+        return self
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("This mapping is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("This mapping is read-only")
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self.items()))
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({dict(self)!r})"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # A mappingproxy cannot be copied or pickled, so rebuild from a plain dict.
+        return type(self), (dict(self),)
+
+
+def _thaw(value: Any) -> Any:
+    return dict(value) if isinstance(value, FrozenMapping) else value
+
+
+# Validated and serialized as a JSON object, and read-only in between.
+TemplateArguments = Annotated[
+    dict[TemplateArgument, TemplateValue],
+    BeforeValidator(_thaw),
+    AfterValidator(FrozenMapping),
+    PlainSerializer(_thaw, return_type=dict[str, TemplateValue]),
+]
+
+
 class ModelRecipe(_Contract):
     """A tested combination of model, tokenizer, template, runtime, and limits.
 
@@ -185,6 +270,7 @@ class ModelRecipe(_Contract):
     base_model: BaseModelRef
     tokenizer_revision: GitRevision
     chat_template_sha256: Sha256Digest
+    chat_template_kwargs: TemplateArguments = Field(default_factory=FrozenMapping)
     supports_system_role: bool
     supports_tools: bool
     supports_packing: bool
@@ -268,11 +354,13 @@ class ResolvedSftConfig(_Contract):
         """Hash of everything that changes training behavior.
 
         Resolution notes and the request hash are excluded, so an explicit value and the
-        same value taken from the recipe default produce the same fingerprint.
+        same value taken from the recipe default produce the same fingerprint. Empty chat
+        template arguments are also excluded, so configs saved before that field stay valid.
         """
-        return _canonical_sha256(
-            self.model_dump(mode="json", exclude={"config_sha256", "resolutions", "request_sha256"})
-        )
+        payload = self.model_dump(mode="json", exclude={"config_sha256", "resolutions", "request_sha256"})
+        if not payload["recipe"]["chat_template_kwargs"]:
+            del payload["recipe"]["chat_template_kwargs"]
+        return _canonical_sha256(payload)
 
     @model_validator(mode="after")
     def check_consistency(self) -> Self:
@@ -714,12 +802,14 @@ def same_runtime(a: RuntimeFingerprint, b: RuntimeFingerprint) -> bool:
 def can_resume(checkpoint: CheckpointManifest, config: ResolvedSftConfig, worker: RuntimeFingerprint) -> bool:
     """Resume only an exact match. Anything else is a new run from the adapter weights.
 
+    The config must still match its own fingerprint, so one edited after validation is refused.
     The checkpoint must match the finalized config and training dataset.
     Its runtime must satisfy the recipe's runtime ID and match the worker's runtime.
     """
     return (
         checkpoint.kind == "resumable"
         and config.precision is not None
+        and config.config_sha256 == config.fingerprint()
         and checkpoint.config_sha256 == config.config_sha256
         and checkpoint.train_dataset == config.train_dataset
         and checkpoint.runtime.runtime_id == config.recipe.runtime_id

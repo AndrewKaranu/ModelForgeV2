@@ -10,6 +10,9 @@
   },
   "tokenizer_revision": "0000000000000000000000000000000000000001",
   "chat_template_sha256": "3c8348aa64f9f88d5cdca8480508edd930b71f3f68df65574a4bacbdafb8761f",
+  "chat_template_kwargs": {
+    "date_string": "26 Jul 2024"
+  },
   "supports_system_role": true,
   "supports_tools": true,
   "supports_packing": false,

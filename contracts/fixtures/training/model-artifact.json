@@ -21,6 +21,9 @@
       },
       "tokenizer_revision": "0000000000000000000000000000000000000001",
       "chat_template_sha256": "3c8348aa64f9f88d5cdca8480508edd930b71f3f68df65574a4bacbdafb8761f",
+      "chat_template_kwargs": {
+        "date_string": "26 Jul 2024"
+      },
       "supports_system_role": true,
       "supports_tools": true,
       "supports_packing": false,
@@ -205,7 +208,7 @@
         "resolved": "bf16"
       }
     ],
-    "config_sha256": "6332736ef05ca3a1c3ab6d1d947cc22ec49c28f7a214bbe21b7d896467bfd85d"
+    "config_sha256": "ded4ca7b1bf0053696d2b1eeb1e8de5cba8cc776efcd3688de2dd161e61fbcc8"
   },
   "runtime": {
     "runtime_id": "mf-train-placeholder",

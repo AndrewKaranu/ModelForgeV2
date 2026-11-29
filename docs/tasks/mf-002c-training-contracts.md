@@ -4,7 +4,7 @@ The models in `modelforge.training_contracts` define version 1 of the data share
 
 | Model | Purpose |
 |---|---|
-| `ModelRecipe` | A tested combination of base model and tokenizer, each pinned to a 40-character commit. It also records the chat template checksum, tool and system-role support, LoRA target modules, allowed quantization, sequence-length limit, runtime ID, and default settings. Recipes ship with ModelForge as data and are not user input. An `unverified` recipe needs an explicit acknowledgement. |
+| `ModelRecipe` | A tested combination of base model and tokenizer, each pinned to a 40-character commit. It also records the chat template checksum and [template arguments](#chat-template-arguments), tool and system-role support, LoRA target modules, allowed quantization, sequence-length limit, runtime ID, and default settings. Recipes ship with ModelForge as data and are not user input. An `unverified` recipe needs an explicit acknowledgement. |
 | `SftRequest` | What a client asked for: a recipe reference, a pinned training dataset version, an optional separate validation dataset version, and any settings to override. A missing setting means "use the recipe default". `output_label` is display text only. Storage paths are always assigned by the system. |
 | `ResolvedSftConfig` | The exact configuration a worker must apply. It embeds the recipe and pinned datasets, records every setting with a concrete value, and includes a `SettingResolution` for each field saying where its value came from. `config_sha256` fingerprints everything that changes training behavior. |
 | `RunEvent` | One persisted event, with a run ID, attempt ID, a sequence starting at 1, a timestamp, and one payload: `state_changed`, `metric`, `log`, `checkpoint_saved`, or `artifact_ready`. |
@@ -19,6 +19,20 @@ uv run --locked python scripts/generate_training_fixtures.py
 ```
 
 The test suite fails if the checked-in fixtures drift from the generator.
+
+## Chat template arguments
+
+Added by [MF-002d](https://github.com/AndrewKaranu/ModelForgeV2/issues/27). `ModelRecipe.chat_template_kwargs` holds the extra variables passed to the chat template. Training, evaluation, and inference must all pass exactly these arguments. Together with the template checksum, they stop a prompt from depending on the date or on a caller's defaults. Llama 3.x templates insert today's date unless `date_string` is set, and Qwen3 uses `enable_thinking`.
+
+- The field is optional in version 1 and defaults to `{}`.
+- Names must be ASCII identifiers. Values must be strings, booleans, integers, or finite floats. Null, lists, and objects are rejected. To leave a variable unset, omit it.
+- `RESERVED_TEMPLATE_ARGUMENTS` are rejected with `reserved_template_argument`. They are renderer inputs such as `messages`, `tools`, and `add_generation_prompt`, or values the recipe already pins, such as `chat_template` and the special tokens. For example, passing `chat_template` would replace the template whose checksum the recipe records. The list matches `apply_chat_template` in transformers 5.17.0. Check it when the runtime changes.
+- The contract can't tell whether a template uses an argument, because templates ignore variables they don't know. Verifying a recipe must include checking its rendered prompts.
+- Arguments are part of the config fingerprint, so a checkpoint can't resume after any name, value, or JSON type changes. An empty value is left out of the hash. Configs saved before this field existed keep their fingerprint and still validate.
+- Validated arguments are stored in a `FrozenMapping`, a read-only mapping with its own copy of the data. It isn't a `dict` subclass, because `dict`'s own methods could still edit one. It is saved as a normal JSON object. To pass arguments to code that needs a `dict`, use `dict(recipe.chat_template_kwargs)`. This prevents accidental edits, not code that deliberately changes Python internals.
+- `model_copy(update=...)` skips validation, as it does for every contract, so it can still add an editable dictionary. Don't use it to set arguments outside tests. `can_resume` recalculates the config's fingerprint and refuses a config that no longer matches its `config_sha256`. This protects resume only, not new runs.
+- An empty value means that the config records no arguments. It doesn't prove that none were used. `llama-3.2-1b-instruct-qlora` version 1 was trained with `date_string` set to `26 Jul 2024`, but its saved config is empty. `can_resume` can't detect this, because the config and its fingerprint haven't changed. A worker that loads version 1 must use that date everywhere it renders prompts, or refuse the run. The spike's `template_arguments()` supplies the date for that exact recipe only.
+- Changing a published recipe's arguments requires a new `recipe_version`.
 
 ## Requested and resolved settings
 
@@ -82,7 +96,7 @@ stateDiagram-v2
 
 ## Resume versus restart
 
-`can_resume(checkpoint, config, worker)` requires precision finalized by worker preflight and a `resumable` checkpoint whose config fingerprint and training dataset both match exactly. The recorded runtime must have the recipe's pinned runtime ID and match the candidate worker's runtime ID, package versions, and image digest when both record one. A different GPU model or driver is allowed. If the resume checks fail, starting from earlier weights creates a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
+`can_resume(checkpoint, config, worker)` requires precision finalized by worker preflight, a config that still matches its own `config_sha256`, and a `resumable` checkpoint whose config fingerprint and training dataset both match exactly. The recorded runtime must have the recipe's pinned runtime ID and match the candidate worker's runtime ID, package versions, and image digest when both record one. A different GPU model or driver is allowed. If the resume checks fail, starting from earlier weights creates a new run with a new resolved configuration. Exact bitwise reproduction across hardware is not promised.
 
 Version 1 supports single-process resume. A resumable checkpoint must contain `optimizer.pt`, `scheduler.pt`, `trainer_state.json`, the adapter files, and the exact top-level file `rng_state.pth`.
 

@@ -32,7 +32,7 @@ A small QLoRA SFT run trains on the RTX 3070 Ti with the exact settings resolved
 ## Findings for MF-006b and later tasks
 
 1. **Pin the base revision on every load.** PEFT writes `base_model_name_or_path`, but `revision: null` to `adapter_config.json`. Loading from the adapter folder alone gets whatever the repository's main branch points to. Always load the base at `recipe.base_model.revision`, then attach the adapter.
-2. **Pass template arguments explicitly.** Llama 3.x templates insert today's date unless `date_string` is passed. The spike passes a fixed `date_string`, which keeps masks and checksums stable. Recipes need a place for template arguments. This could be an additive MF-002c field (`chat_template_kwargs`) when MF-006b adopts it.
+2. **Pass template arguments explicitly.** Llama 3.x templates insert today's date unless `date_string` is passed. The spike passes a fixed `date_string`, which keeps masks and checksums stable. Recipes need a place for template arguments. Resolved by [MF-002d](mf-002c-training-contracts.md#chat-template-arguments): recipe version 2 records the same `date_string` in `chat_template_kwargs`, and the spike reads it from there. The evidence above was recorded with version 1 and is unchanged. A CPU test checks that version 2 differs only in its status, version, and these arguments, and that the arguments match [inspect.json](evidence/mf-003a/inspect.json). The GPU checks are in [MF-002d follow-up](#mf-002d-follow-up).
 3. **Build masks from rendered prefixes, not from header markers.** Masking by user and assistant markers would leave tool results (`ipython`) supervised. The spike's prefix-render method is template-agnostic and checks itself. Reuse `encode_row` in the worker.
 4. **Tool results are JSON-encoded twice.** The template applies `tojson` to string tool content, so results render as `"{\"status\": …}"`. The model trains and serves the same way, so this is consistent, but MF-006b should decide whether to pass parsed objects.
 5. **Worker prerequisites.** Triton needs a C compiler and `Python.h` at runtime. The runtime uses uv-managed CPython for the headers, so only `build-essential` is a system prerequisite. Both first attempts failed at step 0 without these. Their logs are kept as `failed-run_a-*.log`.
@@ -69,4 +69,43 @@ Checks not run and why:
 Open issues and next action:
 - Codex reviews this PR.
 - MF-006b builds the worker on this runtime, adopting findings 1–4.
-- Decide whether to add `chat_template_kwargs` to the recipe contract.
+
+## MF-002d follow-up
+
+MF-002d changed how the spike renders prompts, resumes checkpoints, and reloads adapters:
+- **Saved run details:** each run saves its config, request, and runtime in its own folder before training starts. A later run can't change which config an earlier run's checkpoints belong to. MF-003a outputs have no per-run files. For those, the spike reads the shared `resolved-config.json`, which it no longer writes, and gets the runtime from the evidence.
+- **Runtime for MF-003a outputs:** `reload` needs only the config. `resume` and `manifests` use the runtime in `manifests.json`, or in `environment.json` if `manifests` hasn't run yet. If neither file exists, they stop. Don't rerun `environment` before then. It replaces `environment.json`, which may then describe a later runtime. A different lockfile is still refused, because its hash is part of the runtime ID. Packages changed outside the lockfile might not be detected.
+- **Resume check:** `resume` runs `can_resume` against the config and runtime saved by the original run. If they don't match, it stops before building the trainer. No run can write to an existing run folder, including a resumed run.
+- **Version 1 date:** all rendering uses `template_arguments()`, which supplies the original date for the exact version 1 recipe.
+
+### GPU checks for `2665fcc`
+
+These checks ran on November 28, 2026, on the same GPU and locked runtime as MF-003a. They used a separate folder and a copy of the version 1 outputs. A checksum of every file in the original MF-003a output folder was the same before and after. Raw outputs are on the worker under `~/mf-002d` and are not committed.
+
+| Check | Result |
+|---|---|
+| Version 2 training | All 30 losses, all 3 evaluation losses, and the final adapter are identical to MF-003a run A. The adapter is bitwise identical. No settings mismatches. |
+| Version 2 resume from step 20 | Losses for steps 21–30 and the final adapter are identical to the new run A and to MF-003a run B. |
+| Version 2 reload and manifests | 12/12 exact matches with the adapter and 2/12 without it. The prompt hash, output hash, and saved examples match MF-003a. All manifests validate, and `can_resume` is true for all three checkpoints. |
+| Version 1 checkpoint with the version 2 recipe | Refused with exit code 1. `run_b` wasn't created, and no output files changed. |
+| Version 1 resume | The config fingerprint is unchanged, and prompts use `26 Jul 2024`. Losses for steps 21–30 and the final adapter are identical to MF-003a. |
+| Version 1 reload and manifests | The prompt hash, output hash, and saved examples match MF-003a. The three checkpoint manifests are also identical. |
+| Without the version 1 date | The saved empty arguments produce `28 Nov 2026`, and the prompt hash doesn't match MF-003a. |
+
+`resume-comparison.json` leaves out step 30 because the final metrics row for that step replaces the row with its loss. Step 30 was compared directly from the metrics files.
+
+### GPU checks after the second review
+
+The second review found that MF-003a outputs couldn't be reloaded before `manifests.json` existed, and that template arguments could still be edited. These checks ran on November 29, 2026, with both fixes, on the same GPU and locked runtime. They used a fresh copy of the version 1 outputs without any files written by `reload` or `manifests`, and `environment` wasn't rerun. The checksum of the original MF-003a output folder was unchanged. Version 2 training, resume, reload, and manifests were not rerun.
+
+| Check | Result |
+|---|---|
+| Version 2 `inspect` | `inspect.json` and `supervised-tokens.md` are byte-identical to MF-003a. `recipe.json` is byte-identical to the one from the earlier version 2 run. |
+| Version 1 checkpoint with the version 2 recipe | Refused with exit code 1. `run_b` wasn't created, and no output files changed. |
+| Version 1 resume without `manifests.json` | The config fingerprint is unchanged, and prompts use `26 Jul 2024`. Losses for steps 21–30 and the final adapter are identical to MF-003a. |
+| Version 1 reload without `manifests.json` | 12/12 exact matches with the adapter and 2/12 without it. The prompt hash, output hash, and saved examples match MF-003a. |
+| First version 1 `manifests` run | The contents of `manifests.json` and the three checkpoint manifests match MF-003a, and `can_resume` is true for all three checkpoints. The artifact manifest validates. It differs only in its timestamps and the new empty `chat_template_kwargs` field. `config_sha256` is the same. |
+
+### Not covered
+
+Neither set of checks compares checkpoint files with previously saved checksums before resuming or runs the real worker. Both belong to MF-006b.

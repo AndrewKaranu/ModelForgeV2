@@ -50,6 +50,7 @@ RECIPE = ModelRecipe.model_validate_json(json.dumps({
     "base_model": {"repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit", "revision": PLACEHOLDER_REVISION},
     "tokenizer_revision": PLACEHOLDER_REVISION,
     "chat_template_sha256": placeholder("llama-3.2 chat template").sha256,
+    "chat_template_kwargs": {"date_string": "26 Jul 2024"},
     "supports_system_role": True,
     "supports_tools": True,
     "supports_packing": False,

@@ -53,9 +53,10 @@ EVIDENCE = OUT / "evidence"
 BASE_REPO = "unsloth/Llama-3.2-1B-Instruct-bnb-4bit"
 BASE_REVISION = "fcecd050a91025151bbf518e41a5577c356efdce"
 RECIPE_ID = "llama-3.2-1b-instruct-qlora"
-# Llama 3.x templates insert today's date unless date_string is given, which would make
-# rendering (and therefore masks and checksums) depend on the wall clock.
-TEMPLATE_KWARGS = {"date_string": "26 Jul 2024"}
+# Recipe version 1 was saved before recipes had chat_template_kwargs. Its GPU run passed these
+# arguments from a constant, so its saved config has none. See template_arguments().
+V1_TEMPLATE_SHA256 = "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4"
+V1_TEMPLATE_KWARGS = {"date_string": "26 Jul 2024"}
 TARGET_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 CREATED_AT = "2026-11-28T00:00:00+00:00"
 RUNTIME_PACKAGES = (
@@ -225,30 +226,46 @@ def hf_tools(row: ConversationRow) -> list[dict] | None:
     return [{"type": "function", "function": t.model_dump(exclude_none=True)} for t in row.tools] or None
 
 
-def render(tokenizer, row: ConversationRow, upto: int | None = None, generation_prompt=False) -> str:
+def template_arguments(recipe: ModelRecipe) -> dict:
+    """The arguments for every render: training, evaluation, resume, reload, and generation.
+
+    Saved version 1 configs have no arguments, and their fingerprints must not change. An
+    empty value would render today's date, and can_resume could not tell. So that exact
+    recipe gets the date its GPU run used. Every other recipe gets only what it records.
+    """
+    rendering = (recipe.recipe_id, recipe.recipe_version, recipe.base_model.repo_id,
+                 recipe.base_model.revision, recipe.tokenizer_revision, recipe.chat_template_sha256)
+    v1 = (RECIPE_ID, 1, BASE_REPO, BASE_REVISION, BASE_REVISION, V1_TEMPLATE_SHA256)
+    if rendering == v1 and not recipe.chat_template_kwargs:
+        return dict(V1_TEMPLATE_KWARGS)
+    return dict(recipe.chat_template_kwargs)
+
+
+def render(tokenizer, row: ConversationRow, template_kwargs: dict, upto: int | None = None,
+           generation_prompt=False) -> str:
     messages = hf_messages(row)[:upto]
     return tokenizer.apply_chat_template(messages, tools=hf_tools(row), tokenize=False,
-                                         add_generation_prompt=generation_prompt, **TEMPLATE_KWARGS)
+                                         add_generation_prompt=generation_prompt, **template_kwargs)
 
 
 class TemplateError(Exception):
     pass
 
 
-def encode_row(tokenizer, row: ConversationRow, max_len: int) -> dict:
+def encode_row(tokenizer, row: ConversationRow, max_len: int, template_kwargs: dict) -> dict:
     """Tokenize a row and supervise only assistant messages (content, tool calls, end token).
 
     Spans come from rendering each prefix, so tool results, user, and system text stay
     masked whatever header the template uses for them. Raises TemplateError if the
     template does not render prefixes consistently.
     """
-    full = render(tokenizer, row)
+    full = render(tokenizer, row, template_kwargs)
     spans = []
     for i, message in enumerate(row.messages):
         if message.role != "assistant":
             continue
-        prefix = render(tokenizer, row, i, generation_prompt=True)
-        through = render(tokenizer, row, i + 1)
+        prefix = render(tokenizer, row, template_kwargs, i, generation_prompt=True)
+        through = render(tokenizer, row, template_kwargs, i + 1)
         if not through.startswith(prefix) or not full.startswith(through):
             raise TemplateError(f"{row.row_id}: template is not prefix-stable at message {i}")
         spans.append((len(prefix), len(through)))
@@ -266,10 +283,10 @@ def encode_row(tokenizer, row: ConversationRow, max_len: int) -> dict:
             "row_id": row.row_id, "truncated": truncated, "text": full, "spans": spans}
 
 
-def encode_split(tokenizer, name: str, max_len: int) -> tuple[list[dict], dict]:
+def encode_split(tokenizer, name: str, max_len: int, template_kwargs: dict) -> tuple[list[dict], dict]:
     encoded, dropped = [], []
     for row in load_rows(name):
-        item = encode_row(tokenizer, row, max_len)
+        item = encode_row(tokenizer, row, max_len, template_kwargs)
         if all(label == -100 for label in item["labels"]):
             dropped.append(row.row_id)
             continue
@@ -325,12 +342,15 @@ def recipe_draft(tokenizer, runtime_id: str, status: str = "unverified") -> Mode
     return ModelRecipe.model_validate_json(json.dumps({
         "schema_version": 1,
         "recipe_id": RECIPE_ID,
-        "recipe_version": 1,
+        "recipe_version": 2,
         "status": status,
         "display_name": "Llama 3.2 1B Instruct, QLoRA (8 GB GPU)",
         "base_model": {"repo_id": BASE_REPO, "revision": BASE_REVISION},
         "tokenizer_revision": BASE_REVISION,
         "chat_template_sha256": sha256_text(tokenizer.chat_template),
+        # Llama 3.x templates insert today's date unless date_string is given, which would
+        # make rendering (and therefore masks and checksums) depend on the wall clock.
+        "chat_template_kwargs": {"date_string": "26 Jul 2024"},
         "supports_system_role": True,
         "supports_tools": True,
         "supports_packing": False,
@@ -363,6 +383,83 @@ def resolved_config() -> tuple[ResolvedSftConfig, SftRequest]:
     return finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), precision), request
 
 
+# ==================== pinned runs and resume ====================
+
+
+def pin_run(run: str, config: ResolvedSftConfig, request: SftRequest, runtime: RuntimeFingerprint) -> None:
+    """Save what a run used next to its outputs, so a later run cannot replace it."""
+    for name, value in (("resolved-config", config), ("request", request), ("runtime", runtime)):
+        write_json(OUT / run / f"{name}.json", json.loads(value.model_dump_json()))
+
+
+def has_pins(run: str) -> bool:
+    """Whether a run saved its own config and runtime. MF-003a runs predate both files."""
+    found = [(OUT / run / name).exists() for name in ("resolved-config.json", "runtime.json")]
+    if any(found) and not all(found):
+        raise SystemExit(f"{run} is missing its saved config or runtime, so it cannot be used")
+    return all(found)
+
+
+def pinned_config(run: str) -> ResolvedSftConfig:
+    """The config a run used. MF-003a kept it in OUT, where nothing writes it any more."""
+    path = (OUT / run if has_pins(run) else OUT) / "resolved-config.json"
+    if not path.exists():
+        raise SystemExit(f"{run} has no saved config, so it cannot be used")
+    return ResolvedSftConfig.model_validate_json(path.read_text())
+
+
+def pinned_runtime(run: str) -> RuntimeFingerprint:
+    """The runtime a run used.
+
+    MF-003a recorded it only in the evidence. manifests.json comes first, but does not exist
+    until `manifests` has run. Until then, use environment.json. Rerunning `environment`
+    replaces that file, so it may describe a later runtime. A different lockfile is still
+    refused, because its hash is part of the runtime ID pinned by the recipe.
+    """
+    if has_pins(run):
+        return RuntimeFingerprint.model_validate_json((OUT / run / "runtime.json").read_text())
+    for name in ("manifests.json", "environment.json"):
+        path = EVIDENCE / name
+        if path.exists():
+            return RuntimeFingerprint.model_validate_json(json.dumps(json.loads(path.read_text())["runtime"]))
+    raise SystemExit(f"{run} has no saved runtime, so it cannot be used")
+
+
+def file_refs(directory: Path, include) -> list[ArtifactFile]:
+    files = []
+    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+        rel = path.relative_to(directory).as_posix()
+        if include(rel):
+            files.append(ArtifactFile(path=rel, artifact=ArtifactRef.from_bytes(path.read_bytes())))
+    return files
+
+
+def checkpoint_manifest(run: str, step: int) -> CheckpointManifest:
+    """Describe a checkpoint using the config and runtime pinned by the run that wrote it."""
+    config, runtime = pinned_config(run), pinned_runtime(run)
+    ckpt_dir = OUT / run / f"checkpoint-{step}"
+    state_path = ckpt_dir / "trainer_state.json"
+    if not state_path.exists():
+        raise SystemExit(f"{run}/checkpoint-{step} has no trainer state, so it cannot be used")
+    return CheckpointManifest(
+        schema_version=1, checkpoint_id=f"{run}-checkpoint-{step}", run_id=run, attempt_id=f"{run}-1",
+        global_step=step, epoch=json.loads(state_path.read_text())["epoch"],
+        created_at=datetime.fromtimestamp(state_path.stat().st_mtime, UTC),
+        kind="resumable", config_sha256=config.config_sha256, train_dataset=config.train_dataset,
+        runtime=runtime, files=tuple(file_refs(ckpt_dir, lambda rel: True)),
+    )
+
+
+def check_resume(run: str, step: int, config: ResolvedSftConfig, worker: RuntimeFingerprint) -> None:
+    """Stop unless this exact config, dataset, and runtime wrote the checkpoint."""
+    checkpoint = checkpoint_manifest(run, step)
+    if not can_resume(checkpoint, config, worker):
+        raise SystemExit(
+            f"Cannot resume {run}/checkpoint-{step}: its config, dataset, or runtime does not match. "
+            f"Checkpoint config {checkpoint.config_sha256[:12]}, current config {config.config_sha256[:12]}. "
+            "Start a new run instead.")
+
+
 # ==================== inspect ====================
 
 
@@ -375,10 +472,11 @@ def inspect(_args) -> None:
     write_json(OUT / "recipe.json", json.loads(recipe.model_dump_json()))
     report = {"chat_template_sha256": recipe.chat_template_sha256,
               "bos_token": tokenizer.bos_token, "eos_token": tokenizer.eos_token,
-              "pad_token": tokenizer.pad_token, "template_kwargs": TEMPLATE_KWARGS}
+              "pad_token": tokenizer.pad_token, "template_kwargs": template_arguments(recipe)}
     examples = []
     for name in ("train", "validation"):
-        encoded, stats = encode_split(tokenizer, name, recipe.defaults.max_seq_length)
+        encoded, stats = encode_split(tokenizer, name, recipe.defaults.max_seq_length,
+                                      template_arguments(recipe))
         report[name] = stats
         if name == "train":
             report["starts_with_single_bos"] = all(
@@ -428,8 +526,9 @@ def build_trainer(config: ResolvedSftConfig, out_dir: Path, recorder):
         use_gradient_checkpointing="unsloth", random_state=s.seed, max_seq_length=s.max_seq_length,
     )
     columns = ("input_ids", "attention_mask", "labels")
-    train_rows, train_stats = encode_split(tokenizer, "train", s.max_seq_length)
-    eval_rows, _ = encode_split(tokenizer, "validation", s.max_seq_length)
+    template_kwargs = template_arguments(config.recipe)
+    train_rows, train_stats = encode_split(tokenizer, "train", s.max_seq_length, template_kwargs)
+    eval_rows, _ = encode_split(tokenizer, "validation", s.max_seq_length, template_kwargs)
     to_ds = lambda rows: Dataset.from_list([{k: r[k] for k in columns} for r in rows])
     args = TrainingArguments(
         output_dir=str(out_dir), max_steps=s.max_steps or -1, num_train_epochs=s.epochs or 1,
@@ -496,15 +595,20 @@ def make_recorder(path: Path):
     return Recorder()
 
 
-def run_training(run: str, resume_from: str | None = None) -> None:
+def run_training(run: str, resume_from: tuple[str, int] | None = None) -> None:
     import unsloth  # noqa: F401  Unsloth must patch transformers and peft before they are imported.
     import math
     import torch
 
     config, request = resolved_config()
+    runtime = runtime_fingerprint()
     out_dir = OUT / run
-    if resume_from is None and out_dir.exists():
+    if out_dir.exists():
         raise SystemExit(f"{out_dir} already exists; outputs are never overwritten")
+    checkpoint = None
+    if resume_from is not None:
+        check_resume(*resume_from, config, runtime)
+        checkpoint = "{}/checkpoint-{}".format(*resume_from)
     recorder = make_recorder(EVIDENCE / f"{run}-metrics.jsonl")
     torch.cuda.reset_peak_memory_stats()
     trainer, model, tokenizer, train_stats = build_trainer(config, out_dir, recorder)
@@ -512,15 +616,16 @@ def run_training(run: str, resume_from: str | None = None) -> None:
     if applied["mismatches"]:
         write_json(EVIDENCE / f"{run}-applied-settings.json", applied)
         raise SystemExit(f"Settings did not reach the runtime: {applied['mismatches']}")
+    pin_run(run, config, request, runtime)
     started = time.time()
-    result = trainer.train(resume_from_checkpoint=str(OUT / resume_from) if resume_from else None)
+    result = trainer.train(resume_from_checkpoint=str(OUT / checkpoint) if checkpoint else None)
     elapsed = time.time() - started
     model.save_pretrained(out_dir / "adapter")
     tokenizer.save_pretrained(out_dir / "adapter")
     losses = [r["loss"] for r in recorder.rows if "loss" in r]
     evals = [r["eval_loss"] for r in recorder.rows if "eval_loss" in r]
     summary = {
-        "run": run, "resumed_from": resume_from, "elapsed_seconds": round(elapsed, 1),
+        "run": run, "resumed_from": checkpoint, "elapsed_seconds": round(elapsed, 1),
         "global_step": result.global_step, "train_loss": result.training_loss,
         "first_logged_loss": losses[0] if losses else None, "last_logged_loss": losses[-1] if losses else None,
         "final_eval_loss": evals[-1] if evals else None,
@@ -528,12 +633,11 @@ def run_training(run: str, resume_from: str | None = None) -> None:
         "peak_allocated_mib": torch.cuda.max_memory_allocated() // 2**20,
         "peak_reserved_mib": torch.cuda.max_memory_reserved() // 2**20,
         "train_dataset": train_stats, "config_sha256": config.config_sha256,
+        "template_kwargs": template_arguments(config.recipe),
         "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
     }
     write_json(EVIDENCE / f"{run}-applied-settings.json", applied)
     write_json(EVIDENCE / f"{run}-summary.json", summary)
-    write_json(OUT / "resolved-config.json", json.loads(config.model_dump_json()))
-    write_json(OUT / "request.json", json.loads(request.model_dump_json()))
     print(json.dumps(summary, indent=2))
 
 
@@ -544,7 +648,7 @@ def train(_args) -> None:
 def resume(_args) -> None:
     from safetensors.torch import load_file
 
-    run_training("run_b", resume_from="run_a/checkpoint-20")
+    run_training("run_b", resume_from=("run_a", 20))
     a = {r["step"]: r for r in map(json.loads, (EVIDENCE / "run_a-metrics.jsonl").read_text().splitlines())}
     b = {r["step"]: r for r in map(json.loads, (EVIDENCE / "run_b-metrics.jsonl").read_text().splitlines())}
     steps = sorted(s for s in b if "loss" in b[s] and "loss" in a.get(s, {}))
@@ -567,11 +671,11 @@ def resume(_args) -> None:
     print(json.dumps(report, indent=2))
 
 
-def generate(model, tokenizer, row: ConversationRow) -> str:
+def generate(model, tokenizer, row: ConversationRow, template_kwargs: dict) -> str:
     import torch
 
     last_user = max(i for i, m in enumerate(row.messages) if m.role == "user")
-    prompt = render(tokenizer, row, last_user + 1, generation_prompt=True)
+    prompt = render(tokenizer, row, template_kwargs, last_user + 1, generation_prompt=True)
     inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
     with torch.no_grad():
         out = model.generate(**inputs, max_new_tokens=64, do_sample=False, temperature=None, top_p=None)
@@ -583,7 +687,8 @@ def reload(_args) -> None:
     from unsloth import FastLanguageModel
     from peft import PeftModel
 
-    config = ResolvedSftConfig.model_validate_json((OUT / "resolved-config.json").read_text())
+    config = pinned_config("run_a")
+    template_kwargs = template_arguments(config.recipe)
     adapter = OUT / "run_a" / "adapter"
     adapter_config = json.loads((adapter / "adapter_config.json").read_text())
     model, tokenizer = load_model(config)
@@ -593,9 +698,9 @@ def reload(_args) -> None:
     results = []
     for row in rows:
         expected = row.messages[-1].content
-        tuned = generate(model, tokenizer, row)
+        tuned = generate(model, tokenizer, row, template_kwargs)
         with model.disable_adapter():
-            base = generate(model, tokenizer, row)
+            base = generate(model, tokenizer, row, template_kwargs)
         parse = lambda text: json.loads(text) if text.startswith("{") else text
         def matches(text):
             try:
@@ -604,12 +709,14 @@ def reload(_args) -> None:
                 return False
         results.append({"row_id": row.row_id, "expected": expected, "tuned": tuned, "base": base,
                         "tuned_matches": matches(tuned), "base_matches": matches(base)})
-    prompt_text = render(tokenizer, rows[0], max(i for i, m in enumerate(rows[0].messages) if m.role == "user") + 1,
-                         generation_prompt=True)
+    last_user = max(i for i, m in enumerate(rows[0].messages) if m.role == "user")
+    prompt_text = render(tokenizer, rows[0], template_kwargs, last_user + 1, generation_prompt=True)
     report = {
         "adapter_config_base_model": adapter_config.get("base_model_name_or_path"),
         "adapter_config_revision": adapter_config.get("revision"),
         "loaded_base_revision": config.recipe.base_model.revision,
+        "config_sha256": config.config_sha256,
+        "template_kwargs": template_kwargs,
         "rows": len(results),
         "tuned_exact_match": sum(r["tuned_matches"] for r in results),
         "base_exact_match": sum(r["base_matches"] for r in results),
@@ -629,34 +736,17 @@ def reload(_args) -> None:
 # ==================== manifests from real files ====================
 
 
-def file_refs(directory: Path, include) -> list[ArtifactFile]:
-    files = []
-    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
-        rel = path.relative_to(directory).as_posix()
-        if include(rel):
-            files.append(ArtifactFile(path=rel, artifact=ArtifactRef.from_bytes(path.read_bytes())))
-    return files
-
-
 def manifests(_args) -> None:
-    config = ResolvedSftConfig.model_validate_json((OUT / "resolved-config.json").read_text())
-    runtime = runtime_fingerprint()
+    config, runtime = pinned_config("run_a"), pinned_runtime("run_a")
+    worker = runtime_fingerprint()
     summary = json.loads((EVIDENCE / "run_a-summary.json").read_text())
     reload_report = json.loads((EVIDENCE / "reload.json").read_text())
     out = {"runtime": json.loads(runtime.model_dump_json())}
     for step in (10, 20, 30):
-        ckpt_dir = OUT / "run_a" / f"checkpoint-{step}"
-        state = json.loads((ckpt_dir / "trainer_state.json").read_text())
-        manifest = CheckpointManifest(
-            schema_version=1, checkpoint_id=f"run_a-checkpoint-{step}", run_id="run_a", attempt_id="run_a-1",
-            global_step=step, epoch=state["epoch"],
-            created_at=datetime.fromtimestamp((ckpt_dir / "trainer_state.json").stat().st_mtime, UTC),
-            kind="resumable", config_sha256=config.config_sha256, train_dataset=config.train_dataset,
-            runtime=runtime, files=tuple(file_refs(ckpt_dir, lambda rel: True)),
-        )
+        manifest = checkpoint_manifest("run_a", step)
         write_json(EVIDENCE / f"checkpoint-{step}.manifest.json", json.loads(manifest.model_dump_json()))
         out[f"checkpoint_{step}_files"] = [f.path for f in manifest.files]
-        out[f"checkpoint_{step}_can_resume"] = can_resume(manifest, config, runtime)
+        out[f"checkpoint_{step}_can_resume"] = can_resume(manifest, config, worker)
     tokenizer_files = {"tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja"}
     artifact = ModelArtifactManifest.model_validate_json(json.dumps({
         "schema_version": 1, "artifact_id": "art_mf003a_run_a", "kind": "lora_adapter",

@@ -7,7 +7,7 @@
   "epoch": 1.0,
   "created_at": "2026-11-28T10:32:00Z",
   "kind": "resumable",
-  "config_sha256": "6332736ef05ca3a1c3ab6d1d947cc22ec49c28f7a214bbe21b7d896467bfd85d",
+  "config_sha256": "ded4ca7b1bf0053696d2b1eeb1e8de5cba8cc776efcd3688de2dd161e61fbcc8",
   "train_dataset": {
     "dataset_id": "ds_support",
     "version_id": "dsv_support_1",
