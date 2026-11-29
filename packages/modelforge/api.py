@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -16,8 +17,10 @@ from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
 from .job_api import job_router
 from .job_ledger import JobLedger
+from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
+from .sft_jobs import SftCoordinator, TrainingSetup
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,7 +32,7 @@ class HealthResponse(BaseModel):
 
 def create_app(
     web_dist: Path | None = None, *, dataset_imports: DatasetImportService | None = None,
-    jobs: CpuJobCoordinator | None = None,
+    jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
@@ -44,8 +47,9 @@ def create_app(
         app.state.dataset_imports = dataset_imports
         app.include_router(dataset_import_router)
 
-    if jobs is not None:
+    if jobs is not None and training is not None:
         app.state.job_coordinator = jobs
+        app.state.training = training
         app.include_router(job_router)
 
     if web_dist is not None:
@@ -57,12 +61,22 @@ def create_app(
 
 
 def local_app() -> FastAPI:
+    # MF-006b PR 4 adds the Unsloth stages. Until then, nothing can start training.
+    return build_local_app(None)
+
+
+def build_local_app(setup: TrainingSetup | None) -> FastAPI:
     web_dist = os.environ.get("MODELFORGE_WEB_DIST")
     data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
     dataset_store = DatasetStore(data_dir)
     service = LocalDatasetImportService(dataset_store)
     ledger = JobLedger(dataset_store.artifacts)
     jobs = CpuJobCoordinator(ledger)
+    # Training needs POSIX locks and process groups, so Windows uses it through WSL2.
+    host = LocalAttemptHost(
+        dataset_store.artifacts.root, setup.command if setup is not None else None,
+    ) if os.name == "posix" else None
+    training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
 
     def discard_abandoned_staging() -> None:
         try:
@@ -79,15 +93,18 @@ def local_app() -> FastAPI:
             await run_in_threadpool(discard_abandoned_staging)
             await run_in_threadpool(ledger.interrupt_active)
             await service.resume_pending()
-            runner = jobs.start()
+            runner, trainer = jobs.start(), training.start()
             try:
                 yield
             finally:
                 jobs.stop()
+                # Training keeps running after this. The next controller reconnects to it.
+                training.stop()
                 try:
-                    await runner
+                    await asyncio.gather(runner, trainer)
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
                     await service.finish_pending()
 
-    return create_app(Path(web_dist) if web_dist else None, dataset_imports=service, jobs=jobs, lifespan=lifespan)
+    return create_app(Path(web_dist) if web_dist else None, dataset_imports=service, jobs=jobs, training=training,
+                      lifespan=lifespan)

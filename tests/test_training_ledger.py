@@ -1,0 +1,557 @@
+"""Journal, file, and lock rules for training attempts, without running a supervisor."""
+
+import io
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Timer
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
+from modelforge.dataset_contracts import ArtifactRef
+from modelforge.job_ledger import Attempt, JobError, JobLedger
+from modelforge.local_attempt_host import JournalError, LocalAttemptHost, worker_environment
+from modelforge.process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
+from modelforge.run_contracts import PreflightReport, SftJobRequest
+from modelforge.training_contracts import (
+    ArtifactFile,
+    LogLine,
+    MetricPoint,
+    ModelArtifactManifest,
+    ModelRecipe,
+    RunError,
+    finalize_precision,
+    resolve_sft_request,
+    validate_run_events,
+)
+from modelforge.worker_protocol import (
+    AttemptFailed,
+    AttemptSpec,
+    ModelSaved,
+    PreflightOutcome,
+    PreflightReported,
+    StateEntered,
+    UnsafeFileError,
+    ValuesPinned,
+    WorkerMessage,
+    measure_files,
+    open_worker_file,
+    write_new,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "fixtures" / "training"
+MODEL = ModelArtifactManifest.model_validate_json((FIXTURES / "model-artifact.json").read_bytes())
+RECIPE = ModelRecipe.model_validate_json((FIXTURES / "recipe-llama32-1b-qlora.json").read_bytes())
+REQUEST = SftJobRequest.model_validate_json(json.dumps(
+    {"kind": "sft", "sft": json.loads((FIXTURES / "sft-request-full.json").read_text())}))
+DRAFT = resolve_sft_request(REQUEST.sft, {RECIPE.recipe_id: RECIPE})
+CONFIG = finalize_precision(DRAFT, "bf16")
+RUNTIME = MODEL.runtime
+LOST = RunError(code="worker_disconnected", message="Lost.", retryable=True)
+START = datetime(2026, 11, 29, tzinfo=UTC)
+
+
+class JournalTests(TestCase):
+    def setUp(self):
+        self.store = ArtifactStore(Path(self.enterContext(TemporaryDirectory())))
+        self.ledger = JobLedger(self.store)
+        self.ledger.migrate()
+        self.run_id = self.ledger.submit(REQUEST, "run", DRAFT).run_id
+        self.claim()
+
+    def claim(self):
+        self.assertTrue(self.ledger.claim_training())
+        (self.attempt,) = [a for a in self.ledger.training_attempts() if a.active]
+        self.number = 0
+
+    def message(self, body, number=None, **changes):
+        return WorkerMessage(**{
+            "schema_version": 1, "attempt_id": self.attempt.attempt_id, "fence": self.attempt.fence,
+            "number": number or self.number + 1, "at": START + timedelta(seconds=number or self.number + 1),
+            "body": body, **changes,
+        })
+
+    def apply(self, body, **changes):
+        message = self.message(body, **changes)
+        self.ledger.apply(self.attempt, message)
+        self.number = message.number
+        return message
+
+    def put(self, document):
+        ref = self.store.put(io.BytesIO(document.model_dump_json().encode()))
+        return ArtifactFile(path="document.json", artifact=ref)
+
+    def preflight(self, passed=True, **changes):
+        issues = {} if passed else {"worker_issues": ({"code": "gpu_busy", "message": "Busy."},)}
+        report = PreflightReport.model_validate_json(json.dumps({
+            "schema_version": 1, "run_id": self.run_id, "attempt_id": self.attempt.attempt_id,
+            "created_at": START.isoformat(), "passed": passed, **issues, **changes,
+        }))
+        return PreflightReported(report=self.put(report))
+
+    def model(self, **changes):
+        manifest = MODEL.model_copy(update={
+            "run_id": self.run_id, "attempt_id": self.attempt.attempt_id, "resolved_config": CONFIG, **changes})
+        return ModelSaved(manifest=self.put(manifest))
+
+    def snapshot(self):
+        with closing(sqlite3.connect(self.ledger.database_path)) as db:
+            return list(db.iterdump())
+
+    def assert_refused(self, body, code="journal_invalid", **changes):
+        before = self.snapshot()
+        with self.assertRaises(JobError) as refused:
+            self.ledger.apply(self.attempt, self.message(body, **changes))
+        self.assertEqual(refused.exception.code, code)
+        self.assertEqual(self.snapshot(), before)
+
+    def to_finalizing(self):
+        for body in (self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME),
+                     StateEntered(state="running"), StateEntered(state="finalizing")):
+            self.apply(body)
+
+    def test_messages_are_saved_once_in_order_with_their_own_times(self):
+        saved = [self.apply(body) for body in (
+            self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME), StateEntered(state="running"),
+            MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0), StateEntered(state="finalizing"), self.model(),
+        )]
+        run, after = self.ledger.get(self.run_id), self.snapshot()
+        self.assertEqual(run.state, "succeeded")
+        self.assertGreater(run.updated_at, START + timedelta(seconds=10))
+        events = self.ledger.events(self.run_id, 0, 100).events
+        self.assertEqual(validate_run_events(events), "succeeded")
+        self.assertEqual([event.at for event in events[2:]], [m.at for m in saved] + [saved[-1].at])
+
+        for message in saved:
+            self.ledger.apply(self.attempt, message)
+        self.assertEqual(self.snapshot(), after)
+        changed = LogLine(type="log", stream="system", text="changed")
+        for number in range(1, 7):
+            self.assert_refused(changed, number=number)
+        self.assert_refused(changed, number=8)
+        self.assert_refused(changed, "stale_attempt", number=7)
+
+    def test_every_message_needs_the_current_attempt_and_fence(self):
+        old = self.attempt
+        log = LogLine(type="log", stream="system", text="old")
+        for changes in ({"attempt_id": "other"}, {"fence": "other"}):
+            self.assert_refused(log, "stale_attempt", **changes)
+        self.ledger.interrupt(old, LOST)
+        bodies = (
+            log, self.preflight(), ValuesPinned(config=CONFIG, runtime=RUNTIME), StateEntered(state="running"),
+            MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0), self.model(), AttemptFailed(error=LOST),
+        )
+        self.ledger.retry(self.run_id)
+        self.claim()
+        current, before = self.attempt, self.snapshot()
+        mixed = type(old)(**{**vars(current), "fence": old.fence})
+        for owner in (old, mixed):
+            for body in bodies:
+                message = WorkerMessage(
+                    schema_version=1, attempt_id=owner.attempt_id, fence=owner.fence, number=1, at=START, body=body)
+                with self.subTest(owner=owner.attempt_id == current.attempt_id, body=body.type):
+                    with self.assertRaises(JobError) as refused:
+                        self.ledger.apply(owner, message)
+                    self.assertEqual(refused.exception.code, "stale_attempt")
+            for change in (self.ledger.interrupt, self.ledger.fail):
+                with self.assertRaises(JobError):
+                    change(owner, LOST)
+            for change in (lambda: self.ledger.mark_launched(owner, "x"), lambda: self.ledger.training_config(owner)):
+                with self.assertRaises(JobError):
+                    change()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_preflight_and_saved_values_must_come_before_training(self):
+        values = ValuesPinned(config=CONFIG, runtime=RUNTIME)
+        metric = MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0)
+        for body in (values, StateEntered(state="running"), StateEntered(state="finalizing"), metric, self.model()):
+            self.assert_refused(body)
+        self.apply(self.preflight())
+        for body in (self.preflight(), StateEntered(state="running"), metric):
+            self.assert_refused(body)
+        self.apply(values)
+        for body in (values, StateEntered(state="finalizing"), metric, self.model()):
+            self.assert_refused(body)
+        self.apply(StateEntered(state="running"))
+        for body in (self.preflight(), values, StateEntered(state="running"), self.model()):
+            self.assert_refused(body)
+        self.apply(metric)
+
+    def test_values_are_not_saved_after_a_failed_preflight(self):
+        self.apply(self.preflight(passed=False))
+        self.assert_refused(ValuesPinned(config=CONFIG, runtime=RUNTIME))
+
+    def test_saved_values_must_match_the_run(self):
+        self.apply(self.preflight())
+        other = resolve_sft_request(REQUEST.sft.model_copy(update={
+            "settings": REQUEST.sft.settings.model_copy(update={"seed": 99})}), {RECIPE.recipe_id: RECIPE})
+        for config, runtime in (
+            (DRAFT, RUNTIME), (finalize_precision(other, "bf16"), RUNTIME),
+            (CONFIG, RUNTIME.model_copy(update={"runtime_id": "other"})),
+        ):
+            self.assert_refused(ValuesPinned(config=config, runtime=runtime))
+        self.apply(ValuesPinned(config=CONFIG, runtime=RUNTIME))
+
+        self.ledger.interrupt(self.attempt, LOST)
+        self.ledger.retry(self.run_id)
+        self.claim()
+        self.assertEqual(self.ledger.training_config(self.attempt), CONFIG)
+        self.apply(self.preflight())
+        self.assert_refused(ValuesPinned(config=finalize_precision(DRAFT, "fp16"), runtime=RUNTIME))
+        # Another worker can have another runtime. That matters only when resuming from a checkpoint.
+        self.apply(ValuesPinned(config=CONFIG, runtime=RUNTIME.model_copy(update={"driver_version": "new"})))
+
+    def test_reports_and_models_must_belong_to_the_attempt(self):
+        for changes in ({"run_id": "other"}, {"attempt_id": "other"}):
+            before = self.snapshot()
+            with self.assertRaises(ArtifactIntegrityError):
+                self.ledger.apply(self.attempt, self.message(self.preflight(**changes)))
+            self.assertEqual(self.snapshot(), before)
+        self.to_finalizing()
+        for changes in (
+            {"run_id": "other"}, {"attempt_id": "other"}, {"runtime": RUNTIME.model_copy(update={"gpu_name": "other"})},
+            {"resolved_config": finalize_precision(DRAFT, "fp16")},
+        ):
+            with self.subTest(changes=list(changes)):
+                self.assert_refused(self.model(**changes), "artifact_invalid")
+        invalid = ArtifactFile(path="x", artifact=self.store.put(io.BytesIO(b"{}")))
+        self.assert_refused(ModelSaved(manifest=invalid), "artifact_invalid")
+
+    def test_a_failed_save_keeps_nothing_and_can_be_repeated(self):
+        self.to_finalizing()
+        message, before = self.message(self.model()), self.snapshot()
+        for number, trigger in enumerate((
+            "AFTER INSERT ON run_events", "AFTER UPDATE OF artifact_json ON runs",
+            "AFTER UPDATE OF state ON runs WHEN NEW.state = 'succeeded'",
+            "AFTER UPDATE OF journal_position ON run_attempts",
+        )):
+            name = f"injected_{number}"
+            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                event, _, condition = trigger.partition(" WHEN ")
+                db.execute(f"CREATE TRIGGER {name} {event} {'WHEN ' + condition if condition else ''} "
+                           "BEGIN SELECT RAISE(FAIL, 'injected'); END")
+            with self.subTest(trigger), self.assertRaisesRegex(sqlite3.IntegrityError, "injected"):
+                self.ledger.apply(self.attempt, message)
+            with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                db.execute(f"DROP TRIGGER {name}")
+            self.assertEqual(self.snapshot(), before)
+        self.ledger.apply(self.attempt, message)
+        self.assertEqual(self.ledger.get(self.run_id).state, "succeeded")
+
+    def test_a_final_error_interrupts_or_fails_the_run(self):
+        self.apply(AttemptFailed(error=LOST))
+        self.assertEqual(self.ledger.get(self.run_id).state, "interrupted")
+        self.ledger.retry(self.run_id)
+        self.claim()
+        self.apply(AttemptFailed(error=RunError(code="out_of_memory", message="Full.", retryable=False)))
+        self.assertEqual(self.ledger.get(self.run_id).state, "failed")
+
+    def test_cpu_methods_cannot_change_training(self):
+        attempt = Attempt(self.attempt.run_id, self.attempt.attempt_id, self.attempt.fence, 1)
+        before = self.snapshot()
+        for change in (
+            lambda: self.ledger.advance(attempt, "running"),
+            lambda: self.ledger.log(attempt, "key", LogLine(type="log", stream="system", text="x")),
+            lambda: self.ledger.finalize(attempt, ArtifactRef.from_bytes(b"x")),
+        ):
+            with self.assertRaises(JobError) as refused:
+                change()
+            self.assertEqual(refused.exception.code, "invalid_transition")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_one_attempt_can_be_claimed_or_unreleased(self):
+        second = self.ledger.submit(REQUEST, "second", DRAFT)
+        self.assertFalse(self.ledger.claim_training())
+        self.ledger.mark_launched(self.attempt, "local")
+        launched = self.ledger.attempt(self.run_id, self.attempt.attempt_id).launched_at
+        self.ledger.mark_launched(self.attempt, "local")
+        self.assertEqual(self.ledger.attempt(self.run_id, self.attempt.attempt_id).launched_at, launched)
+        self.ledger.cancel(self.run_id)
+        self.assertFalse(self.ledger.claim_training())
+        (leftover,) = self.ledger.training_attempts()
+        self.assertEqual((leftover.active, leftover.fence), (False, ""))
+        self.ledger.mark_released(self.attempt.attempt_id)
+        released = self.ledger.attempt(self.run_id, self.attempt.attempt_id).released_at
+        self.ledger.mark_released(self.attempt.attempt_id)
+        self.assertEqual(self.ledger.attempt(self.run_id, self.attempt.attempt_id).released_at, released)
+        self.assertTrue(self.ledger.claim_training())
+        self.assertEqual(self.ledger.get(second.run_id).state, "validating")
+
+    def test_training_needs_a_saved_config_to_be_queued(self):
+        with self.assertRaises(JobError) as refused:
+            self.ledger.submit(REQUEST, "no config")
+        self.assertEqual(refused.exception.code, "training_unavailable")
+        # The saved config is used, whatever the request says now.
+        self.assertEqual(self.ledger.training_config(self.attempt), DRAFT)
+
+    def test_a_passing_preflight_needs_its_measurements(self):
+        with self.assertRaises(ValueError):
+            PreflightOutcome()
+        PreflightOutcome(runtime=RUNTIME, precision="bf16")
+
+
+@skipUnless(os.name == "posix", "training needs POSIX locks and process groups")
+class HostTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.host = LocalAttemptHost(self.root)
+        self.store = ArtifactStore(self.root)
+        ref = self.store.put(io.BytesIO(b"rows"))
+        files = (ArtifactFile(path="inputs/train/0.jsonl", artifact=ref),)
+        self.spec = AttemptSpec(
+            schema_version=1, run_id="run", attempt_id="attempt", fence="fence", config=DRAFT, train=files,
+            validation=(ArtifactFile(path="inputs/validation/0.jsonl", artifact=ref),),
+        )
+        self.folder = self.root / "attempts" / "attempt"
+
+    def prepare(self):
+        self.host.prepare(self.spec, self.store.open)
+
+    def line(self, number, text="x"):
+        return WorkerMessage(
+            schema_version=1, attempt_id="attempt", fence="fence", number=number, at=START,
+            body=LogLine(type="log", stream="system", text=text),
+        ).model_dump_json().encode() + b"\n"
+
+    def test_prepared_inputs_are_private_copies_and_appear_all_at_once(self):
+        calls = []
+
+        def fail_second(ref):
+            calls.append(ref)
+            if len(calls) == 2:
+                raise OSError("stopped")
+            return self.store.open(ref)
+
+        with self.assertRaises(OSError):
+            self.host.prepare(self.spec, fail_second)
+        self.assertFalse(self.folder.exists())
+        self.prepare()
+        copied = self.folder / "inputs/train/0.jsonl"
+        self.assertEqual((copied.read_bytes(), copied.stat().st_nlink), (b"rows", 1))
+        copied.write_bytes(b"changed")
+        self.prepare()
+        self.assertEqual(copied.read_bytes(), b"changed")
+        with self.store.open(self.spec.train[0].artifact) as stored:
+            self.assertEqual(stored.read(), b"rows")
+        self.assertEqual([path.name for path in (self.root / "attempts").iterdir()], ["attempt"])
+
+    def test_process_state_comes_from_locks_and_the_start_record(self):
+        self.prepare()
+        self.assertEqual(self.host.probe("attempt"), "not_started")
+        supervisor = try_lock(self.folder / "supervisor.lock")
+        self.assertEqual(self.host.probe("attempt"), "running")
+        attempt = try_lock(self.folder / "attempt.lock")
+        self.assertEqual(self.host.probe("attempt"), "running")
+        write_new(self.folder / "started.json", b"{}")
+        os.close(supervisor)
+        self.assertEqual(self.host.probe("attempt"), "orphaned")
+        os.close(attempt)
+        self.assertEqual(self.host.probe("attempt"), "exited")
+
+    def test_a_start_during_a_probe_is_never_mistaken_for_an_exit(self):
+        # Run a whole start just before each lock check. It must never look exited or orphaned.
+        for before in ("attempt.lock", "supervisor.lock"):
+            with self.subTest(before=before), TemporaryDirectory() as directory:
+                host = LocalAttemptHost(Path(directory))
+                folder = Path(directory) / "attempts" / "attempt"
+                folder.mkdir(parents=True)
+                held = []
+
+                def check(path):
+                    if path.name == before and not held:
+                        held.extend((try_lock(folder / "supervisor.lock"), try_lock(folder / "attempt.lock")))
+                        write_new(folder / "started.json", b"{}")
+                    return is_locked(path)
+
+                with patch("modelforge.local_attempt_host.is_locked", check):
+                    self.assertEqual(host.probe("attempt"), "running")
+                for descriptor in held:
+                    os.close(descriptor)
+
+    def test_a_start_after_both_lock_checks_is_never_mistaken_for_an_exit(self):
+        self.prepare()
+        held, real = [], is_locked
+
+        def check(path):
+            result = real(path)
+            if path.name == "supervisor.lock" and not held:
+                held.extend((try_lock(self.folder / "supervisor.lock"), try_lock(self.folder / "attempt.lock")))
+                write_new(self.folder / "started.json", b"{}")
+            return result
+
+        with patch("modelforge.local_attempt_host.is_locked", check):
+            self.assertEqual(self.host.probe("attempt"), "not_started")
+        for descriptor in held:
+            os.close(descriptor)
+
+    def test_a_saved_process_id_is_never_signalled(self):
+        # Review finding: the ID could belong to another process by the time the signal is sent.
+        self.prepare()
+        write_new(self.folder / "started.json", b'{"pid": 4242}')
+        held = try_lock(self.folder / "attempt.lock")
+        with patch("os.killpg") as group, patch("os.kill") as single:
+            self.host.kill("attempt")
+            self.host.kill("attempt")
+            group.assert_not_called()
+            single.assert_not_called()
+        self.assertTrue((self.folder / "kill").exists())
+        os.close(held)
+
+    def test_only_an_uncollected_launched_process_is_signalled(self):
+        self.prepare()
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.host._launched["attempt"] = process
+        self.host.kill_launched("other")
+        self.assertIsNone(process.poll())
+        self.host.kill_launched("attempt")
+        self.assertFalse((self.folder / "kill").exists())
+        self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+        with patch("os.killpg") as group:
+            self.host.kill_launched("attempt")
+            group.assert_not_called()
+
+        # It can exit after the check, but its ID can't be reused until it's collected.
+        exited = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True)
+        self.host._launched["attempt"] = exited
+        for error in (ProcessLookupError, PermissionError):
+            with patch.object(exited, "poll", return_value=None), patch("os.killpg", side_effect=error):
+                self.host.kill_launched("attempt")
+        exited.wait(timeout=5)
+
+    def test_cleanup_never_follows_a_linked_attempt_folder(self):
+        # This could have removed folders outside the data directory.
+        outside = self.root / "outside"
+        for name in ("inputs", "outbox"):
+            (outside / name).mkdir(parents=True)
+        self.folder.parent.mkdir()
+        self.folder.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.host.attempts_to_clean(), set())
+        self.host.discard_files("attempt")
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["inputs", "outbox"])
+
+        self.folder.unlink()
+        self.folder.parent.rmdir()
+        (self.root / "elsewhere/attempt/inputs").mkdir(parents=True)
+        self.folder.parent.symlink_to(self.root / "elsewhere", target_is_directory=True)
+        self.host.discard_files("attempt")
+        self.assertTrue((self.root / "elsewhere/attempt/inputs").exists())
+
+        # A linked folder inside a real attempt isn't followed either.
+        self.folder.parent.unlink()
+        self.folder.mkdir(parents=True)
+        (self.folder / "inputs").symlink_to(outside / "inputs", target_is_directory=True)
+        (outside / "inputs" / "kept").touch()
+        self.host.discard_files("attempt")
+        self.assertTrue((outside / "inputs" / "kept").exists())
+
+    def test_a_running_process_is_still_tracked_after_its_files_are_removed(self):
+        self.prepare()
+        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.host._launched["attempt"] = process
+        self.host.discard_files("attempt")
+        self.assertTrue(self.host.is_starting("attempt"))
+        process.communicate()
+        self.host.discard_files("attempt")
+        self.assertEqual(self.host._launched, {})
+
+    def test_journal_reading_continues_rereads_and_finds_problems(self):
+        self.assertEqual(list(self.host.read_messages("attempt", 0)), [])
+        self.prepare()
+        journal = self.folder / "journal.jsonl"
+        journal.write_bytes(self.line(1) + self.line(2) + self.line(3)[:20])
+
+        def numbers(after):
+            return [message.number for message in self.host.read_messages("attempt", after)]
+
+        self.assertEqual(numbers(0), [1, 2])
+        self.assertEqual(numbers(2), [])
+        journal.write_bytes(self.line(1) + self.line(2) + self.line(3))
+        self.assertEqual(numbers(2), [3])
+        # If saving failed, the ledger asks for the same messages again.
+        self.assertEqual(numbers(1), [2, 3])
+        self.assertEqual([m.number for m in LocalAttemptHost(self.root).read_messages("attempt", 2)], [3])
+        for bad in (b"not json\n", self.line(3), self.line(5)):
+            journal.write_bytes(self.line(1) + self.line(2) + self.line(3) + bad)
+            for _ in range(2):
+                with self.assertRaises(JournalError):
+                    numbers(3)
+        with patch("modelforge.local_attempt_host._MAX_MESSAGE_BYTES", 10), self.assertRaises(JournalError):
+            list(LocalAttemptHost(self.root).read_messages("attempt", 0))
+
+    def test_worker_files_cannot_be_links_or_outside_the_folder(self):
+        folder, outside = self.root / "folder", self.root / "outside"
+        (folder / "inner").mkdir(parents=True)
+        outside.mkdir()
+        (outside / "secret").write_text("secret")
+        (folder / "inner" / "file").write_text("ok")
+        with open_worker_file(folder, "inner/file") as stream:
+            self.assertEqual(stream.read(), b"ok")
+        (folder / "file-link").symlink_to(outside / "secret")
+        (folder / "folder-link").symlink_to(outside, target_is_directory=True)
+        (self.root / "root-link").symlink_to(folder, target_is_directory=True)
+        os.mkfifo(folder / "pipe")
+        for base, path in (
+            (folder, "file-link"), (folder, "folder-link/secret"), (folder, "../outside/secret"), (folder, "missing"),
+            (folder, "inner"), (folder, "pipe"), (folder, "/etc/hosts"), (folder, ""), (folder, "inner//file"),
+            (folder, "inner/file/x"), (self.root / "root-link", "inner/file"),
+        ):
+            with self.subTest(path=path), self.assertRaises(UnsafeFileError):
+                open_worker_file(base, path).close()
+        with self.assertRaises(UnsafeFileError):
+            measure_files(folder)
+
+    def test_new_files_are_complete_and_never_replace_others(self):
+        path = self.root / "file"
+        write_new(path, b"first")
+        with self.assertRaises(FileExistsError):
+            write_new(path, b"second")
+        self.assertEqual(path.read_bytes(), b"first")
+        self.assertEqual([item.name for item in self.root.glob(".file*")], [])
+
+    def test_a_lock_is_held_until_every_process_that_inherited_it_exits(self):
+        path = self.root / "lock"
+        self.assertFalse(is_locked(path))
+        held = try_lock(path)
+        self.assertIsNone(try_lock(path))
+        self.assertIsNone(wait_for_lock(path, 0.1))
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, pass_fds=(held,))
+        unrelated = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        os.close(held)
+        self.assertTrue(is_locked(path))
+        child.communicate()
+        self.assertFalse(is_locked(path))
+        os.close(wait_for_lock(path, 1))
+        unrelated.communicate()
+
+    def test_waiting_for_a_lock_outlasts_a_brief_check(self):
+        path = self.root / "lock"
+        held = try_lock(path)
+        timer = Timer(0.3, os.close, (held,))
+        timer.start()
+        taken = wait_for_lock(path, 5)
+        timer.join()
+        self.assertIsNotNone(taken)
+        os.close(taken)
+
+    def test_the_gpu_lock_is_outside_every_data_directory(self):
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")}):
+            self.assertEqual(gpu_lock_path(), self.root / "state" / "modelforge" / "gpu-0.lock")
+        with patch.dict(os.environ, {"XDG_STATE_HOME": ""}), patch("pathlib.Path.home", return_value=self.root):
+            self.assertEqual(gpu_lock_path(), self.root / ".local/state/modelforge/gpu-0.lock")
+
+    def test_only_listed_variables_reach_the_worker(self):
+        with patch.dict(os.environ, {"PATH": "/bin", "HTTPS_PROXY": "http://user:pass@proxy", "HF_TOKEN": "x",
+                                     "PYTHONPATH": "/x", "CC": "cc"}, clear=True):
+            self.assertEqual(worker_environment(), {
+                "PATH": "/bin", "CC": "cc", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
+                "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1",
+            })

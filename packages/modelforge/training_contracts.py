@@ -938,6 +938,18 @@ class ReloadVerification(_Contract):
     output_sha256: Sha256Digest
 
 
+def check_model_files(files: tuple[ArtifactFile, ...]) -> None:
+    """Require a complete adapter without any training state."""
+    paths = _check_unique_paths(files)
+    if missing := ADAPTER_FILES - paths:
+        raise ValueError(f"Adapter artifact is missing: {sorted(missing)}")
+    for path in paths:
+        *directories, name = path.split("/")
+        nested_checkpoint = any(part.startswith("checkpoint-") for part in directories)
+        if nested_checkpoint or name in TRAINER_STATE_FILES or name.startswith("rng_state"):
+            raise ValueError(f"Training state does not belong in a model artifact: {path}")
+
+
 class ModelArtifactManifest(_Contract):
     """A ready LoRA adapter, everything needed to load it, and how it was produced."""
 
@@ -959,14 +971,7 @@ class ModelArtifactManifest(_Contract):
 
     @model_validator(mode="after")
     def check_artifact(self) -> Self:
-        paths = _check_unique_paths(self.files)
-        if missing := ADAPTER_FILES - paths:
-            raise ValueError(f"Adapter artifact is missing: {sorted(missing)}")
-        for path in paths:
-            *directories, name = path.split("/")
-            nested_checkpoint = any(part.startswith("checkpoint-") for part in directories)
-            if nested_checkpoint or name in TRAINER_STATE_FILES or name.startswith("rng_state"):
-                raise ValueError(f"Training state does not belong in a model artifact: {path}")
+        check_model_files(self.files)
         if self.resolved_config.precision is None:
             raise ValueError("A trained artifact needs a resolved precision")
         if (self.resolved_config.validation_dataset is None) != (self.metrics.final_eval_loss is None):

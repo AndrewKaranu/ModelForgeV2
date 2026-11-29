@@ -1,0 +1,316 @@
+"""Messages and files shared by the controller, an attempt's supervisor, and its stages.
+
+Each attempt has a private folder. Paths in messages are relative to it and come with
+checksums, so a remote host could send the same messages without sharing a filesystem.
+"""
+
+import errno
+import os
+import stat
+from collections.abc import Iterator
+from hashlib import file_digest, sha256
+from pathlib import Path
+from typing import Annotated, BinaryIO, Literal, Self
+from uuid import uuid4
+
+from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter, model_validator
+
+from .dataset_contracts import ArtifactRef, NonBlank, _Contract
+from .training_contracts import (
+    ArtifactFile,
+    ConfigIssue,
+    LogLine,
+    MetricPoint,
+    Precision,
+    ReloadVerification,
+    ResolvedSftConfig,
+    RunError,
+    RuntimeFingerprint,
+    TrainingMetrics,
+    WorkerIssue,
+)
+
+StageName = Literal["preflight", "train", "verify"]
+
+SPEC = "spec.json"
+STARTED = "started.json"
+CONFIG = "resolved-config.json"
+RUNTIME = "runtime.json"
+JOURNAL = "journal.jsonl"
+HEARTBEAT = "heartbeat.json"
+STOP = "stop"
+# Asks the attempt's guard to kill its own process group.
+KILL = "kill"
+OUTPUT = "worker.log"
+INPUTS = "inputs"
+OUTBOX = "outbox"
+# Only the supervisor holds this lock.
+SUPERVISOR_LOCK = "supervisor.lock"
+# Stages inherit this lock, so it's held until the supervisor and every stage have exited.
+ATTEMPT_LOCK = "attempt.lock"
+# In the outbox.
+PREFLIGHT_REPORT = "preflight.json"
+MODEL = "model"
+MODEL_MANIFEST = "model.manifest.json"
+
+STAGE_CHANNEL = "MODELFORGE_STAGE_CHANNEL"
+
+# How long a launched process has to record its start.
+START_SECONDS = 60.0
+
+
+# ==================== Controller to supervisor ====================
+
+
+class AttemptSpec(_Contract):
+    """Everything a supervisor needs. It's written once, before launch."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    run_id: NonBlank
+    attempt_id: NonBlank
+    fence: NonBlank
+    config: ResolvedSftConfig = Field(
+        description="Precision is unset until one of the run's attempts has saved its config.",
+    )
+    train: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
+    validation: tuple[ArtifactFile, ...] = ()
+
+    @model_validator(mode="after")
+    def check_inputs(self) -> Self:
+        if bool(self.validation) != (self.config.validation_dataset is not None):
+            raise ValueError("Validation files are required exactly when the config has a validation dataset")
+        paths = [file.path for file in (*self.train, *self.validation)]
+        if len(set(paths)) != len(paths):
+            raise ValueError("Input paths must be unique")
+        return self
+
+
+class SupervisorStart(_Contract):
+    """Written once, so an attempt can start only once.
+
+    The process ID is only for people to read. Never send it a signal, because it could
+    belong to another process by then.
+    """
+
+    pid: Annotated[int, Field(gt=1)]
+
+
+class Heartbeat(_Contract):
+    at: AwareDatetime
+
+
+# ==================== Stage to supervisor ====================
+
+
+class PreflightOutcome(_Contract):
+    type: Literal["preflight_outcome"] = "preflight_outcome"
+    worker_issues: tuple[WorkerIssue, ...] = ()
+    dataset_issues: tuple[ConfigIssue, ...] = ()
+    runtime: RuntimeFingerprint | None = None
+    precision: Precision | None = None
+
+    @model_validator(mode="after")
+    def check_outcome(self) -> Self:
+        if self.passed and (self.runtime is None or self.precision is None):
+            raise ValueError("A passing preflight must measure the runtime and precision")
+        return self
+
+    @property
+    def passed(self) -> bool:
+        return not self.worker_issues and not self.dataset_issues
+
+
+class TrainingDone(_Contract):
+    """The adapter is in outbox/model."""
+
+    type: Literal["training_done"] = "training_done"
+    metrics: TrainingMetrics
+
+
+class VerificationDone(_Contract):
+    type: Literal["verification_done"] = "verification_done"
+    verification: ReloadVerification
+
+
+class StageFailed(_Contract):
+    """A typed failure. Its message must be safe to show, so never include exception text."""
+
+    type: Literal["stage_failed"] = "stage_failed"
+    error: RunError
+
+
+StageMessage = Annotated[
+    PreflightOutcome | MetricPoint | LogLine | TrainingDone | VerificationDone | StageFailed,
+    Field(discriminator="type"),
+]
+STAGE_MESSAGE: TypeAdapter[StageMessage] = TypeAdapter(StageMessage)
+
+
+class StageChannel:
+    """How a stage sends messages to its supervisor.
+
+    If the supervisor is gone, sending fails. Let that error end the stage.
+    """
+
+    def __init__(self) -> None:
+        self._pipe = os.fdopen(int(os.environ[STAGE_CHANNEL]), "wb")
+
+    def send(self, message: StageMessage) -> None:
+        self._pipe.write(message.model_dump_json().encode("utf-8") + b"\n")
+        self._pipe.flush()
+
+
+# ==================== Supervisor to controller ====================
+
+
+class PreflightReported(_Contract):
+    type: Literal["preflight_reported"] = "preflight_reported"
+    report: ArtifactFile
+
+
+class ValuesPinned(_Contract):
+    type: Literal["values_pinned"] = "values_pinned"
+    config: ResolvedSftConfig
+    runtime: RuntimeFingerprint
+
+
+class StateEntered(_Contract):
+    type: Literal["state_entered"] = "state_entered"
+    state: Literal["running", "finalizing"]
+
+
+class ModelSaved(_Contract):
+    """The last message of a successful attempt. Paths in the manifest are relative to outbox/model."""
+
+    type: Literal["model_saved"] = "model_saved"
+    manifest: ArtifactFile
+
+
+class AttemptFailed(_Contract):
+    """The last message of a failed attempt. A retryable error interrupts the run instead of failing it."""
+
+    type: Literal["attempt_failed"] = "attempt_failed"
+    error: RunError
+
+
+JournalBody = Annotated[
+    PreflightReported | ValuesPinned | StateEntered | MetricPoint | LogLine | ModelSaved | AttemptFailed,
+    Field(discriminator="type"),
+]
+
+
+class WorkerMessage(_Contract):
+    """One journal line. Numbers start at 1 and increase by 1 for each attempt."""
+
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    attempt_id: NonBlank
+    fence: NonBlank
+    number: PositiveInt
+    at: AwareDatetime
+    body: JournalBody
+
+    @property
+    def key(self) -> str:
+        """Identifies this exact message, so its number can't be reused for another one."""
+        return f"worker:{self.number}:{sha256(self.model_dump_json().encode('utf-8')).hexdigest()}"
+
+
+# ==================== Files ====================
+
+
+class UnsafeFileError(Exception):
+    """A worker file is missing, or is a link or another special file."""
+
+
+def sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_new(path: Path, content: bytes) -> None:
+    """Save a complete file that can't replace another. Raises FileExistsError if it exists."""
+    draft = path.with_name(f".{path.name}.{uuid4().hex}")
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(draft, path)
+    finally:
+        os.unlink(draft)
+    sync_directory(path.parent)
+
+
+def write_latest(path: Path, content: bytes) -> None:
+    """Replace a file that only needs its latest value. It isn't synced to disk."""
+    draft = path.with_name(f".{path.name}.draft")
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(content)
+    os.replace(draft, path)
+
+
+def open_worker_file(folder: Path, relative: str) -> BinaryIO:
+    """Open a regular file inside an attempt folder without following any links."""
+    *parents, name = relative.split("/")
+    if any(part in ("", ".", "..") for part in (*parents, name)):
+        raise UnsafeFileError("The path is not inside the attempt folder")
+    directory = None
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for part in parents:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        # Without O_NONBLOCK, opening a named pipe would wait for a writer.
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except (FileNotFoundError, NotADirectoryError):
+        raise UnsafeFileError("The file is missing or is inside a link") from None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise UnsafeFileError("The file is a link") from None
+        raise
+    finally:
+        if directory is not None:
+            os.close(directory)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise UnsafeFileError("The path is not a regular file")
+    return os.fdopen(descriptor, "rb")
+
+
+def _files(folder: Path, prefix: str = "") -> Iterator[str]:
+    with os.scandir(folder) as entries:
+        for entry in sorted(entries, key=lambda item: item.name):
+            if entry.is_dir(follow_symlinks=False):
+                yield from _files(Path(entry.path), f"{prefix}{entry.name}/")
+            else:
+                # Opening it later refuses links and special files.
+                yield prefix + entry.name
+
+
+def measure_files(folder: Path) -> tuple[ArtifactFile, ...]:
+    """Sync every file in a folder to disk and record its checksum. Links are refused."""
+    measured = []
+    for relative in _files(folder):
+        with open_worker_file(folder, relative) as stream:
+            os.fsync(stream.fileno())
+            digest = file_digest(stream, "sha256").hexdigest()
+            size = os.fstat(stream.fileno()).st_size
+        measured.append(ArtifactFile(path=relative, artifact=ArtifactRef(sha256=digest, size_bytes=size)))
+    for directory in {(folder / file.path).parent for file in measured} | {folder, folder.parent}:
+        sync_directory(directory)
+    return tuple(measured)
+
+
+def read_json_file(folder: Path, name: str) -> bytes | None:
+    """Read a small control file, or return None if it doesn't exist yet."""
+    try:
+        with open_worker_file(folder, name) as stream:
+            return stream.read()
+    except UnsafeFileError:
+        return None
