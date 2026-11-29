@@ -53,9 +53,6 @@ EVIDENCE = OUT / "evidence"
 BASE_REPO = "unsloth/Llama-3.2-1B-Instruct-bnb-4bit"
 BASE_REVISION = "fcecd050a91025151bbf518e41a5577c356efdce"
 RECIPE_ID = "llama-3.2-1b-instruct-qlora"
-# Llama 3.x templates insert today's date unless date_string is given, which would make
-# rendering (and therefore masks and checksums) depend on the wall clock.
-TEMPLATE_KWARGS = {"date_string": "26 Jul 2024"}
 TARGET_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 CREATED_AT = "2026-11-28T00:00:00+00:00"
 RUNTIME_PACKAGES = (
@@ -225,30 +222,31 @@ def hf_tools(row: ConversationRow) -> list[dict] | None:
     return [{"type": "function", "function": t.model_dump(exclude_none=True)} for t in row.tools] or None
 
 
-def render(tokenizer, row: ConversationRow, upto: int | None = None, generation_prompt=False) -> str:
+def render(tokenizer, row: ConversationRow, template_kwargs: dict, upto: int | None = None,
+           generation_prompt=False) -> str:
     messages = hf_messages(row)[:upto]
     return tokenizer.apply_chat_template(messages, tools=hf_tools(row), tokenize=False,
-                                         add_generation_prompt=generation_prompt, **TEMPLATE_KWARGS)
+                                         add_generation_prompt=generation_prompt, **template_kwargs)
 
 
 class TemplateError(Exception):
     pass
 
 
-def encode_row(tokenizer, row: ConversationRow, max_len: int) -> dict:
+def encode_row(tokenizer, row: ConversationRow, max_len: int, template_kwargs: dict) -> dict:
     """Tokenize a row and supervise only assistant messages (content, tool calls, end token).
 
     Spans come from rendering each prefix, so tool results, user, and system text stay
     masked whatever header the template uses for them. Raises TemplateError if the
     template does not render prefixes consistently.
     """
-    full = render(tokenizer, row)
+    full = render(tokenizer, row, template_kwargs)
     spans = []
     for i, message in enumerate(row.messages):
         if message.role != "assistant":
             continue
-        prefix = render(tokenizer, row, i, generation_prompt=True)
-        through = render(tokenizer, row, i + 1)
+        prefix = render(tokenizer, row, template_kwargs, i, generation_prompt=True)
+        through = render(tokenizer, row, template_kwargs, i + 1)
         if not through.startswith(prefix) or not full.startswith(through):
             raise TemplateError(f"{row.row_id}: template is not prefix-stable at message {i}")
         spans.append((len(prefix), len(through)))
@@ -266,10 +264,10 @@ def encode_row(tokenizer, row: ConversationRow, max_len: int) -> dict:
             "row_id": row.row_id, "truncated": truncated, "text": full, "spans": spans}
 
 
-def encode_split(tokenizer, name: str, max_len: int) -> tuple[list[dict], dict]:
+def encode_split(tokenizer, name: str, max_len: int, template_kwargs: dict) -> tuple[list[dict], dict]:
     encoded, dropped = [], []
     for row in load_rows(name):
-        item = encode_row(tokenizer, row, max_len)
+        item = encode_row(tokenizer, row, max_len, template_kwargs)
         if all(label == -100 for label in item["labels"]):
             dropped.append(row.row_id)
             continue
@@ -325,12 +323,15 @@ def recipe_draft(tokenizer, runtime_id: str, status: str = "unverified") -> Mode
     return ModelRecipe.model_validate_json(json.dumps({
         "schema_version": 1,
         "recipe_id": RECIPE_ID,
-        "recipe_version": 1,
+        "recipe_version": 2,
         "status": status,
         "display_name": "Llama 3.2 1B Instruct, QLoRA (8 GB GPU)",
         "base_model": {"repo_id": BASE_REPO, "revision": BASE_REVISION},
         "tokenizer_revision": BASE_REVISION,
         "chat_template_sha256": sha256_text(tokenizer.chat_template),
+        # Llama 3.x templates insert today's date unless date_string is given, which would
+        # make rendering (and therefore masks and checksums) depend on the wall clock.
+        "chat_template_kwargs": {"date_string": "26 Jul 2024"},
         "supports_system_role": True,
         "supports_tools": True,
         "supports_packing": False,
@@ -375,10 +376,11 @@ def inspect(_args) -> None:
     write_json(OUT / "recipe.json", json.loads(recipe.model_dump_json()))
     report = {"chat_template_sha256": recipe.chat_template_sha256,
               "bos_token": tokenizer.bos_token, "eos_token": tokenizer.eos_token,
-              "pad_token": tokenizer.pad_token, "template_kwargs": TEMPLATE_KWARGS}
+              "pad_token": tokenizer.pad_token, "template_kwargs": recipe.chat_template_kwargs}
     examples = []
     for name in ("train", "validation"):
-        encoded, stats = encode_split(tokenizer, name, recipe.defaults.max_seq_length)
+        encoded, stats = encode_split(tokenizer, name, recipe.defaults.max_seq_length,
+                                      recipe.chat_template_kwargs)
         report[name] = stats
         if name == "train":
             report["starts_with_single_bos"] = all(
@@ -428,8 +430,9 @@ def build_trainer(config: ResolvedSftConfig, out_dir: Path, recorder):
         use_gradient_checkpointing="unsloth", random_state=s.seed, max_seq_length=s.max_seq_length,
     )
     columns = ("input_ids", "attention_mask", "labels")
-    train_rows, train_stats = encode_split(tokenizer, "train", s.max_seq_length)
-    eval_rows, _ = encode_split(tokenizer, "validation", s.max_seq_length)
+    template_kwargs = config.recipe.chat_template_kwargs
+    train_rows, train_stats = encode_split(tokenizer, "train", s.max_seq_length, template_kwargs)
+    eval_rows, _ = encode_split(tokenizer, "validation", s.max_seq_length, template_kwargs)
     to_ds = lambda rows: Dataset.from_list([{k: r[k] for k in columns} for r in rows])
     args = TrainingArguments(
         output_dir=str(out_dir), max_steps=s.max_steps or -1, num_train_epochs=s.epochs or 1,
@@ -567,11 +570,11 @@ def resume(_args) -> None:
     print(json.dumps(report, indent=2))
 
 
-def generate(model, tokenizer, row: ConversationRow) -> str:
+def generate(model, tokenizer, row: ConversationRow, template_kwargs: dict) -> str:
     import torch
 
     last_user = max(i for i, m in enumerate(row.messages) if m.role == "user")
-    prompt = render(tokenizer, row, last_user + 1, generation_prompt=True)
+    prompt = render(tokenizer, row, template_kwargs, last_user + 1, generation_prompt=True)
     inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
     with torch.no_grad():
         out = model.generate(**inputs, max_new_tokens=64, do_sample=False, temperature=None, top_p=None)
@@ -584,6 +587,7 @@ def reload(_args) -> None:
     from peft import PeftModel
 
     config = ResolvedSftConfig.model_validate_json((OUT / "resolved-config.json").read_text())
+    template_kwargs = config.recipe.chat_template_kwargs
     adapter = OUT / "run_a" / "adapter"
     adapter_config = json.loads((adapter / "adapter_config.json").read_text())
     model, tokenizer = load_model(config)
@@ -593,9 +597,9 @@ def reload(_args) -> None:
     results = []
     for row in rows:
         expected = row.messages[-1].content
-        tuned = generate(model, tokenizer, row)
+        tuned = generate(model, tokenizer, row, template_kwargs)
         with model.disable_adapter():
-            base = generate(model, tokenizer, row)
+            base = generate(model, tokenizer, row, template_kwargs)
         parse = lambda text: json.loads(text) if text.startswith("{") else text
         def matches(text):
             try:
@@ -604,8 +608,8 @@ def reload(_args) -> None:
                 return False
         results.append({"row_id": row.row_id, "expected": expected, "tuned": tuned, "base": base,
                         "tuned_matches": matches(tuned), "base_matches": matches(base)})
-    prompt_text = render(tokenizer, rows[0], max(i for i, m in enumerate(rows[0].messages) if m.role == "user") + 1,
-                         generation_prompt=True)
+    last_user = max(i for i, m in enumerate(rows[0].messages) if m.role == "user")
+    prompt_text = render(tokenizer, rows[0], template_kwargs, last_user + 1, generation_prompt=True)
     report = {
         "adapter_config_base_model": adapter_config.get("base_model_name_or_path"),
         "adapter_config_revision": adapter_config.get("revision"),

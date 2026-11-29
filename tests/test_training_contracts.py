@@ -13,6 +13,7 @@ from modelforge.training_contracts import (
     CheckpointManifest,
     ModelArtifactManifest,
     ModelRecipe,
+    RESERVED_TEMPLATE_ARGUMENTS,
     ResolvedSftConfig,
     RunEvent,
     RunEventSequenceError,
@@ -141,6 +142,55 @@ class ResolutionTests(TestCase):
     def test_precision_changes_the_fingerprint(self):
         config = self.resolve(load("sft-request-minimal.json"))
         self.assertNotEqual(finalize_precision(config, "bf16").config_sha256, config.config_sha256)
+
+    def resolve_with_template_arguments(self, arguments):
+        raw = {**load("recipe-llama32-1b-qlora.json"), "chat_template_kwargs": arguments}
+        recipe = ModelRecipe.model_validate_json(json.dumps(raw))
+        request = parse_sft_request(json.dumps(load("sft-request-minimal.json")))
+        return finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), "bf16")
+
+    def test_template_arguments_change_the_fingerprint_unless_empty(self):
+        variants = (
+            {}, {"date_string": "26 Jul 2024"}, {"date_string": "27 Jul 2024"},
+            {"flag": True}, {"flag": 1}, {"flag": 1.0}, {"flag": "1"},
+        )
+        configs = [self.resolve_with_template_arguments(arguments) for arguments in variants]
+        self.assertEqual(len({config.config_sha256 for config in configs}), len(variants))
+        for config in configs:
+            with self.subTest(arguments=config.recipe.chat_template_kwargs):
+                self.assertEqual(ResolvedSftConfig.model_validate_json(config.model_dump_json()), config)
+
+        ordered = self.resolve_with_template_arguments({"a": 1, "b": 2})
+        self.assertEqual(ordered.config_sha256, self.resolve_with_template_arguments({"b": 2, "a": 1}).config_sha256)
+
+        # A config saved before the field existed has no such key and keeps its fingerprint.
+        saved = json.loads(configs[0].model_dump_json())
+        del saved["recipe"]["chat_template_kwargs"]
+        self.assertEqual(ResolvedSftConfig.model_validate_json(json.dumps(saved)), configs[0])
+
+    def test_template_arguments_cannot_be_edited_after_resolution(self):
+        raw = load("resolved-config.json")
+        for arguments in ({}, {"date_string": "27 Jul 2024"}):
+            edited = {**raw, "recipe": {**raw["recipe"], "chat_template_kwargs": arguments}}
+            with self.subTest(arguments=arguments), self.assertRaises(ValidationError):
+                ResolvedSftConfig.model_validate_json(json.dumps(edited))
+
+    def test_template_arguments_are_named_scalars(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        for value in (None, [], ["a"], {}, {"nested": True}, float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {"option": value}}))
+        for name in ("", " ", "two words", "1st", "with-dash", "option\n"):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {name: True}}))
+
+    def test_template_arguments_cannot_replace_pinned_or_renderer_inputs(self):
+        raw = load("recipe-llama32-1b-qlora.json")
+        self.assertLessEqual({"chat_template", "messages", "add_generation_prompt", "bos_token"}, RESERVED_TEMPLATE_ARGUMENTS)
+        for name in sorted(RESERVED_TEMPLATE_ARGUMENTS):
+            with self.subTest(name=name), self.assertRaises(ValidationError) as raised:
+                ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {name: "x"}}))
+            self.assertEqual(raised.exception.errors()[0]["type"], "reserved_template_argument")
 
     def test_rejected_fixtures_report_their_expected_issues(self):
         for name in ("sft-request-unknown-field.json", "sft-request-unsupported.json"):
@@ -391,6 +441,13 @@ class CheckpointAndArtifactTests(TestCase):
             "train_dataset": self.resumable.train_dataset.model_copy(update={"version_id": "dsv_support_2"})
         })
         self.assertFalse(can_resume(other_data, self.config, worker))
+
+    def test_resume_requires_the_same_template_arguments(self):
+        recipe = self.config.recipe.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        request = parse_sft_request(text("sft-request-full.json"))
+        changed = finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), self.config.precision)
+        self.assertEqual(changed.settings, self.config.settings)
+        self.assertFalse(can_resume(self.resumable, changed, self.resumable.runtime))
 
     def test_resume_requires_finalized_precision(self):
         recipe = self.config.recipe

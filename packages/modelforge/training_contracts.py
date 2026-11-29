@@ -10,6 +10,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    FiniteFloat,
     NonNegativeFloat,
     NonNegativeInt,
     PositiveFloat,
@@ -171,6 +172,31 @@ class SftSettingsRequest(_Contract):
     keep_checkpoints: PositiveInt | None = None
 
 
+# Names that the renderer sets itself, or that would replace a template, tokenizer, or
+# special token the recipe already pins. These match transformers' apply_chat_template.
+RESERVED_TEMPLATE_ARGUMENTS = frozenset({
+    "conversation", "conversations", "messages", "tools", "documents", "chat_template",
+    "add_generation_prompt", "continue_final_message", "tokenize", "padding", "truncation",
+    "max_length", "return_tensors", "return_dict", "return_assistant_tokens_mask", "tokenizer_kwargs",
+    "bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token",
+    "additional_special_tokens",
+})
+
+
+def _template_argument(name: str) -> str:
+    if name in RESERVED_TEMPLATE_ARGUMENTS:
+        raise PydanticCustomError(
+            "reserved_template_argument", "{name} cannot be a chat template argument", {"name": name},
+        )
+    return name
+
+
+TemplateArgument = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"), AfterValidator(_template_argument),
+]
+TemplateValue = str | bool | int | FiniteFloat
+
+
 class ModelRecipe(_Contract):
     """A tested combination of model, tokenizer, template, runtime, and limits.
 
@@ -185,6 +211,7 @@ class ModelRecipe(_Contract):
     base_model: BaseModelRef
     tokenizer_revision: GitRevision
     chat_template_sha256: Sha256Digest
+    chat_template_kwargs: dict[TemplateArgument, TemplateValue] = Field(default_factory=dict)
     supports_system_role: bool
     supports_tools: bool
     supports_packing: bool
@@ -268,11 +295,13 @@ class ResolvedSftConfig(_Contract):
         """Hash of everything that changes training behavior.
 
         Resolution notes and the request hash are excluded, so an explicit value and the
-        same value taken from the recipe default produce the same fingerprint.
+        same value taken from the recipe default produce the same fingerprint. Empty chat
+        template arguments are also excluded, so configs saved before that field stay valid.
         """
-        return _canonical_sha256(
-            self.model_dump(mode="json", exclude={"config_sha256", "resolutions", "request_sha256"})
-        )
+        payload = self.model_dump(mode="json", exclude={"config_sha256", "resolutions", "request_sha256"})
+        if not payload["recipe"]["chat_template_kwargs"]:
+            del payload["recipe"]["chat_template_kwargs"]
+        return _canonical_sha256(payload)
 
     @model_validator(mode="after")
     def check_consistency(self) -> Self:

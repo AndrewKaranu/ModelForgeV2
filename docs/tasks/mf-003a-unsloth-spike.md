@@ -32,7 +32,7 @@ A small QLoRA SFT run trains on the RTX 3070 Ti with the exact settings resolved
 ## Findings for MF-006b and later tasks
 
 1. **Pin the base revision on every load.** PEFT writes `base_model_name_or_path`, but `revision: null` to `adapter_config.json`. Loading from the adapter folder alone gets whatever the repository's main branch points to. Always load the base at `recipe.base_model.revision`, then attach the adapter.
-2. **Pass template arguments explicitly.** Llama 3.x templates insert today's date unless `date_string` is passed. The spike passes a fixed `date_string`, which keeps masks and checksums stable. Recipes need a place for template arguments. This could be an additive MF-002c field (`chat_template_kwargs`) when MF-006b adopts it.
+2. **Pass template arguments explicitly.** Llama 3.x templates insert today's date unless `date_string` is passed. The spike passes a fixed `date_string`, which keeps masks and checksums stable. Recipes need a place for template arguments. Resolved by [MF-002d](mf-002c-training-contracts.md#chat-template-arguments): recipe version 2 records the same `date_string` in `chat_template_kwargs`, and the spike reads it from there. The evidence above was recorded with version 1 and is unchanged. A CPU test checks that version 2 differs only in its status, version, and these arguments, and that the arguments match [inspect.json](evidence/mf-003a/inspect.json).
 3. **Build masks from rendered prefixes, not from header markers.** Masking by user and assistant markers would leave tool results (`ipython`) supervised. The spike's prefix-render method is template-agnostic and checks itself. Reuse `encode_row` in the worker.
 4. **Tool results are JSON-encoded twice.** The template applies `tojson` to string tool content, so results render as `"{\"status\": …}"`. The model trains and serves the same way, so this is consistent, but MF-006b should decide whether to pass parsed objects.
 5. **Worker prerequisites.** Triton needs a C compiler and `Python.h` at runtime. The runtime uses uv-managed CPython for the headers, so only `build-essential` is a system prerequisite. Both first attempts failed at step 0 without these. Their logs are kept as `failed-run_a-*.log`.
@@ -69,4 +69,3 @@ Checks not run and why:
 Open issues and next action:
 - Codex reviews this PR.
 - MF-006b builds the worker on this runtime, adopting findings 1–4.
-- Decide whether to add `chat_template_kwargs` to the recipe contract.

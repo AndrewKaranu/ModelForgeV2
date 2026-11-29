@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+from itertools import count
 from pathlib import Path
 from unittest import TestCase
 
@@ -46,8 +47,57 @@ class RuntimeRecipeTests(TestCase):
         self.assertTrue(self.recipe.runtime_id.endswith(f"-lock-{lock_hash}"), self.recipe.runtime_id)
 
     def test_recipe_matches_the_one_exercised_on_gpu(self):
+        # The GPU run used recipe version 1 and passed these arguments from a constant in
+        # the spike. Version 2 records them and changes nothing else that affects training.
         exercised = ResolvedSftConfig.model_validate_json((EVIDENCE / "resolved-config.json").read_text()).recipe
-        self.assertEqual(exercised.model_copy(update={"status": "verified"}), self.recipe)
+        self.assertEqual((exercised.recipe_version, exercised.chat_template_kwargs), (1, {}))
+        rendered_with = json.loads((EVIDENCE / "inspect.json").read_text())["template_kwargs"]
+        self.assertEqual(self.recipe.chat_template_kwargs, rendered_with)
+        self.assertEqual(
+            exercised.model_copy(update={
+                "status": "verified", "recipe_version": 2, "chat_template_kwargs": rendered_with,
+            }),
+            self.recipe,
+        )
+
+    def test_spike_drafts_the_checked_in_recipe(self):
+        spike = load_spike()
+        template = "placeholder"
+        draft = spike.recipe_draft(ClockTokenizer(template), self.recipe.runtime_id, status="verified")
+        expected = self.recipe.model_copy(update={"chat_template_sha256": spike.sha256_text(template)})
+        self.assertEqual(draft, expected)
+
+
+class ClockTokenizer:
+    """Stands in for a Llama 3.x tokenizer, whose template prints today's date by default.
+
+    Its date changes on every render, so output is stable only if date_string is passed.
+    """
+
+    def __init__(self, chat_template=""):
+        self.chat_template = chat_template
+        self.days = count(1)
+
+    def apply_chat_template(self, messages, *, tools, tokenize, add_generation_prompt, date_string=None):
+        date = date_string or f"day {next(self.days)}"
+        return json.dumps([date, messages, tools, add_generation_prompt])
+
+
+class TemplateRenderingTests(TestCase):
+    def test_recipe_arguments_make_rendering_independent_of_the_clock(self):
+        spike = load_spike()
+        recipe = ModelRecipe.model_validate_json(
+            (RUNTIME / "recipes" / "llama-3.2-1b-instruct-qlora.json").read_text())
+        tokenizer = ClockTokenizer()
+        for row in spike.load_rows("train")[:4]:
+            with self.subTest(row=row.row_id):
+                first, second = (
+                    spike.render(tokenizer, row, recipe.chat_template_kwargs).encode("utf-8") for _ in range(2)
+                )
+                self.assertEqual(first, second)
+                self.assertIn(b"26 Jul 2024", first)
+                # Without the arguments, this tokenizer's output changes on every render.
+                self.assertNotEqual(spike.render(tokenizer, row, {}), spike.render(tokenizer, row, {}))
 
 
 class SpikeFixtureTests(TestCase):

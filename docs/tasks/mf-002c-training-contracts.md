@@ -4,7 +4,7 @@ The models in `modelforge.training_contracts` define version 1 of the data share
 
 | Model | Purpose |
 |---|---|
-| `ModelRecipe` | A tested combination of base model and tokenizer, each pinned to a 40-character commit. It also records the chat template checksum, tool and system-role support, LoRA target modules, allowed quantization, sequence-length limit, runtime ID, and default settings. Recipes ship with ModelForge as data and are not user input. An `unverified` recipe needs an explicit acknowledgement. |
+| `ModelRecipe` | A tested combination of base model and tokenizer, each pinned to a 40-character commit. It also records the chat template checksum and [template arguments](#chat-template-arguments), tool and system-role support, LoRA target modules, allowed quantization, sequence-length limit, runtime ID, and default settings. Recipes ship with ModelForge as data and are not user input. An `unverified` recipe needs an explicit acknowledgement. |
 | `SftRequest` | What a client asked for: a recipe reference, a pinned training dataset version, an optional separate validation dataset version, and any settings to override. A missing setting means "use the recipe default". `output_label` is display text only. Storage paths are always assigned by the system. |
 | `ResolvedSftConfig` | The exact configuration a worker must apply. It embeds the recipe and pinned datasets, records every setting with a concrete value, and includes a `SettingResolution` for each field saying where its value came from. `config_sha256` fingerprints everything that changes training behavior. |
 | `RunEvent` | One persisted event, with a run ID, attempt ID, a sequence starting at 1, a timestamp, and one payload: `state_changed`, `metric`, `log`, `checkpoint_saved`, or `artifact_ready`. |
@@ -19,6 +19,17 @@ uv run --locked python scripts/generate_training_fixtures.py
 ```
 
 The test suite fails if the checked-in fixtures drift from the generator.
+
+## Chat template arguments
+
+Added by [MF-002d](https://github.com/AndrewKaranu/ModelForgeV2/issues/27). `ModelRecipe.chat_template_kwargs` holds the extra variables passed to the chat template. Training, evaluation, and inference must all pass exactly these arguments. Together with the template checksum, they stop a prompt from depending on the date or on a caller's defaults. Llama 3.x templates insert today's date unless `date_string` is set, and Qwen3 uses `enable_thinking`.
+
+- The field is optional in version 1 and defaults to `{}`.
+- Names must be ASCII identifiers. Values must be strings, booleans, integers, or finite floats. Null, lists, and objects are rejected. To leave a variable unset, omit it.
+- `RESERVED_TEMPLATE_ARGUMENTS` are rejected with `reserved_template_argument`. They are renderer inputs such as `messages`, `tools`, and `add_generation_prompt`, or values the recipe already pins, such as `chat_template` and the special tokens. For example, passing `chat_template` would replace the template whose checksum the recipe records. The list matches `apply_chat_template` in transformers 5.17.0. Check it when the runtime changes.
+- The contract can't tell whether a template uses an argument, because templates ignore variables they don't know. Verifying a recipe must include checking its rendered prompts.
+- Arguments are part of the config fingerprint, so a checkpoint can't resume after any name, value, or JSON type changes. An empty value is left out of the hash. Configs saved before this field existed keep their fingerprint and still validate.
+- Changing a published recipe's arguments requires a new `recipe_version`.
 
 ## Requested and resolved settings
 
