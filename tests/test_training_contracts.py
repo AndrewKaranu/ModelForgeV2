@@ -1,4 +1,5 @@
 import json
+import operator
 import pickle
 import runpy
 from copy import deepcopy
@@ -13,6 +14,7 @@ from modelforge.training_contracts import (
     ALLOWED_TRANSITIONS,
     TERMINAL_STATES,
     CheckpointManifest,
+    FrozenMapping,
     ModelArtifactManifest,
     ModelRecipe,
     RESERVED_TEMPLATE_ARGUMENTS,
@@ -182,21 +184,32 @@ class ResolutionTests(TestCase):
         config = self.resolve_with_template_arguments({"date_string": "26 Jul 2024"})
         empty = self.resolve_with_template_arguments({})
         edits = {
-            "set": lambda d: d.__setitem__("date_string", "x"),
-            "delete": lambda d: d.__delitem__("date_string"),
-            "merge": lambda d: d.__ior__({"date_string": "x"}),
+            "set": lambda d: operator.setitem(d, "date_string", "x"),
+            "delete": lambda d: operator.delitem(d, "date_string"),
+            "merge": lambda d: operator.ior(d, {"date_string": "x"}),
             "update": lambda d: d.update(date_string="x"),
             "setdefault": lambda d: d.setdefault("other", "x"),
             "pop": lambda d: d.pop("date_string", None),
             "popitem": lambda d: d.popitem(),
             "clear": lambda d: d.clear(),
+            # Review finding: dict's own methods could still edit a dict subclass.
+            "dict.__init__": lambda d: dict.__init__(d, date_string="x"),
+            "dict.__setitem__": lambda d: dict.__setitem__(d, "date_string", "x"),
+            "dict.update": lambda d: dict.update(d, date_string="x"),
+            "replace data": lambda d: setattr(d, "_data", {"date_string": "x"}),
+            "remove data": lambda d: delattr(d, "_data"),
         }
-        for name, change in edits.items():
-            for target in (config, empty):
-                arguments = target.recipe.chat_template_kwargs
-                with self.subTest(edit=name, arguments=arguments), self.assertRaises(TypeError):
-                    change(arguments)
         for target in (config, empty):
+            arguments = target.recipe.chat_template_kwargs
+            before = dict(arguments)
+            for name, change in edits.items():
+                with self.subTest(edit=name, arguments=before):
+                    with self.assertRaises((TypeError, AttributeError)):
+                        change(arguments)
+                    self.assertEqual(dict(arguments), before)
+            # Review finding: calling __init__ again replaced the contents.
+            arguments.__init__({"date_string": "x"})
+            self.assertEqual(dict(arguments), before)
             self.assertEqual(target.fingerprint(), target.config_sha256)
 
     def test_template_arguments_do_not_share_the_callers_dict(self):
@@ -206,12 +219,25 @@ class ResolutionTests(TestCase):
         arguments["date_string"] = "27 Jul 2024"
         self.assertEqual(recipe.chat_template_kwargs, {"date_string": "26 Jul 2024"})
 
-    def test_read_only_template_arguments_still_behave_like_a_dict(self):
+        # Validation copies the dict first, so check the mapping's own copy as well.
+        source = {"date_string": "26 Jul 2024"}
+        mapping = FrozenMapping(source)
+        source["date_string"] = "27 Jul 2024"
+        self.assertEqual(mapping, {"date_string": "26 Jul 2024"})
+
+    def test_template_arguments_survive_validation_and_serialization(self):
         recipe = self.resolve_with_template_arguments({"date_string": "26 Jul 2024", "flag": True}).recipe
         arguments = recipe.chat_template_kwargs
         self.assertEqual(dict(**arguments), {"date_string": "26 Jul 2024", "flag": True})
-        self.assertEqual(json.loads(json.dumps(arguments)), dict(arguments))
-        self.assertEqual(ModelRecipe.model_validate_json(recipe.model_dump_json()), recipe)
+        self.assertIs(type(recipe.model_dump()["chat_template_kwargs"]), dict)
+        self.assertEqual(json.loads(recipe.model_dump_json())["chat_template_kwargs"], dict(arguments))
+        for rebuilt in (
+            ModelRecipe.model_validate_json(recipe.model_dump_json()),
+            ModelRecipe.model_validate(recipe.model_dump()),
+            ModelRecipe.model_validate(dict(recipe)),
+        ):
+            self.assertEqual(rebuilt, recipe)
+            self.assertIs(type(rebuilt.chat_template_kwargs), type(arguments))
         self.assertEqual(hash(recipe), hash(ModelRecipe.model_validate_json(recipe.model_dump_json())))
         for copied in (deepcopy(recipe), recipe.model_copy(deep=True), pickle.loads(pickle.dumps(recipe))):
             self.assertEqual(copied, recipe)
@@ -493,6 +519,15 @@ class CheckpointAndArtifactTests(TestCase):
         changed = finalize_precision(resolve_sft_request(request, {recipe.recipe_id: recipe}), self.config.precision)
         self.assertEqual(changed.settings, self.config.settings)
         self.assertFalse(can_resume(self.resumable, changed, self.resumable.runtime))
+
+    def test_resume_rejects_a_config_that_no_longer_matches_its_fingerprint(self):
+        # model_copy skips validation, so it can leave config_sha256 stale.
+        recipe = self.config.recipe.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        stale = self.config.model_copy(update={"recipe": recipe})
+        self.assertEqual(stale.config_sha256, self.resumable.config_sha256)
+        self.assertNotEqual(stale.fingerprint(), stale.config_sha256)
+        self.assertTrue(can_resume(self.resumable, self.config, self.resumable.runtime))
+        self.assertFalse(can_resume(self.resumable, stale, self.resumable.runtime))
 
     def test_resume_requires_finalized_precision(self):
         recipe = self.config.recipe

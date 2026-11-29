@@ -152,11 +152,12 @@ class PinnedRunTests(TestCase):
             (directory / file.path).write_text("{}")
         (directory / "trainer_state.json").write_text('{"epoch": 1.0}')
 
-    def add_v1_run(self):
+    def add_v1_run(self, *runtime_files):
         """The MF-003a layout: one config in OUT, and the runtime in the evidence."""
         self.add_checkpoint()
         (self.out / "resolved-config.json").write_text((EVIDENCE / "resolved-config.json").read_text())
-        (self.evidence / "manifests.json").write_text((EVIDENCE / "manifests.json").read_text())
+        for name in runtime_files or ("manifests.json",):
+            (self.evidence / name).write_text((EVIDENCE / name).read_text())
 
     def resume(self):
         self.spike.run_training("run_b", resume_from=("run_a", 20))
@@ -184,9 +185,54 @@ class PinnedRunTests(TestCase):
     def test_resume_needs_the_config_and_runtime_the_run_used(self):
         self.use_recipe(self.v2)
         self.add_checkpoint()
-        self.assert_resume_refused("no saved config and runtime")
+        self.assert_resume_refused("no saved config")
         (self.out / "run_a" / "resolved-config.json").write_text(self.v1.model_dump_json())
         self.assert_resume_refused("missing its saved config or runtime")
+
+    def test_v1_resume_works_before_manifests_exist(self):
+        self.add_v1_run("environment.json")
+        self.use_recipe(self.v1.recipe)
+        self.resume()
+        self.train.assert_called_once_with(resume_from_checkpoint=str(self.out / "run_a" / "checkpoint-20"))
+
+    def test_v1_resume_before_manifests_still_checks_the_saved_runtime(self):
+        # The worker changes but environment.json does not, so this is not a self-comparison.
+        self.add_v1_run("environment.json")
+        self.use_recipe(self.v1.recipe)
+        self.worker = self.worker.model_copy(update={"packages": {**self.worker.packages, "torch": "9"}})
+        self.assert_resume_refused("Cannot resume run_a/checkpoint-20")
+
+    def test_v1_resume_needs_a_saved_runtime(self):
+        self.add_v1_run()
+        (self.evidence / "manifests.json").unlink()
+        self.use_recipe(self.v1.recipe)
+        self.assert_resume_refused("no saved runtime")
+
+    def test_v1_runtime_prefers_manifests_over_environment(self):
+        self.add_v1_run("manifests.json", "environment.json")
+        path = self.evidence / "environment.json"
+        later = json.loads(path.read_text())
+        later["runtime"]["packages"]["torch"] = "9"
+        path.write_text(json.dumps(later))
+        self.assertEqual(self.spike.pinned_runtime("run_a"), self.worker)
+
+    def test_v1_manifests_can_be_generated_the_first_time(self):
+        # Review finding: the command needed its own output file before it could create it.
+        self.add_v1_run("environment.json")
+        for step in (10, 30):
+            self.add_checkpoint(step)
+        adapter = self.out / "run_a" / "adapter"
+        adapter.mkdir()
+        artifact = ModelArtifactManifest.model_validate_json((EVIDENCE / "model-artifact.manifest.json").read_text())
+        for file in artifact.files:
+            (adapter / file.path).write_text("{}")
+        for name in ("run_a-summary.json", "reload.json"):
+            (self.evidence / name).write_text((EVIDENCE / name).read_text())
+        self.assertFalse((self.evidence / "manifests.json").exists())
+        self.spike.manifests(None)
+        written = json.loads((self.evidence / "manifests.json").read_text())
+        self.assertEqual(written["runtime"], json.loads(self.worker.model_dump_json()))
+        self.assertTrue(all(written[f"checkpoint_{step}_can_resume"] for step in (10, 20, 30)))
 
     def test_v1_resume_keeps_its_fingerprint_and_original_date(self):
         # can_resume passes here because v1's arguments are empty and not hashed. Rendering
@@ -210,7 +256,8 @@ class PinnedRunTests(TestCase):
         self.use_recipe(changed)
         self.spike.run_training("run_c")
         self.assertNotEqual(self.built[-1].config_sha256, pinned.config_sha256)
-        self.assertEqual(self.spike.pinned_run("run_a"), (pinned, self.worker))
+        self.assertEqual(self.spike.pinned_config("run_a"), pinned)
+        self.assertEqual(self.spike.pinned_runtime("run_a"), self.worker)
         self.assertEqual(self.spike.checkpoint_manifest("run_a", 20).config_sha256, pinned.config_sha256)
         self.assertFalse((self.out / "resolved-config.json").exists())
 
@@ -219,7 +266,8 @@ class PinnedRunTests(TestCase):
         self.train.side_effect = RuntimeError("crashed")
         with self.assertRaisesRegex(RuntimeError, "crashed"):
             self.spike.run_training("run_a")
-        self.assertEqual(self.spike.pinned_run("run_a")[0], self.built[0])
+        self.assertEqual(self.spike.pinned_config("run_a"), self.built[0])
+        self.assertEqual(self.spike.pinned_runtime("run_a"), self.worker)
 
     def test_outputs_are_never_overwritten(self):
         self.add_v1_run()
@@ -269,7 +317,8 @@ class TrainerDataTests(TestCase):
 
 class ReloadTests(TestCase):
     def test_v1_adapter_reloads_with_its_original_date(self):
-        # Review finding: the saved v1 config has no arguments, so reload used today's date.
+        # Review findings: the saved v1 config has no arguments, so reload used today's date.
+        # Reload also runs before `manifests`, so it must need only the config, not the runtime.
         spike = load_spike()
         seen = []
 
@@ -283,7 +332,6 @@ class ReloadTests(TestCase):
             (out / "run_a" / "adapter").mkdir(parents=True)
             (out / "run_a" / "adapter" / "adapter_config.json").write_text("{}")
             (out / "resolved-config.json").write_text((EVIDENCE / "resolved-config.json").read_text())
-            (out / "evidence" / "manifests.json").write_text((EVIDENCE / "manifests.json").read_text())
             with patch.dict(sys.modules, {"unsloth": MagicMock(), "peft": MagicMock()}), patch.multiple(
                 spike, OUT=out, EVIDENCE=out / "evidence", generate=generate,
                 load_model=lambda config: (MagicMock(), ClockTokenizer()), print=lambda *args: None, create=True,

@@ -238,7 +238,7 @@ def template_arguments(recipe: ModelRecipe) -> dict:
     v1 = (RECIPE_ID, 1, BASE_REPO, BASE_REVISION, BASE_REVISION, V1_TEMPLATE_SHA256)
     if rendering == v1 and not recipe.chat_template_kwargs:
         return dict(V1_TEMPLATE_KWARGS)
-    return recipe.chat_template_kwargs
+    return dict(recipe.chat_template_kwargs)
 
 
 def render(tokenizer, row: ConversationRow, template_kwargs: dict, upto: int | None = None,
@@ -392,24 +392,37 @@ def pin_run(run: str, config: ResolvedSftConfig, request: SftRequest, runtime: R
         write_json(OUT / run / f"{name}.json", json.loads(value.model_dump_json()))
 
 
-def pinned_run(run: str) -> tuple[ResolvedSftConfig, RuntimeFingerprint]:
-    """Load the config and runtime a run actually used.
-
-    The MF-003a outputs predate per-run files. They keep the config in OUT and the runtime
-    in the evidence. Nothing writes the config to OUT any more.
-    """
-    config_path, runtime_path = OUT / run / "resolved-config.json", OUT / run / "runtime.json"
-    if config_path.exists() and runtime_path.exists():
-        runtime = json.loads(runtime_path.read_text())
-    elif not config_path.exists() and not runtime_path.exists():
-        config_path, runtime_path = OUT / "resolved-config.json", EVIDENCE / "manifests.json"
-        if not (config_path.exists() and runtime_path.exists()):
-            raise SystemExit(f"{run} has no saved config and runtime, so it cannot be used")
-        runtime = json.loads(runtime_path.read_text())["runtime"]
-    else:
+def has_pins(run: str) -> bool:
+    """Whether a run saved its own config and runtime. MF-003a runs predate both files."""
+    found = [(OUT / run / name).exists() for name in ("resolved-config.json", "runtime.json")]
+    if any(found) and not all(found):
         raise SystemExit(f"{run} is missing its saved config or runtime, so it cannot be used")
-    return (ResolvedSftConfig.model_validate_json(config_path.read_text()),
-            RuntimeFingerprint.model_validate_json(json.dumps(runtime)))
+    return all(found)
+
+
+def pinned_config(run: str) -> ResolvedSftConfig:
+    """The config a run used. MF-003a kept it in OUT, where nothing writes it any more."""
+    path = (OUT / run if has_pins(run) else OUT) / "resolved-config.json"
+    if not path.exists():
+        raise SystemExit(f"{run} has no saved config, so it cannot be used")
+    return ResolvedSftConfig.model_validate_json(path.read_text())
+
+
+def pinned_runtime(run: str) -> RuntimeFingerprint:
+    """The runtime a run used.
+
+    MF-003a recorded it only in the evidence. manifests.json comes first, but does not exist
+    until `manifests` has run. Until then, use environment.json. Rerunning `environment`
+    replaces that file, so it may describe a later runtime. A different lockfile is still
+    refused, because its hash is part of the runtime ID pinned by the recipe.
+    """
+    if has_pins(run):
+        return RuntimeFingerprint.model_validate_json((OUT / run / "runtime.json").read_text())
+    for name in ("manifests.json", "environment.json"):
+        path = EVIDENCE / name
+        if path.exists():
+            return RuntimeFingerprint.model_validate_json(json.dumps(json.loads(path.read_text())["runtime"]))
+    raise SystemExit(f"{run} has no saved runtime, so it cannot be used")
 
 
 def file_refs(directory: Path, include) -> list[ArtifactFile]:
@@ -423,7 +436,7 @@ def file_refs(directory: Path, include) -> list[ArtifactFile]:
 
 def checkpoint_manifest(run: str, step: int) -> CheckpointManifest:
     """Describe a checkpoint using the config and runtime pinned by the run that wrote it."""
-    config, runtime = pinned_run(run)
+    config, runtime = pinned_config(run), pinned_runtime(run)
     ckpt_dir = OUT / run / f"checkpoint-{step}"
     state_path = ckpt_dir / "trainer_state.json"
     if not state_path.exists():
@@ -674,7 +687,7 @@ def reload(_args) -> None:
     from unsloth import FastLanguageModel
     from peft import PeftModel
 
-    config, _ = pinned_run("run_a")
+    config = pinned_config("run_a")
     template_kwargs = template_arguments(config.recipe)
     adapter = OUT / "run_a" / "adapter"
     adapter_config = json.loads((adapter / "adapter_config.json").read_text())
@@ -724,7 +737,7 @@ def reload(_args) -> None:
 
 
 def manifests(_args) -> None:
-    config, runtime = pinned_run("run_a")
+    config, runtime = pinned_config("run_a"), pinned_runtime("run_a")
     worker = runtime_fingerprint()
     summary = json.loads((EVIDENCE / "run_a-summary.json").read_text())
     reload_report = json.loads((EVIDENCE / "reload.json").read_text())
