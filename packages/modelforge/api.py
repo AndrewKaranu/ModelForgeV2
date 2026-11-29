@@ -10,7 +10,8 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
-from .cpu_jobs import CpuJobCoordinator, coordinator_lock
+from .coordinator_lock import coordinator_lock
+from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
 from .job_api import job_router

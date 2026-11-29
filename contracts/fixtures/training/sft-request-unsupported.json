@@ -27,7 +27,8 @@
       "message": "This recipe has not been verified; acknowledge it to continue",
       "field_path": [
         "acknowledge_unverified_recipe"
-      ]
+      ],
+      "row": null
     },
     {
       "code": "unsupported_setting",
@@ -35,7 +36,8 @@
       "field_path": [
         "settings",
         "quantization"
-      ]
+      ],
+      "row": null
     },
     {
       "code": "unsupported_setting",
@@ -43,7 +45,8 @@
       "field_path": [
         "settings",
         "max_seq_length"
-      ]
+      ],
+      "row": null
     },
     {
       "code": "unsupported_setting",
@@ -51,7 +54,8 @@
       "field_path": [
         "settings",
         "packing"
-      ]
+      ],
+      "row": null
     }
   ]
 }

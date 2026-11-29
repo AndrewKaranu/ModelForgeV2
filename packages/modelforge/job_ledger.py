@@ -4,61 +4,49 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Annotated, Literal
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, NonNegativeInt, ValidationError
+from pydantic import ValidationError
 
 from .artifact_store import ArtifactStore
-from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
+from .dataset_contracts import ArtifactRef
+from .job_migrations import migrate_run_metadata
+from .run_contracts import (
+    RUN_ARTIFACT,
+    RUN_REQUEST,
+    AttemptPage,
+    CheckpointPage,
+    CpuJobArtifact,
+    CpuJobRequest,
+    EventPage,
+    JobPage,
+    JobRun,
+    OutputPage,
+    PreflightReport,
+    RetryRunRequest,
+    RunArtifact,
+    RunAttempt,
+    RunCheckpoint,
+    RunRequest,
+)
 from .training_contracts import (
     ALLOWED_TRANSITIONS,
     PAYLOAD_STATES,
     TERMINAL_STATES,
     ArtifactReady,
+    ConnectionHealth,
     EventPayload,
     LogLine,
+    ResolvedSftConfig,
     RunError,
     RunEvent,
     RunState,
+    RuntimeFingerprint,
     StateChanged,
+    WorkerContact,
 )
-
-
-class CpuJobRequest(_Contract):
-    kind: Literal["cpu_test"]
-    steps: Annotated[int, Field(ge=1, le=200)] = 20
-
-
-class CpuJobArtifact(_Contract):
-    kind: Literal["cpu_test"]
-    run_id: NonBlank
-    attempt_id: NonBlank
-    steps: Annotated[int, Field(ge=1, le=200)]
-    result_sha256: Sha256Digest
-
-
-class JobRun(_Contract):
-    run_id: NonBlank
-    attempt_id: NonBlank
-    request: CpuJobRequest | None = Field(description="Null when this controller cannot read the stored request.")
-    state: RunState
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-    last_sequence: NonNegativeInt
-    artifact: ArtifactRef | None
-
-
-class JobPage(_Contract):
-    runs: tuple[JobRun, ...]
-    next_offset: NonNegativeInt | None
-
-
-class EventPage(_Contract):
-    events: tuple[RunEvent, ...]
-    next_after: NonNegativeInt
-    has_more: bool
 
 
 class JobError(Exception):
@@ -83,6 +71,42 @@ _UNREADABLE = RunError(
     code="config_invalid", message="This ModelForge version cannot read the run request.", retryable=False,
 )
 _CANCELLED = RunError(code="cancelled_by_user", message="The run was cancelled.", retryable=False)
+_CONNECTED_FOR = timedelta(seconds=15)
+_STALE_FOR = timedelta(seconds=60)
+
+# Every run has a row for its current attempt.
+_RUNS = """
+    SELECT runs.*, attempt.number AS attempt_number, attempt.worker_id, attempt.last_contact_at,
+        attempt.released_at,
+        EXISTS (
+            SELECT 1 FROM run_attempts AS launched
+            WHERE launched.run_id = runs.run_id
+                AND launched.launched_at IS NOT NULL AND launched.released_at IS NULL
+        ) AS worker_active
+    FROM runs JOIN run_attempts AS attempt ON attempt.attempt_id = runs.attempt_id
+"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+def _time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value is not None else None
+
+
+def _worker(row: sqlite3.Row) -> WorkerContact | None:
+    """Contact health for display only. It never changes the run state."""
+    last_contact_at = _time(row["last_contact_at"])
+    if row["worker_id"] is None or last_contact_at is None:
+        return None
+    age = datetime.now(UTC) - last_contact_at
+    health: ConnectionHealth = "connected"
+    if row["released_at"] is not None or age > _STALE_FOR:
+        health = "disconnected"
+    elif age > _CONNECTED_FOR:
+        health = "stale"
+    return WorkerContact(worker_id=row["worker_id"], health=health, last_contact_at=last_contact_at)
 
 
 class JobLedger:
@@ -90,40 +114,8 @@ class JobLedger:
         self.artifacts = artifacts
         self.database_path = artifacts.root / "runs.sqlite3"
         with self._connection() as db:
+            migrate_run_metadata(db, artifacts.root)
             db.execute("PRAGMA journal_mode = WAL")
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                (version,) = db.execute("PRAGMA user_version").fetchone()
-                if version > 1:
-                    raise RuntimeError("Run metadata was created by a newer ModelForge version")
-                if version == 0:
-                    db.execute("""
-                        CREATE TABLE runs (
-                            run_id TEXT PRIMARY KEY NOT NULL,
-                            submit_key TEXT UNIQUE NOT NULL,
-                            request_json TEXT NOT NULL,
-                            attempt_id TEXT NOT NULL,
-                            fence TEXT NOT NULL,
-                            state TEXT,
-                            created_at TEXT NOT NULL,
-                            updated_at TEXT NOT NULL,
-                            last_sequence INTEGER NOT NULL DEFAULT 0,
-                            artifact_json TEXT
-                        )
-                    """)
-                    db.execute("CREATE INDEX runs_by_state ON runs (state, created_at)")
-                    db.execute("""
-                        CREATE TABLE run_events (
-                            run_id TEXT NOT NULL REFERENCES runs (run_id),
-                            sequence INTEGER NOT NULL,
-                            attempt_id TEXT NOT NULL,
-                            event_key TEXT,
-                            event_json TEXT NOT NULL,
-                            PRIMARY KEY (run_id, sequence),
-                            UNIQUE (run_id, attempt_id, event_key)
-                        )
-                    """)
-                    db.execute("PRAGMA user_version = 1")
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -141,23 +133,25 @@ class JobLedger:
 
     @staticmethod
     def _row(db: sqlite3.Connection, run_id: str) -> sqlite3.Row:
-        row = db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        row = db.execute(f"{_RUNS} WHERE runs.run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise JobError("run_not_found", "This run could not be found.")
         return row
 
     @staticmethod
     def _run(row: sqlite3.Row) -> JobRun:
-        artifact = row["artifact_json"]
+        artifact, error = row["artifact_json"], row["error_json"]
         try:
-            request = CpuJobRequest.model_validate_json(row["request_json"])
+            request = RUN_REQUEST.validate_json(row["request_json"])
         except ValidationError:
             request = None
         return JobRun(
-            run_id=row["run_id"], attempt_id=row["attempt_id"], state=row["state"],
-            request=request,
-            last_sequence=row["last_sequence"], created_at=datetime.fromisoformat(row["created_at"]),
-            updated_at=datetime.fromisoformat(row["updated_at"]),
+            run_id=row["run_id"], attempt_id=row["attempt_id"], attempt_number=row["attempt_number"],
+            kind=row["kind"], request=request, state=row["state"],
+            error=RunError.model_validate_json(error) if error is not None else None,
+            worker=_worker(row), worker_active=bool(row["worker_active"]),
+            last_sequence=row["last_sequence"], created_at=_time(row["created_at"]),
+            updated_at=_time(row["updated_at"]),
             artifact=ArtifactRef.model_validate_json(artifact) if artifact is not None else None,
         )
 
@@ -167,35 +161,43 @@ class JobLedger:
             schema_version=1, run_id=row["run_id"], attempt_id=row["attempt_id"],
             sequence=row["last_sequence"] + 1, at=datetime.now(UTC), payload=payload,
         )
-        state = payload.to_state if isinstance(payload, StateChanged) else row["state"]
+        state, error = row["state"], row["error_json"]
+        if isinstance(payload, StateChanged):
+            state = payload.to_state
+            error = payload.error.model_dump_json() if payload.error is not None else None
         db.execute("""
             INSERT INTO run_events (run_id, sequence, attempt_id, event_key, event_json)
             VALUES (?, ?, ?, ?, ?)
         """, (event.run_id, event.sequence, event.attempt_id, key, event.model_dump_json()))
         db.execute("""
-            UPDATE runs SET state = ?, last_sequence = ?, updated_at = ? WHERE run_id = ?
-        """, (state, event.sequence, event.at.isoformat(timespec="microseconds"), event.run_id))
+            UPDATE runs SET state = ?, error_json = ?, last_sequence = ?, updated_at = ? WHERE run_id = ?
+        """, (state, error, event.sequence, event.at.isoformat(timespec="microseconds"), event.run_id))
         return event
 
     @staticmethod
     def _transition(row: sqlite3.Row, state: RunState, error: RunError | None = None) -> StateChanged:
         return StateChanged(type="state_changed", from_state=row["state"], to_state=state, error=error)
 
-    def submit(self, request: CpuJobRequest, key: str) -> JobRun:
+    def submit(self, request: RunRequest, key: str) -> JobRun:
         submitted = request.model_dump_json()
         with self._write() as db:
-            prior = db.execute("SELECT * FROM runs WHERE submit_key = ?", (key,)).fetchone()
+            prior = db.execute(f"{_RUNS} WHERE runs.submit_key = ?", (key,)).fetchone()
             if prior is not None:
                 # Compare parsed requests so a new field with a default still matches older submissions.
-                if CpuJobRequest.model_validate_json(prior["request_json"]) != request:
+                if RUN_REQUEST.validate_json(prior["request_json"]) != request:
                     raise JobError("idempotency_conflict", "This key is already associated with a different run request.")
                 return self._run(prior)
-            run_id, attempt_id, fence = uuid4().hex, uuid4().hex, uuid4().hex
-            now = datetime.now(UTC).isoformat(timespec="microseconds")
+            if not isinstance(request, CpuJobRequest):
+                # MF-006b adds the training worker. Until then, nothing could run this.
+                raise JobError("training_unavailable", "Training isn't available on this controller yet.")
+            run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
             db.execute("""
-                INSERT INTO runs (run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (run_id, key, submitted, attempt_id, fence, now, now))
+                INSERT INTO runs (run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (run_id, key, submitted, attempt_id, fence, now, now, request.kind))
+            db.execute("""
+                INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
+            """, (attempt_id, run_id, now))
             row = self._row(db, run_id)
             self._append(db, row, self._transition(row, "queued"))
             return self._run(self._row(db, run_id))
@@ -206,7 +208,9 @@ class JobLedger:
 
     def list(self, offset: int, limit: int) -> JobPage:
         with self._connection() as db:
-            rows = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT ? OFFSET ?", (limit + 1, offset)).fetchall()
+            rows = db.execute(
+                f"{_RUNS} ORDER BY runs.rowid DESC LIMIT ? OFFSET ?", (limit + 1, offset)
+            ).fetchall()
         return JobPage(runs=tuple(self._run(row) for row in rows[:limit]),
                        next_offset=offset + limit if len(rows) > limit else None)
 
@@ -220,11 +224,68 @@ class JobLedger:
         events = tuple(RunEvent.model_validate_json(row["event_json"]) for row in rows[:limit])
         return EventPage(events=events, next_after=events[-1].sequence if events else after, has_more=len(rows) > limit)
 
+    def attempts(self, run_id: str, offset: int, limit: int) -> AttemptPage:
+        with self._connection() as db:
+            self._row(db, run_id)
+            rows = db.execute("""
+                SELECT * FROM run_attempts WHERE run_id = ? ORDER BY number DESC LIMIT ? OFFSET ?
+            """, (run_id, limit + 1, offset)).fetchall()
+        attempts = tuple(RunAttempt(
+            run_id=row["run_id"], attempt_id=row["attempt_id"], number=row["number"],
+            created_at=_time(row["created_at"]), start_checkpoint_id=row["start_checkpoint_id"],
+            resolved_config=(
+                ResolvedSftConfig.model_validate_json(row["config_json"])
+                if row["config_json"] is not None else None
+            ),
+            runtime=(
+                RuntimeFingerprint.model_validate_json(row["runtime_json"])
+                if row["runtime_json"] is not None else None
+            ),
+            worker=_worker(row), launched_at=_time(row["launched_at"]), released_at=_time(row["released_at"]),
+        ) for row in rows[:limit])
+        return AttemptPage(attempts=attempts, next_offset=offset + limit if len(rows) > limit else None)
+
+    def checkpoints(self, run_id: str, offset: int, limit: int) -> CheckpointPage:
+        with self._connection() as db:
+            self._row(db, run_id)
+            rows = db.execute("""
+                SELECT * FROM run_checkpoints WHERE run_id = ? ORDER BY rowid DESC LIMIT ? OFFSET ?
+            """, (run_id, limit + 1, offset)).fetchall()
+        checkpoints = tuple(RunCheckpoint(
+            checkpoint_id=row["checkpoint_id"], run_id=row["run_id"], attempt_id=row["attempt_id"],
+            global_step=row["global_step"], created_at=_time(row["created_at"]),
+            manifest=ArtifactRef.model_validate_json(row["manifest_json"]), available=row["expired_at"] is None,
+        ) for row in rows[:limit])
+        return CheckpointPage(checkpoints=checkpoints, next_offset=offset + limit if len(rows) > limit else None)
+
+    def _attempt(self, run_id: str, attempt_id: str) -> sqlite3.Row:
+        with self._connection() as db:
+            self._row(db, run_id)
+            row = db.execute("""
+                SELECT * FROM run_attempts WHERE run_id = ? AND attempt_id = ?
+            """, (run_id, attempt_id)).fetchone()
+        if row is None:
+            raise JobError("attempt_not_found", "This run does not have that attempt.")
+        return row
+
+    def preflight(self, run_id: str, attempt_id: str) -> PreflightReport:
+        report = self._attempt(run_id, attempt_id)["preflight_json"]
+        if report is None:
+            raise JobError("preflight_not_found", "This attempt does not have a preflight report.")
+        with self.artifacts.open(ArtifactRef.model_validate_json(report)) as stream:
+            return PreflightReport.model_validate_json(stream.read())
+
+    def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
+        """Read raw worker output. No worker writes any until MF-006b adds the supervisor."""
+        self._attempt(run_id, attempt_id)
+        raise JobError("output_not_found", "This attempt does not have any training output.")
+
     def claim_next(self) -> Attempt | None:
+        """Claim the oldest queued CPU test run. The CPU executor can't run anything else."""
         with self._write() as db:
-            while row := db.execute(
-                "SELECT * FROM runs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1"
-            ).fetchone():
+            while row := db.execute("""
+                SELECT * FROM runs WHERE state = 'queued' AND kind = 'cpu_test' ORDER BY created_at, rowid LIMIT 1
+            """).fetchone():
                 try:
                     request = CpuJobRequest.model_validate_json(row["request_json"])
                 except ValidationError:
@@ -317,24 +378,50 @@ class JobLedger:
             return self._run(self._row(db, run_id))
 
     def interrupt_active(self) -> None:
+        """Interrupt runs whose executor was part of the controller process.
+
+        Training runs in its own processes, so a controller stopping says nothing about it.
+        """
         with self._write() as db:
-            rows = db.execute("SELECT * FROM runs WHERE state IN ('validating', 'running', 'finalizing')").fetchall()
+            rows = db.execute("""
+                SELECT * FROM runs
+                WHERE kind = 'cpu_test' AND state IN ('validating', 'running', 'finalizing')
+            """).fetchall()
             for row in rows:
                 self._append(db, row, self._transition(row, "interrupted", _INTERRUPTED))
 
-    def retry(self, run_id: str) -> JobRun:
+    @staticmethod
+    def _start_checkpoint(db: sqlite3.Connection, run_id: str, start: RetryRunRequest) -> str | None:
+        """The checkpoint for a new attempt, or None for step 0. Its files are checked before use."""
+        if start.start_from == "beginning":
+            return None
+        available = "SELECT checkpoint_id FROM run_checkpoints WHERE run_id = ? AND expired_at IS NULL"
+        if start.start_from == "latest":
+            row = db.execute(f"{available} ORDER BY rowid DESC LIMIT 1", (run_id,)).fetchone()
+            return row["checkpoint_id"] if row is not None else None
+        row = db.execute(f"{available} AND checkpoint_id = ?", (run_id, start.checkpoint_id)).fetchone()
+        if row is None:
+            raise JobError("checkpoint_not_found", "This run does not have that checkpoint, or its files were removed.")
+        return row["checkpoint_id"]
+
+    def retry(self, run_id: str, start: RetryRunRequest = RetryRunRequest()) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
             if row["state"] != "interrupted":
                 raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
-            db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (uuid4().hex, uuid4().hex, run_id))
+            checkpoint_id, attempt_id = self._start_checkpoint(db, run_id, start), uuid4().hex
+            db.execute("""
+                INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
+                VALUES (?, ?, ?, ?, ?)
+            """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id))
+            db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (attempt_id, uuid4().hex, run_id))
             row = self._row(db, run_id)
             self._append(db, row, self._transition(row, "queued"))
             return self._run(self._row(db, run_id))
 
-    def artifact(self, run_id: str) -> CpuJobArtifact:
+    def artifact(self, run_id: str) -> RunArtifact:
         run = self.get(run_id)
         if run.artifact is None:
             raise JobError("artifact_not_found", "This run does not have a committed artifact.")
         with self.artifacts.open(run.artifact) as stream:
-            return CpuJobArtifact.model_validate_json(stream.read())
+            return RUN_ARTIFACT.validate_json(stream.read())

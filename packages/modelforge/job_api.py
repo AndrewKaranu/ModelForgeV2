@@ -1,8 +1,8 @@
-"""Local controller routes for durable CPU test runs."""
+"""Local controller routes for durable runs."""
 
 import logging
 import sqlite3
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,30 +14,50 @@ from starlette.exceptions import HTTPException
 
 from .artifact_store import ArtifactIntegrityError
 from .cpu_jobs import CpuJobCoordinator
-from .dataset_contracts import NonBlank, _Contract
-from .job_ledger import CpuJobArtifact, CpuJobRequest, EventPage, JobError, JobPage, JobRun
+from .job_ledger import JobError
+from .run_contracts import (
+    AttemptPage,
+    CheckpointPage,
+    EventPage,
+    JobPage,
+    JobRun,
+    OutputPage,
+    PreflightReport,
+    RetryRunRequest,
+    RunApiError,
+    RunArtifact,
+    RunRequest,
+)
+from .training_contracts import schema_issue
 
 
 _LOGGER = logging.getLogger(__name__)
 
-
-class RunApiError(_Contract):
-    code: Literal[
-        "invalid_request", "run_not_found", "artifact_not_found", "idempotency_conflict",
-        "run_not_interrupted", "run_storage_unavailable",
-    ]
-    message: NonBlank
-
-
 _ERRORS = {
-    "run_not_found": 404, "artifact_not_found": 404,
+    "run_not_found": 404, "attempt_not_found": 404, "checkpoint_not_found": 404,
+    "preflight_not_found": 404, "output_not_found": 404, "artifact_not_found": 404,
     "idempotency_conflict": 409, "run_not_interrupted": 409,
+    "training_unavailable": 503,
 }
+# Where FastAPI reports errors inside SftJobRequest.sft: the body, the union tag, then the field.
+_SFT_FIELD = ("body", "sft", "sft")
+
+
+def _invalid_request(error: RequestValidationError) -> RunApiError:
+    """Keep the issue codes and paths parse_sft_request would report for the training request."""
+    errors = error.errors()
+    issues = [
+        schema_issue(item, item["loc"][len(_SFT_FIELD):])
+        for item in errors if tuple(item["loc"][:len(_SFT_FIELD)]) == _SFT_FIELD
+    ]
+    if issues and len(issues) == len(errors):
+        return RunApiError.from_issues("config_invalid", "Check the training settings and try again.", issues)
+    return RunApiError.from_issues("invalid_request", "Check the run request and try again.", issues)
 
 
 def _unavailable() -> JSONResponse:
     error = RunApiError(code="run_storage_unavailable", message="Run storage is unavailable. Check local storage and retry.")
-    return JSONResponse(error.model_dump(), status_code=503)
+    return JSONResponse(error.model_dump(mode="json"), status_code=503)
 
 
 class _JobRoute(APIRoute):
@@ -47,21 +67,20 @@ class _JobRoute(APIRoute):
         async def typed_handler(request: Request):
             try:
                 return await handler(request)
-            except RequestValidationError:
-                error = RunApiError(code="invalid_request", message="Check the run request and try again.")
-                return JSONResponse(error.model_dump(), status_code=422)
+            except RequestValidationError as error:
+                return JSONResponse(_invalid_request(error).model_dump(mode="json"), status_code=422)
             except HTTPException as error:
                 if error.status_code != 400:
                     raise
                 body = RunApiError(code="invalid_request", message="The run request could not be read.")
-                return JSONResponse(body.model_dump(), status_code=400)
+                return JSONResponse(body.model_dump(mode="json"), status_code=400)
             except JobError as error:
                 status = _ERRORS.get(error.code)
                 if status is None:
                     _LOGGER.warning("Unexpected run operation error (%s)", error.code)
                     return _unavailable()
                 body = RunApiError(code=error.code, message=str(error))
-                return JSONResponse(body.model_dump(), status_code=status)
+                return JSONResponse(body.model_dump(mode="json"), status_code=status)
             except (sqlite3.Error, OSError, ArtifactIntegrityError, ValidationError) as error:
                 _LOGGER.warning("Could not access run storage (%s)", type(error).__name__)
                 return _unavailable()
@@ -87,7 +106,7 @@ job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
 
 
 @job_router.post("", status_code=201, responses=_errors(400, 409), operation_id="submitRun")
-async def submit_run(request: CpuJobRequest, idempotency_key: SubmitKey, coordinator: Coordinator) -> JobRun:
+async def submit_run(request: RunRequest, idempotency_key: SubmitKey, coordinator: Coordinator) -> JobRun:
     run = await run_in_threadpool(coordinator.ledger.submit, request, idempotency_key)
     coordinator.wake()
     return run
@@ -108,18 +127,46 @@ def list_run_events(run_id: str, coordinator: Coordinator, after: Cursor = 0, li
     return coordinator.ledger.events(run_id, after, limit)
 
 
+@job_router.get("/{run_id}/attempts", responses=_errors(404), operation_id="listRunAttempts")
+def list_run_attempts(run_id: str, coordinator: Coordinator, offset: Cursor = 0, limit: Limit = 50) -> AttemptPage:
+    return coordinator.ledger.attempts(run_id, offset, limit)
+
+
+@job_router.get(
+    "/{run_id}/attempts/{attempt_id}/preflight", responses=_errors(404), operation_id="getRunAttemptPreflight",
+)
+def get_run_attempt_preflight(run_id: str, attempt_id: str, coordinator: Coordinator) -> PreflightReport:
+    return coordinator.ledger.preflight(run_id, attempt_id)
+
+
+@job_router.get(
+    "/{run_id}/attempts/{attempt_id}/output", responses=_errors(404), operation_id="getRunAttemptOutput",
+)
+def get_run_attempt_output(
+    run_id: str, attempt_id: str, coordinator: Coordinator, offset: Cursor = 0,
+) -> OutputPage:
+    return coordinator.ledger.output(run_id, attempt_id, offset)
+
+
+@job_router.get("/{run_id}/checkpoints", responses=_errors(404), operation_id="listRunCheckpoints")
+def list_run_checkpoints(
+    run_id: str, coordinator: Coordinator, offset: Cursor = 0, limit: Limit = 50,
+) -> CheckpointPage:
+    return coordinator.ledger.checkpoints(run_id, offset, limit)
+
+
 @job_router.post("/{run_id}/cancel", responses=_errors(404), operation_id="cancelRun")
 def cancel_run(run_id: str, coordinator: Coordinator) -> JobRun:
     return coordinator.ledger.cancel(run_id)
 
 
-@job_router.post("/{run_id}/retry", responses=_errors(404, 409), operation_id="retryRun")
-async def retry_run(run_id: str, coordinator: Coordinator) -> JobRun:
-    run = await run_in_threadpool(coordinator.ledger.retry, run_id)
+@job_router.post("/{run_id}/retry", responses=_errors(400, 404, 409), operation_id="retryRun")
+async def retry_run(run_id: str, coordinator: Coordinator, start: RetryRunRequest | None = None) -> JobRun:
+    run = await run_in_threadpool(coordinator.ledger.retry, run_id, start or RetryRunRequest())
     coordinator.wake()
     return run
 
 
 @job_router.get("/{run_id}/artifact", responses=_errors(404), operation_id="getRunArtifact")
-def get_run_artifact(run_id: str, coordinator: Coordinator) -> CpuJobArtifact:
+def get_run_artifact(run_id: str, coordinator: Coordinator) -> RunArtifact:
     return coordinator.ledger.artifact(run_id)

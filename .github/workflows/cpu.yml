@@ -25,12 +25,13 @@ jobs:
             tools/api-codegen/package-lock.json
       - run: npm ci
         working-directory: apps/web
-      - name: Check generated dataset import API
+      - name: Check generated API clients
         run: |
           uv run --locked python scripts/export_dataset_import_openapi.py
+          uv run --locked python scripts/export_run_openapi.py
           npm --prefix tools/api-codegen ci
           npm --prefix tools/api-codegen run generate
-          git diff --exit-code -- contracts/dataset-import.openapi.json apps/web/src/api/generated
+          git diff --exit-code -- contracts/dataset-import.openapi.json contracts/runs.openapi.json apps/web/src/api/generated
           test -z "$(git ls-files --others --exclude-standard -- apps/web/src/api/generated)"
       - run: npm run typecheck
         working-directory: apps/web

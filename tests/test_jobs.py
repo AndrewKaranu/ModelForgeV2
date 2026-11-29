@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
@@ -22,12 +23,22 @@ from fastapi.testclient import TestClient
 
 from modelforge.api import local_app
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
-from modelforge.cpu_jobs import coordinator_lock
+from modelforge.coordinator_lock import coordinator_lock
 from modelforge.job_ledger import CpuJobArtifact, CpuJobRequest, JobError, JobLedger
-from modelforge.training_contracts import LogLine, validate_run_events
+from modelforge.run_contracts import RUN_ARTIFACT, RetryRunRequest, RunApiError
+from modelforge.training_contracts import (
+    MAX_LISTED_ISSUES,
+    ConfigIssue,
+    LogLine,
+    RunError,
+    SftConfigError,
+    parse_sft_request,
+    validate_run_events,
+)
 
 
 RUNS = "/api/runs"
+TRAINING_FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "fixtures" / "training"
 REQUEST = CpuJobRequest(kind="cpu_test", steps=2)
 
 
@@ -184,6 +195,123 @@ class JobLedgerTests(TestCase):
         self.store_request(run, '{"kind":"cpu_test"}')
         self.assertEqual(self.ledger.submit(CpuJobRequest(kind="cpu_test"), "defaults").run_id, run.run_id)
 
+    def execute(self, statement, *values):
+        with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute(statement, values)
+
+    def add_checkpoint(self, checkpoint_id, run, step, *, expired=False):
+        ref = self.store.put(io.BytesIO(checkpoint_id.encode()))
+        self.execute("""
+            INSERT INTO run_checkpoints (
+                checkpoint_id, run_id, attempt_id, global_step, manifest_json, created_at, expired_at
+            ) VALUES (?, ?, ?, ?, ?, '2026-11-29T00:00:00+00:00', ?)
+        """, checkpoint_id, run.run_id, run.attempt_id, step, ref.model_dump_json(),
+            "2026-11-29T01:00:00+00:00" if expired else None)
+        return ref
+
+    def interrupted(self, key):
+        self.ledger.submit(REQUEST, key)
+        attempt = self.ledger.claim_next()
+        self.ledger.interrupt(attempt, RunError(code="worker_disconnected", message="Lost.", retryable=True))
+        return self.ledger.get(attempt.run_id)
+
+    def test_runs_report_their_attempt_and_latest_error(self):
+        first = self.interrupted("errors")
+        self.assertEqual((first.attempt_number, first.error.code), (1, "worker_disconnected"))
+        retried = self.ledger.retry(first.run_id)
+        self.assertEqual((retried.attempt_number, retried.error), (2, None))
+        page = self.ledger.attempts(first.run_id, 0, 1)
+        self.assertEqual(([a.number for a in page.attempts], page.next_offset), ([2], 1))
+        page = self.ledger.attempts(first.run_id, 1, 1)
+        self.assertEqual(([a.attempt_id for a in page.attempts], page.next_offset), ([first.attempt_id], None))
+        self.assertEqual(self.ledger.cancel(first.run_id).error.code, "cancelled_by_user")
+
+    def test_controller_recovery_and_the_cpu_queue_leave_training_runs_alone(self):
+        active = self.ledger.submit(REQUEST, "sft-active")
+        self.ledger.claim_next()
+        queued = self.ledger.submit(REQUEST, "sft-queued")
+        self.execute("UPDATE runs SET kind = 'sft' WHERE run_id IN (?, ?)", active.run_id, queued.run_id)
+        cpu = self.ledger.submit(REQUEST, "cpu")
+        before = [self.ledger.get(run.run_id) for run in (active, queued)]
+        self.assertEqual([run.state for run in before], ["validating", "queued"])
+
+        self.assertEqual(self.ledger.claim_next().run_id, cpu.run_id)
+        self.assertIsNone(self.ledger.claim_next())
+        self.ledger.interrupt_active()
+        self.assertEqual(self.ledger.get(cpu.run_id).state, "interrupted")
+        self.assertEqual([self.ledger.get(run.run_id) for run in (active, queued)], before)
+
+    def test_retry_starts_from_the_chosen_available_checkpoint(self):
+        run, other = self.interrupted("resume"), self.interrupted("other")
+        ref = self.add_checkpoint("step-40", run, 40)
+        self.add_checkpoint("step-20", run, 20)
+        self.add_checkpoint("removed", run, 30, expired=True)
+        self.add_checkpoint("foreign", other, 10)
+
+        page = self.ledger.checkpoints(run.run_id, 0, 2)
+        self.assertEqual([(c.checkpoint_id, c.available) for c in page.checkpoints],
+                         [("removed", False), ("step-20", True)])
+        last = self.ledger.checkpoints(run.run_id, page.next_offset, 2)
+        self.assertEqual((last.checkpoints[0].manifest, last.checkpoints[0].attempt_id, last.next_offset),
+                         (ref, run.attempt_id, None))
+
+        for missing in ("removed", "foreign", "unknown"):
+            with self.subTest(checkpoint=missing), self.assertRaises(JobError) as rejected:
+                self.ledger.retry(run.run_id, RetryRunRequest(start_from="checkpoint", checkpoint_id=missing))
+            self.assertEqual(rejected.exception.code, "checkpoint_not_found")
+        self.assertEqual(self.ledger.get(run.run_id), run)
+
+        # The latest checkpoint is the one published last, not the one with the most steps.
+        for start, expected in (
+            (RetryRunRequest(), "step-20"),
+            (RetryRunRequest(start_from="checkpoint", checkpoint_id="step-40"), "step-40"),
+            (RetryRunRequest(start_from="beginning"), None),
+        ):
+            with self.subTest(start=start.start_from):
+                self.ledger.retry(run.run_id, start)
+                attempt = self.ledger.attempts(run.run_id, 0, 1).attempts[0]
+                self.assertEqual(attempt.start_checkpoint_id, expected)
+                self.ledger.claim_next()
+                self.ledger.interrupt_active()
+
+    def test_worker_contact_is_separate_from_run_state(self):
+        run = self.ledger.submit(REQUEST, "contact")
+        self.assertEqual((run.worker, run.worker_active), (None, False))
+        self.ledger.claim_next()
+        self.execute("UPDATE run_attempts SET worker_id = 'local', launched_at = '2026-11-29T00:00:00+00:00'")
+        self.assertEqual((self.ledger.get(run.run_id).worker, self.ledger.get(run.run_id).worker_active), (None, True))
+        for seconds, health in ((0, "connected"), (30, "stale"), (120, "disconnected")):
+            contact = datetime.now(UTC) - timedelta(seconds=seconds)
+            self.execute("UPDATE run_attempts SET last_contact_at = ?", contact.isoformat())
+            with self.subTest(seconds=seconds):
+                current = self.ledger.get(run.run_id)
+                self.assertEqual((current.state, current.worker.health, current.worker.last_contact_at),
+                                 ("validating", health, contact))
+                self.assertEqual(self.ledger.attempts(run.run_id, 0, 1).attempts[0].worker, current.worker)
+
+        self.execute("UPDATE run_attempts SET last_contact_at = ?", datetime.now(UTC).isoformat())
+        cancelled = self.ledger.cancel(run.run_id)
+        self.assertEqual((cancelled.state, cancelled.worker.health, cancelled.worker_active),
+                         ("cancelled", "connected", True))
+        self.execute("UPDATE run_attempts SET released_at = ?", datetime.now(UTC).isoformat())
+        released = self.ledger.get(run.run_id)
+        self.assertEqual((released.worker.health, released.worker_active), ("disconnected", False))
+
+    def test_an_earlier_attempts_process_still_counts_as_active(self):
+        run = self.interrupted("overlap")
+        self.execute("UPDATE run_attempts SET launched_at = '2026-11-29T00:00:00+00:00'")
+        retried = self.ledger.retry(run.run_id)
+        self.assertEqual((retried.worker, retried.worker_active), (None, True))
+
+    def test_saved_model_manifests_are_returned_as_run_artifacts(self):
+        raw = (TRAINING_FIXTURES / "model-artifact.json").read_bytes()
+        ref = self.store.put(io.BytesIO(raw))
+        run = self.ledger.submit(REQUEST, "model")
+        self.execute("UPDATE runs SET kind = 'sft', artifact_json = ? WHERE run_id = ?", ref.model_dump_json(), run.run_id)
+        self.assertEqual(self.ledger.artifact(run.run_id), RUN_ARTIFACT.validate_json(raw))
+        self.assertEqual(self.ledger.artifact(run.run_id).kind, "lora_adapter")
+
     def store_request(self, run, request):
         with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
             db.execute("UPDATE runs SET request_json = ? WHERE run_id = ?", (request, run.run_id))
@@ -257,6 +385,129 @@ class JobApiTests(TestCase):
             self.assertEqual(artifact["kind"], "cpu_test")
             self.assertEqual(artifact["result_sha256"], digest.hex())
             self.assertEqual(client.get(RUNS).json()["runs"], [latest])
+
+    def sft(self, name):
+        data = json.loads((TRAINING_FIXTURES / name).read_text(encoding="utf-8"))
+        return {"kind": "sft", "sft": data.get("request", data)}
+
+    def test_valid_training_requests_are_refused_without_queueing(self):
+        with TestClient(local_app()) as client:
+            for name in ("sft-request-minimal.json", "sft-request-full.json"):
+                response = client.post(RUNS, headers={"Idempotency-Key": name}, json=self.sft(name))
+                self.assertEqual((response.status_code, response.json()["code"]), (503, "training_unavailable"))
+            self.assertEqual(client.get(RUNS).json()["runs"], [])
+            # A refused key is unused, but an existing run still owns its key.
+            self.assertEqual(self.submit(client, "sft-request-full.json").status_code, 201)
+            reused = client.post(
+                RUNS, headers={"Idempotency-Key": "sft-request-full.json"}, json=self.sft("sft-request-full.json"))
+            self.assertEqual((reused.status_code, reused.json()["code"]), (409, "idempotency_conflict"))
+            self.assertEqual(len(client.get(RUNS).json()["runs"]), 1)
+
+    def test_training_schema_errors_match_the_request_parser(self):
+        base = self.sft("sft-request-minimal.json")["sft"]
+        cases = (
+            self.sft("sft-request-unknown-field.json")["sft"],
+            {**base, "settings": {"learning_rate": -1, "lora_r": "16", "use_qlora": True}},
+            {**base, "validation_dataset": base["train_dataset"]},
+            {key: value for key, value in base.items() if key != "recipe"},
+        )
+        with TestClient(local_app()) as client:
+            for request in cases:
+                with self.subTest(request=request), self.assertRaises(SftConfigError) as parsed:
+                    parse_sft_request(json.dumps(request))
+                expected = [issue.model_dump(mode="json") for issue in parsed.exception.issues]
+                response = client.post(RUNS, headers={"Idempotency-Key": "bad"}, json={"kind": "sft", "sft": request})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual((response.json()["code"], response.json()["issues"], response.json()["total_issues"]),
+                                 ("config_invalid", expected, len(expected)))
+
+            unknown = self.sft("sft-request-unknown-field.json")
+            for body, headers, issues in (
+                (unknown, {}, 2),
+                ({**self.sft("sft-request-full.json"), "extra": 1}, {"Idempotency-Key": "bad"}, 0),
+                ({"kind": "future"}, {"Idempotency-Key": "bad"}, 0),
+                ({"steps": 2}, {"Idempotency-Key": "bad"}, 0),
+            ):
+                with self.subTest(body=body, headers=headers):
+                    response = client.post(RUNS, headers=headers, json=body)
+                    self.assertEqual((response.status_code, response.json()["code"], response.json()["total_issues"]),
+                                     (422, "invalid_request", issues))
+            many = {**base, "settings": {f"unknown_{index}": 1 for index in range(MAX_LISTED_ISSUES + 5)}}
+            listed = client.post(
+                RUNS, headers={"Idempotency-Key": "bad"}, json={"kind": "sft", "sft": many}).json()
+            self.assertEqual((len(listed["issues"]), listed["total_issues"]),
+                             (MAX_LISTED_ISSUES, MAX_LISTED_ISSUES + 5))
+            self.assertEqual(client.get(RUNS).json()["runs"], [])
+
+    def test_attempt_routes_return_typed_errors_for_missing_data(self):
+        with TestClient(local_app()) as client:
+            run = self.submit(client, "routes").json()
+            route = f"{RUNS}/{run['run_id']}"
+            self.wait_for(lambda: client.get(route).json(), "succeeded")
+            attempt = f"{route}/attempts/{run['attempt_id']}"
+            self.assertEqual(
+                [a["attempt_id"] for a in client.get(f"{route}/attempts").json()["attempts"]], [run["attempt_id"]])
+            self.assertEqual(client.get(f"{route}/checkpoints").json(), {"checkpoints": [], "next_offset": None})
+            other = self.submit(client, "other").json()
+            for path, code in (
+                (f"{attempt}/output", "output_not_found"),
+                (f"{attempt}/preflight", "preflight_not_found"),
+                (f"{route}/attempts/{other['attempt_id']}/output", "attempt_not_found"),
+                (f"{route}/attempts/unknown/preflight", "attempt_not_found"),
+                (f"{RUNS}/unknown/attempts", "run_not_found"),
+                (f"{RUNS}/unknown/checkpoints", "run_not_found"),
+                (f"{RUNS}/unknown/attempts/{run['attempt_id']}/output", "run_not_found"),
+            ):
+                with self.subTest(path=path):
+                    response = client.get(path)
+                    self.assertEqual((response.status_code, response.json()["code"]), (404, code))
+            for path in (f"{attempt}/output?offset=-1", f"{route}/attempts?limit=0"):
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).json()["code"], "invalid_request")
+
+    def test_saved_preflight_reports_are_returned_in_full(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        report = (TRAINING_FIXTURES.parent / "runs" / "preflight-report.json").read_bytes()
+        ref = ledger.artifacts.put(io.BytesIO(report))
+        with TestClient(app) as client:
+            run = self.submit(client, "preflight").json()
+            with closing(sqlite3.connect(ledger.database_path)) as db, db:
+                db.execute("UPDATE run_attempts SET preflight_json = ?", (ref.model_dump_json(),))
+            path = f"{RUNS}/{run['run_id']}/attempts/{run['attempt_id']}/preflight"
+            self.assertEqual(client.get(path).json(), json.loads(report))
+
+    def test_retry_accepts_an_optional_starting_point(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        with TestClient(app) as client:
+            for key, body, status, code in (
+                ("none", None, 200, None),
+                ("latest", {"start_from": "latest"}, 200, None),
+                ("beginning", {"start_from": "beginning"}, 200, None),
+                ("missing", {"start_from": "checkpoint", "checkpoint_id": "x"}, 404, "checkpoint_not_found"),
+                ("no-id", {"start_from": "checkpoint"}, 422, "invalid_request"),
+                ("extra-id", {"start_from": "latest", "checkpoint_id": "x"}, 422, "invalid_request"),
+                ("unknown", {"start_from": "newest"}, 422, "invalid_request"),
+            ):
+                with self.subTest(body=body):
+                    with self.run_with_fault(ledger.artifacts, "put", OSError(errno.ENOSPC, "injected")):
+                        route = f"{RUNS}/{self.submit(client, key).json()['run_id']}"
+                        before = self.wait_for(lambda: client.get(route).json(), "interrupted")
+                    response = client.post(f"{route}/retry", **({} if body is None else {"json": body}))
+                    self.assertEqual((response.status_code, response.json().get("code")), (status, code))
+                    if status == 200:
+                        self.assertEqual((response.json()["attempt_number"], response.json()["error"]), (2, None))
+                        self.wait_for(lambda: client.get(route).json(), "succeeded")
+                    else:
+                        self.assertEqual(client.get(route).json(), before)
+
+    def test_api_errors_count_every_issue_they_shorten(self):
+        issue = ConfigIssue(code="invalid_value", message="Bad.")
+        error = RunApiError.from_issues("config_invalid", "Bad.", [issue] * (MAX_LISTED_ISSUES + 1))
+        self.assertEqual((len(error.issues), error.total_issues), (MAX_LISTED_ISSUES, MAX_LISTED_ISSUES + 1))
+        with self.assertRaises(ValueError):
+            RunApiError(code="config_invalid", message="Bad.", issues=(issue,), total_issues=2)
 
     def test_run_reads_stay_available_when_a_stored_request_cannot_be_read(self):
         app = local_app()
