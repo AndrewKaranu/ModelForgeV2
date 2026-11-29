@@ -34,6 +34,22 @@ class Model:
         self.name_or_path, self.max_seq_length, self.is_loaded_in_4bit = name_or_path, max_seq_length, in_4bit
         self.weight, self.peft_config = 0.0, {}
 
+    def forward(self, batch, step):
+        """Pair each label with a model output, and return how many pairs are wrong.
+
+        Unsloth cuts the inputs at max_seq_length, but not the labels. Its loss flattens both,
+        then uses the positions of the labels to choose outputs. It never compares their lengths,
+        so a longer batch pairs labels in every row after the first with the wrong outputs.
+        """
+        outputs = [token for row in batch["input_ids"].values for token in row[:self.max_seq_length]]
+        labels = [label for row in batch["labels"].values for label in row]
+        wrong = sum(
+            label != -100 and (outputs[position] if position < len(outputs) else None) != label
+            for position, label in enumerate(labels))
+        if wrong:
+            record("wrong_labels", step=step, count=wrong)
+        return wrong
+
     def save_pretrained(self, folder):
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
@@ -61,7 +77,7 @@ class Model:
         record("load_adapter", folder=str(folder), strict=strict_adapter_check)
 
     def generate(self, *, input_ids, max_new_tokens, **options):
-        record("generate", options=sorted(options), weight=self.weight)
+        record("generate", options=sorted(options), weight=self.weight, input_ids=input_ids.values[0])
         new = [ord(letter) for letter in plan("generated", f"Hi {self.weight:.3f}")][:max_new_tokens]
         from torch import Tensor
         scores = [float("nan")] if plan("bad_output") else [0.5]

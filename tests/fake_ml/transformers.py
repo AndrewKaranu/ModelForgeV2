@@ -39,6 +39,9 @@ class Tokenizer:
     def __call__(self, text, *, add_special_tokens, return_offsets_mapping=False, return_tensors=None):
         assert not add_special_tokens
         ids = [ord(letter) + self.shift for letter in text]
+        if plan("different_prompts") and not return_offsets_mapping:
+            # As if a prompt had different tokens on its own than it does in a training row.
+            ids = [*ids[:-1], 1]
         if return_tensors:
             from torch import Tensor
             return Batch(input_ids=Tensor([ids]))
@@ -84,14 +87,29 @@ class TrainingArguments(SimpleNamespace):
         super().__init__(**{**unset, **plan("arguments", {})})
 
 
-def DataCollatorForSeq2Seq(tokenizer, **options):
-    return options
+class DataCollatorForSeq2Seq:
+    """Pads inputs and labels to the longest row, then up to a multiple if one is set."""
+
+    def __init__(self, tokenizer, *, padding, label_pad_token_id, pad_to_multiple_of=None):
+        assert padding is True
+        self.pad_to_multiple_of, self.label_pad_token_id = pad_to_multiple_of, label_pad_token_id
+
+    def __call__(self, rows):
+        from torch import Tensor
+        width, multiple = max(len(row["input_ids"]) for row in rows), self.pad_to_multiple_of or 1
+        width = math.ceil(width / multiple) * multiple
+
+        def pad(name, value):
+            return Tensor([[*row[name], *[value] * (width - len(row[name]))] for row in rows])
+
+        return Batch(input_ids=pad("input_ids", 0), attention_mask=pad("attention_mask", 0),
+                     labels=pad("labels", self.label_pad_token_id))
 
 
 class Trainer:
     def __init__(self, *, model, args, train_dataset, eval_dataset, data_collator, processing_class, callbacks):
         self.model, self.args, self.callback, self.tokenizer = model, args, callbacks[0], processing_class
-        self.train_dataset, self.eval_dataset = train_dataset, eval_dataset
+        self.train_dataset, self.eval_dataset, self.data_collator = train_dataset, eval_dataset, data_collator
         self.state = TrainerState(global_step=0, epoch=0.0, max_steps=0, log_history=[])
         self.momentum = 0.0
 
@@ -100,8 +118,13 @@ class Trainer:
         self.state.log_history.append({**logs, "step": self.state.global_step})
         self.callback.on_log(self.args, self.state, None, logs=logs)
 
+    def _wrong_labels(self, rows, size):
+        return sum(self.model.forward(self.data_collator(rows[start:start + size]), self.state.global_step)
+                   for start in range(0, len(rows), size))
+
     def evaluate(self):
         record("evaluate", step=self.state.global_step)
+        self._wrong_labels(self.eval_dataset, self.args.per_device_eval_batch_size)
         bad = plan("bad_eval_at") == self.state.global_step
         self.log({"eval_loss": math.inf if bad else abs(self.model.weight) / 10, "eval_runtime": 1.0})
 
@@ -141,7 +164,10 @@ class Trainer:
     def _step(self, per_epoch):
         step = self.state.global_step + 1
         self.momentum = self.momentum / 2 + 1 / step
-        self.model.weight += self.momentum
+        size = self.args.per_device_train_batch_size * self.args.gradient_accumulation_steps
+        start = (step - 1) % per_epoch * size
+        wrong = self._wrong_labels(self.train_dataset[start:start + size], self.args.per_device_train_batch_size)
+        self.model.weight += self.momentum + wrong
         self.state.global_step, self.state.epoch = step, step / per_epoch
         loss = math.nan if plan("bad_loss_at") == step else 1 / step + self.model.weight / 100
         if not math.isfinite(loss) and self.args.logging_nan_inf_filter:

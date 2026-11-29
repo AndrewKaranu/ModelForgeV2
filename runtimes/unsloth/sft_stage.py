@@ -10,6 +10,7 @@ ML libraries are imported only where they're needed. Import Unsloth before trans
 """
 
 import io
+import json
 import math
 import os
 import shutil
@@ -20,8 +21,17 @@ from pathlib import Path
 from typing import Any
 
 from modelforge.base_snapshot import BaseModelUnavailableError, download_base_snapshot, find_base_snapshot
-from modelforge.chat_rendering import EncodedRow, RecipeRefusedError, prompt_sha256, render_chat, template_arguments
-from modelforge.dataset_contracts import ArtifactRef, ConversationRow, TextMessage
+from modelforge.chat_rendering import (
+    IGNORED_LABEL,
+    EncodedRow,
+    RecipeRefusedError,
+    RenderError,
+    encode_row,
+    prompt_sha256,
+    render_chat,
+    template_arguments,
+)
+from modelforge.dataset_contracts import ArtifactRef, ConversationRow
 from modelforge.sft_preflight import prepare_split
 from modelforge.training_contracts import (
     SETTING_FIELDS,
@@ -30,6 +40,7 @@ from modelforge.training_contracts import (
     DatasetSplit,
     LogLine,
     MetricPoint,
+    ModelRecipe,
     Precision,
     ReloadVerification,
     ResolvedSftConfig,
@@ -64,6 +75,8 @@ from modelforge.worker_protocol import (
     UnsafeFileError,
     VerificationDone,
     open_worker_file,
+    read_json_file,
+    write_new,
 )
 
 
@@ -74,8 +87,32 @@ TRAINER_STATE = "trainer_state.json"
 SCALER = "scaler.pt"
 # Resuming doesn't use these. They can contain paths on this machine, and the second is a pickle.
 _UNUSED_FILES = ("README.md", "training_args.bin")
-_VERIFY_PROMPT = "Reply with a short greeting."
+# Training saves the prompt check here for verification.
+PROMPT_CHECK = f"{OUTBOX}/prompt-check.json"
+_PAD_MULTIPLE = 8
 _VERIFY_TOKENS = 16
+# Fixed examples with no user data, so their tokens are safe to show. Neither is trained on.
+_PLAIN_EXAMPLE = {
+    "messages": [
+        {"role": "user", "content": "Reply with a short greeting."},
+        {"role": "assistant", "content": "Hello!"},
+    ],
+}
+_TOOL_EXAMPLE = {
+    "messages": [
+        {"role": "user", "content": "Where is order 7?"},
+        {"role": "assistant", "tool_calls": [
+            {"id": "call_7", "name": "lookup_order", "arguments": {"order_id": 7}},
+        ]},
+        # Tool results stay strings, even when they contain JSON.
+        {"role": "tool", "tool_call_id": "call_7", "content": '{"status": "in transit", "city": "Oslo"}'},
+        {"role": "assistant", "content": "Order 7 is in transit in Oslo."},
+    ],
+    "tools": [{
+        "name": "lookup_order", "description": "Look up an order",
+        "parameters": {"type": "object", "properties": {"order_id": {"type": "integer"}}, "required": ["order_id"]},
+    }],
+}
 
 
 class StageError(Exception):
@@ -141,6 +178,61 @@ def check_same_worker(torch: Any, config: ResolvedSftConfig, runtime: RuntimeFin
         raise StageError(
             "worker_incompatible", retryable=True, message="The worker changed after preflight. Retry the run.",
         )
+
+
+# ==================== Prompt check ====================
+
+
+def example_row(recipe: ModelRecipe) -> ConversationRow:
+    """An example that ends with an answer. If the recipe supports tools, the answer follows a tool result."""
+    example = _TOOL_EXAMPLE if recipe.supports_tools else _PLAIN_EXAMPLE
+    source = {"source_id": "prompt-check", "line_number": 1}
+    return ConversationRow.model_validate_json(json.dumps({"row_id": "prompt-check", "source": source, **example}))
+
+
+def served_prompt(tokenizer: Any, recipe: ModelRecipe) -> str:
+    """The prompt for the example's answer, rendered as it is for inference."""
+    row = example_row(recipe)
+    return render_chat(tokenizer, recipe, row.messages[:-1], row.tools, add_generation_prompt=True)
+
+
+def prompt_record(prompt: str, input_ids: Sequence[int]) -> dict[str, Any]:
+    return {"prompt_sha256": prompt_sha256(prompt), "input_ids": list(input_ids)}
+
+
+def trained_prompt(tokenizer: Any, recipe: ModelRecipe) -> dict[str, Any]:
+    """The tokens before the example's answer, from the same encoding that's used for training rows.
+
+    Inference encodes the prompt on its own. If it doesn't get these tokens, the model would be
+    served something that it wasn't trained on.
+    """
+    try:
+        encoded = encode_row(tokenizer, recipe, example_row(recipe))
+        prompt = served_prompt(tokenizer, recipe)
+    except RenderError:
+        raise StageError(
+            "config_invalid", retryable=False, message="This recipe can't render the test prompt.",
+        ) from None
+    # The answer is the last run of tokens that receive loss.
+    labels = encoded.labels
+    start = max(
+        index for index, label in enumerate(labels)
+        if label != IGNORED_LABEL and (index == 0 or labels[index - 1] == IGNORED_LABEL))
+    trained = prompt_record(prompt, encoded.input_ids[:start])
+    if trained != prompt_record(prompt, tokenizer(prompt, add_special_tokens=False)["input_ids"]):
+        raise StageError(
+            "config_invalid", retryable=False,
+            message="This recipe's prompts aren't the same in training and inference, so it can't be used.",
+        )
+    return trained
+
+
+def report_prompt(channel: StageChannel, stage: str, record: Mapping[str, Any]) -> None:
+    """Record the example's prompt hash and tokens, so different processes can be compared."""
+    channel.send(LogLine(
+        type="log", stream="system",
+        text=f"Prompt check ({stage}): {json.dumps(record, separators=(',', ':'))}",
+    ))
 
 
 # ==================== Preflight ====================
@@ -237,7 +329,11 @@ def build_trainer(
         model=model, args=arguments, train_dataset=dataset("train"),
         eval_dataset=dataset("validation") if "validation" in rows else None,
         data_collator=DataCollatorForSeq2Seq(
-            tokenizer, padding=True, label_pad_token_id=-100, pad_to_multiple_of=8,
+            tokenizer, padding=True, label_pad_token_id=IGNORED_LABEL,
+            # Unsloth cuts inputs that are longer than the limit, but not their labels. Its loss
+            # doesn't compare their lengths, so it could use the wrong labels without an error.
+            # If the limit isn't a multiple of this number, rounding up could go past it.
+            pad_to_multiple_of=_PAD_MULTIPLE if settings.max_seq_length % _PAD_MULTIPLE == 0 else None,
         ),
         processing_class=tokenizer, callbacks=[callback],
     )
@@ -248,6 +344,21 @@ def _same_rows(dataset: Any, rows: Sequence[EncodedRow]) -> bool:
         tuple(item["input_ids"]) == row.input_ids and tuple(item["labels"]) == row.labels
         for item, row in zip(dataset, rows, strict=True)
     )
+
+
+def _batches_fit(trainer: Any, limit: int) -> bool:
+    """Pad the longest row in each dataset, and check that its batch fits with matching labels.
+
+    Every other batch is the same length or shorter.
+    """
+    for dataset in (trainer.train_dataset, trainer.eval_dataset):
+        # If a dataset should have rows but doesn't, the row comparison reports it.
+        if dataset is not None and len(dataset) > 0:
+            batch = trainer.data_collator([max(dataset, key=lambda item: len(item["input_ids"]))])
+            length = batch["input_ids"].shape[1]
+            if length > limit or {batch[name].shape[1] for name in ("attention_mask", "labels")} != {length}:
+                return False
+    return True
 
 
 def changed_settings(
@@ -270,7 +381,9 @@ def changed_settings(
         "lora_alpha": lora.lora_alpha,
         "lora_dropout": lora.lora_dropout,
         "quantization": "4bit" if getattr(model, "is_loaded_in_4bit", False) else "none",
-        "max_seq_length": getattr(model, "max_seq_length", None),
+        "max_seq_length": (
+            getattr(model, "max_seq_length", None) if _batches_fit(trainer, settings.max_seq_length) else None
+        ),
         "seed": arguments.seed if arguments.seed == arguments.data_seed else None,
         "loss_target": "assistant_only" if same_rows else None,
         "packing": not same_rows,
@@ -371,6 +484,10 @@ def train(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
     check_same_worker(torch, config, runtime)
     snapshot = find_base_snapshot(config.recipe)
     tokenizer = load_tokenizer(snapshot, config.recipe)
+    # Check this before loading the model. Verification must get exactly the same prompt.
+    record = trained_prompt(tokenizer, config.recipe)
+    write_new(folder / PROMPT_CHECK, json.dumps(record).encode("utf-8"))
+    report_prompt(channel, "train", record)
     rows, issues = encode_datasets(folder, spec.model_copy(update={"config": config}), tokenizer)
     if issues:
         raise StageError(
@@ -467,23 +584,20 @@ def verify(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
         raise failed("The saved adapter doesn't load completely on the base model.") from None
     FastLanguageModel.for_inference(model)
 
-    # The saved tokenizer must encode the prompt exactly as the pinned one does.
-    prompts = []
-    for source in (snapshot, saved):
-        try:
-            tokenizer = load_tokenizer(source, recipe)
-        except (OSError, ValueError):
-            # RecipeRefusedError is a ValueError. Here, it means the saved template has changed.
-            if source == snapshot:
-                raise
-            raise failed("The saved tokenizer can't be loaded, or its chat template changed.") from None
-        prompt = render_chat(
-            tokenizer, recipe, [TextMessage(role="user", content=_VERIFY_PROMPT)], add_generation_prompt=True)
-        prompts.append((prompt, list(tokenizer(prompt, add_special_tokens=False)["input_ids"])))
-    if prompts[0] != prompts[1]:
-        raise failed("The saved tokenizer doesn't encode text in the same way as the base model's.")
+    try:
+        tokenizer = load_tokenizer(saved, recipe)
+    except (OSError, ValueError):
+        # RecipeRefusedError is a ValueError. Here, it means the saved template has changed.
+        raise failed("The saved tokenizer can't be loaded, or its chat template changed.") from None
+    # After a clean reload, the saved tokenizer must give the model the same tokens as training.
+    prompt = served_prompt(tokenizer, recipe)
+    inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")
+    record = prompt_record(prompt, inputs["input_ids"][0].tolist())
+    report_prompt(channel, "verify", record)
+    if read_json_file(folder, PROMPT_CHECK) != json.dumps(record).encode("utf-8"):
+        raise failed("The saved tokenizer doesn't encode the test prompt in the same way as training did.")
 
-    inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
+    inputs = inputs.to("cuda")
     with torch.no_grad():
         result = model.generate(
             **inputs, max_new_tokens=_VERIFY_TOKENS, do_sample=False, temperature=None, top_p=None,

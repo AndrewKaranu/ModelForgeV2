@@ -22,8 +22,13 @@ class Tensor:
         return (len(self.values), len(self.values[0])) if isinstance(self.values[0], list) else (len(self.values),)
 
     def __getitem__(self, key):
+        if isinstance(key, int):
+            return Tensor(self.values[key])
         row, columns = key
         return self.values[row][columns]
+
+    def tolist(self):
+        return self.values
 
     def all(self):
         return all(self.values)

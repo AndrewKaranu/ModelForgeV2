@@ -21,7 +21,7 @@ from test_sft_checkpoints import CheckpointTestCase
 
 from modelforge.api import local_app
 from modelforge.base_snapshot import BaseModelUnavailableError
-from modelforge.chat_rendering import RecipeRefusedError
+from modelforge.chat_rendering import RecipeRefusedError, RenderError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import RetryRunRequest
 from modelforge.sft_jobs import SftCoordinator, load_training_setup
@@ -260,6 +260,22 @@ class TrainingTests(WorkerTestCase):
             self.original_request = self.request
         self.request = self.original_request
 
+    def test_every_batch_keeps_its_labels_at_a_limit_that_is_not_a_multiple_of_eight(self):
+        # Review finding: padding went past the limit. Unsloth cut the inputs, but not the labels.
+        limit = 489
+        self.assertNotEqual(limit % 8, 0)
+        self.settings(max_steps=12, max_seq_length=limit - 1)
+        self.fails_with(("failed", "dataset_incompatible"), key="too short")
+        # The longest row has exactly this many tokens.
+        self.settings(max_seq_length=limit)
+        self.ml(kill_at=11)
+        run = self.finish(self.submit("at the limit"))
+        self.ml()
+        self.ledger.retry(run.run_id)
+        self.assert_succeeded(self.finish(run))
+        self.assertEqual(len(self.logged("train")), 2)
+        self.assertEqual(self.logged("wrong_labels"), [])
+
     def test_training_must_end_at_the_expected_step(self):
         run = self.fails_with(("interrupted", "runtime_error"), stop_at=5)
         self.assertIn("ended at step 5 instead of step 30", run.error.message)
@@ -445,16 +461,66 @@ class VerificationTests(WorkerTestCase):
         self.assertEqual(load["strict"], "error")
         self.assertEqual(generated["weight"], json.loads(self.adapter(run))["lora"])
         self.assertNotEqual(generated["pid"], self.logged("train")[0]["pid"])
-        prompt = f"<{RECIPE.chat_template_kwargs['date_string']}><user>Reply with a short greeting.<end><assistant>"
-        self.assertEqual(artifact.verification.prompt_sha256, sha256(prompt.encode()).hexdigest())
         text = f"Hi {generated['weight']:.3f}"[:16]
         self.assertEqual(artifact.verification.output_sha256, sha256(text.encode()).hexdigest())
+
+    def prompt_checks(self, run):
+        found = {}
+        for event in self.events(run):
+            if event.payload.type == "log" and event.payload.text.startswith("Prompt check ("):
+                stage, _, record = event.payload.text.removeprefix("Prompt check (").partition("): ")
+                self.assertNotIn(stage, found)
+                found[stage] = json.loads(record)
+        return found
+
+    def test_training_and_the_reloaded_model_use_the_same_tool_result_prompt(self):
+        # Review finding: only a plain greeting was compared, and training didn't record a prompt.
+        run = self.finish(self.submit())
+        artifact = self.assert_succeeded(run)
+        checks = self.prompt_checks(run)
+        self.assertEqual(set(checks), {"train", "verify"})
+        self.assertEqual(checks["train"], checks["verify"])
+        prompt = "".join(map(chr, checks["train"]["input_ids"]))
+        self.assertTrue(prompt.startswith(f"<{RECIPE.chat_template_kwargs['date_string']}>"))
+        # The prompt ends after the tool result, which is still the stored string.
+        self.assertTrue(prompt.endswith('<tool>{"status": "in transit", "city": "Oslo"}<end><assistant>'), prompt)
+        self.assertIn('{"name": "lookup_order", "arguments": {"order_id": 7}}', prompt)
+        digest = sha256(prompt.encode()).hexdigest()
+        self.assertEqual({digest}, {checks["train"]["prompt_sha256"], artifact.verification.prompt_sha256})
+        # The reloaded model generated from exactly the tokens that training recorded.
+        (generated,) = self.logged("generate")
+        self.assertEqual(generated["input_ids"], checks["train"]["input_ids"])
+
+    def test_different_training_and_inference_prompts_stop_before_the_model_loads(self):
+        run = self.fails_with(("failed", "config_invalid"), different_prompts=True)
+        self.assertIn("training and inference", run.error.message)
+        self.assertEqual((self.logged("load_model"), self.prompt_checks(run)), ([], {}))
+
+    def test_verification_needs_the_prompt_that_training_recorded(self):
+        self.settings(max_steps=2)
+        for damage in ("changed", "missing"):
+            with self.subTest(damage):
+                for path in ("go", "verify.waiting"):
+                    (self.control / path).unlink(missing_ok=True)
+                self.ml(wait_before_verify="go")
+                run = self.submit(damage)
+                self.drive((self.control / "verify.waiting").exists)
+                path = self.folder(run) / "outbox/prompt-check.json"
+                record = json.loads(path.read_text())
+                path.unlink()
+                if damage == "changed":
+                    path.write_text(json.dumps({**record, "input_ids": record["input_ids"][:-1]}))
+                self.release("go")
+                run = self.finish(run)
+                self.assertEqual(self.outcome(run), ("failed", "artifact_invalid"))
+                self.assertIn("same way as training", run.error.message)
+                self.assertEqual(self.logged("generate"), [])
 
     def test_problems_with_the_saved_files_fail_the_run(self):
         self.settings(max_steps=2)
         for plan, message in (
             ({"extra_saved_tensors": {"unexpected": 1.0}}, "doesn't load completely"),
-            ({"saved_template": "changed"}, "template changed"), ({"saved_shift": 1}, "doesn't encode text"),
+            ({"saved_template": "changed"}, "template changed"), ({"saved_shift": 1}, "same way as training"),
             ({"generated": ""}, "didn't generate"), ({"bad_output": True}, "aren't finite"),
         ):
             with self.subTest(plan):
@@ -531,6 +597,74 @@ class StageUnitTests(TestCase):
             self.assertEqual(self.stage.changed_settings(by_epoch, trainer, rows), ["epochs"])
         checked = {*changes, "epochs", "loss_target", "packing"}
         self.assertEqual(set(SETTING_FIELDS) - checked, set())
+
+    def long_rows(self, limit, length=129):
+        """A trainer with two training rows of this length. Only their second halves receive loss."""
+        settings = self.config.settings.model_copy(update={"max_seq_length": limit})
+        config = self.config.model_copy(update={"settings": settings})
+
+        def row(first, size):
+            ids = tuple(range(first, first + size))
+            return self.stage.EncodedRow(
+                row_id=str(first), input_ids=ids, labels=(-100,) * (size // 2) + ids[size // 2:])
+
+        rows = {"train": [row(1, length), row(1000, length)], "validation": [row(5, 5)]}
+        model = load_base_model(config, self.snapshot)
+        trainer = self.stage.build_trainer(config, model, None, rows, self.folder / "out", None)
+        return config, trainer, rows
+
+    def test_padding_never_goes_past_the_sequence_limit(self):
+        for limit, length, expected in (
+            (129, 129, 129), (135, 129, 129), (136, 129, 136), (136, 136, 136), (2048, 129, 136), (7, 5, 5), (8, 5, 8),
+        ):
+            with self.subTest(limit=limit, length=length):
+                config, trainer, rows = self.long_rows(limit, length)
+                batch = trainer.data_collator(trainer.train_dataset)
+                for name in ("input_ids", "attention_mask", "labels"):
+                    self.assertEqual(batch[name].shape, (2, expected))
+                self.assertEqual(trainer.model.forward(batch, 1), 0)
+                self.assertEqual(self.stage.changed_settings(config, trainer, rows), [])
+
+    def test_batches_that_do_not_fit_stop_training(self):
+        config, trainer, rows = self.long_rows(129)
+        collate = trainer.data_collator
+        # This is what the stage used to do. It gives the wrong labels without an error.
+        with patch.object(collate, "pad_to_multiple_of", 8):
+            self.assertEqual(collate(trainer.train_dataset)["input_ids"].shape, (2, 136))
+            self.assertEqual(trainer.model.forward(collate(trainer.train_dataset), 1), 65)
+            self.assertEqual(self.stage.changed_settings(config, trainer, rows), ["max_seq_length"])
+
+        def uneven(name):
+            def changed(items):
+                batch = collate(items)
+                batch[name] = type(batch[name])([row[:-1] for row in batch[name].values])
+                return batch
+            return changed
+
+        for name in ("labels", "attention_mask"):
+            with self.subTest(name), patch.object(trainer, "data_collator", uneven(name)):
+                self.assertEqual(self.stage.changed_settings(config, trainer, rows), ["max_seq_length"])
+        # The validation dataset is checked too, even if only one of its rows is too long.
+        long = [*trainer.eval_dataset, {name: [1] * 130 for name in ("input_ids", "attention_mask", "labels")}]
+        with patch.object(trainer, "eval_dataset", long):
+            self.assertIn("max_seq_length", self.stage.changed_settings(config, trainer, rows))
+
+    def test_the_prompt_example_matches_what_the_recipe_supports(self):
+        with_tools = self.stage.example_row(RECIPE)
+        self.assertEqual([message.role for message in with_tools.messages], ["user", "assistant", "tool", "assistant"])
+        self.assertIsInstance(with_tools.messages[2].content, str)
+        plain = self.stage.example_row(RECIPE.model_copy(update={"supports_tools": False}))
+        self.assertEqual(([message.role for message in plain.messages], plain.tools), (["user", "assistant"], ()))
+        tokenizer = load_tokenizer(self.snapshot, TEST_RECIPE)
+        for supports_tools in (True, False):
+            recipe = TEST_RECIPE.model_copy(update={"supports_tools": supports_tools})
+            record = self.stage.trained_prompt(tokenizer, recipe)
+            self.assertEqual("".join(map(chr, record["input_ids"])), self.stage.served_prompt(tokenizer, recipe))
+        with patch.object(self.stage, "encode_row", side_effect=RenderError("template_error", "Private")):
+            with self.assertRaises(self.stage.StageError) as refused:
+                self.stage.trained_prompt(tokenizer, TEST_RECIPE)
+        self.assertEqual(refused.exception.error.code, "config_invalid")
+        self.assertNotIn("Private", refused.exception.error.message)
 
     def test_the_stand_ins_have_the_problems_that_the_stage_avoids(self):
         # Without these, other tests could pass even if the stage's protections were removed.
