@@ -38,7 +38,7 @@ Claude reviews these changes against the shared contract and meaningful failure 
 | Task | Proposed owner | Depends on | Outcome and acceptance |
 |---|---|---|---|
 | [MF-005b](https://github.com/AndrewKaranu/ModelForgeV2/issues/9) Dataset API and persistence | Codex | MF-005a, MF-002b | Implement real import/preview/publish/reopen endpoints and metadata migrations; verify API behavior against fixtures. |
-| [MF-007b](https://github.com/AndrewKaranu/ModelForgeV2/issues/10) Connect UI to the real API | Cursor; Claude reviews | MF-007a, MF-005b | Remove fixture dependence from the user flow. Browser test imports data, sees invalid rows, freezes valid rows, restarts the service, and reopens the same version. |
+| [MF-007b](https://github.com/AndrewKaranu/ModelForgeV2/issues/10) Connect UI to the real API | Codex; Claude reviews | MF-007a, MF-005b | Remove fixture dependence from the user flow. Browser test imports data, sees invalid rows, freezes valid rows, restarts the service, and reopens the same version. |
 
 Demo gate: Andrew completes the flow without editing code. This is the first integrated capability, not a complete training release.
 

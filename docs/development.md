@@ -20,7 +20,7 @@ npm --prefix apps/web run dev
 
 Open `http://127.0.0.1:5173`. The page shows **Local controller connected** after the health request succeeds. The dev proxy targets port `8000`. To run a second worktree, start its API with `--port 8001` and run its frontend with `MODELFORGE_API_ORIGIN=http://127.0.0.1:8001 npm --prefix apps/web run dev -- --port 5174` on macOS or Linux. In PowerShell, set `$env:MODELFORGE_API_ORIGIN` first.
 
-The controller stores dataset metadata and artifacts under `~/.modelforge` by default. Set `MODELFORGE_DATA_DIR` to a private directory on a local filesystem with hard-link support to use a different location. Give concurrent worktrees separate data directories. The browser still uses the fixture transport until MF-007b. [Dataset import API walkthrough](tasks/mf-005b-dataset-import-persistence.md)
+The controller stores dataset metadata and artifacts under `~/.modelforge` by default. Set `MODELFORGE_DATA_DIR` to a private directory on a local filesystem with hard-link support to use a different location. Give concurrent worktrees separate data directories. [Live dataset import walkthrough](tasks/mf-007b-live-dataset-api.md)
 
 To serve the built workbench and API from one process on macOS or Linux, build the frontend and pass its output path when starting the API.
 
@@ -42,7 +42,14 @@ npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 
-These checks use the controller and frontend dependencies. The workbench and CI can run on a machine without an NVIDIA GPU.
+Run the browser acceptance test after building the frontend. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
+
+```sh
+npm --prefix apps/web exec -- playwright-core install --only-shell chromium
+npm --prefix apps/web run test:e2e
+```
+
+The workbench and CI can run on a machine without an NVIDIA GPU.
 
 ## GPU training runtime
 

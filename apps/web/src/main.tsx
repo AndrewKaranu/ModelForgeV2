@@ -1,8 +1,8 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createClient } from './api/generated/dataset-import/client';
 import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
-import { createFixtureClient } from './data/fixture-client';
 import { ImportDataset } from './data/import-dataset';
 import './styles.css';
 
@@ -12,12 +12,11 @@ const statusMessages = {
   unavailable: 'Local controller offline',
 };
 
+const client = createClient({ baseUrl: window.location.origin, cache: 'no-store' });
+
 function App() {
   const [status, setStatus] = useState<keyof typeof statusMessages>('checking');
   const [route, setRoute] = useState(window.location.hash || dataPath);
-  const [client] = useState(() => createFixtureClient(
-    window.localStorage, new URLSearchParams(window.location.search).get('fixture') === 'save-failure',
-  ));
 
   useEffect(() => {
     const navigate = () => setRoute(window.location.hash || dataPath);
@@ -25,28 +24,36 @@ function App() {
     return () => window.removeEventListener('hashchange', navigate);
   }, []);
 
-  useEffect(() => window.scrollTo(0, 0), [route]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [route]);
 
   useEffect(() => {
     const controller = new AbortController();
+    let nextCheck: number | undefined;
 
     async function checkHealth() {
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-        const response = await fetch('/api/health', { signal });
+        const response = await fetch('/api/health', { signal, cache: 'no-store' });
         if (!response.ok || (await response.json()).status !== 'ok') {
           throw new Error('Unexpected health response');
         }
-        setStatus('connected');
+        if (!controller.signal.aborted) setStatus('connected');
       } catch {
         if (!controller.signal.aborted) {
           setStatus('unavailable');
         }
+      } finally {
+        if (!controller.signal.aborted) nextCheck = window.setTimeout(checkHealth, 3000);
       }
     }
 
     void checkHealth();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.clearTimeout(nextCheck);
+    };
   }, []);
 
   const version = parseVersionPath(route);
@@ -67,7 +74,6 @@ function App() {
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          <div className="fixture-notice"><span><i aria-hidden="true" /> Fixture mode</span><p>Sample data only. Saves stay in this browser.</p></div>
           {importing ? <ImportDataset client={client} />
             : version ? <SavedVersion key={route} client={client} path={version} />
             : <Datasets client={client} />}
