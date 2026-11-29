@@ -40,7 +40,8 @@ def main() -> None:
     control, stage, folder = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
     plan = json.loads((control / "plan.json").read_text()).get(stage, {})
     if plan.get("ignore_term"):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for ignored in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(ignored, signal.SIG_IGN)
     spec = AttemptSpec.model_validate_json((folder / "spec.json").read_bytes())
     journal = [json.loads(line)["body"] for line in (folder / "journal.jsonl").read_text().splitlines()] \
         if (folder / "journal.jsonl").exists() else []

@@ -35,7 +35,15 @@ from .training_contracts import (
     SftConfigError,
     resolve_sft_request,
 )
-from .worker_protocol import MODEL, AttemptSpec, ModelSaved, PreflightReported, UnsafeFileError, WorkerMessage
+from .worker_protocol import (
+    MODEL,
+    START_SECONDS,
+    AttemptSpec,
+    ModelSaved,
+    PreflightReported,
+    UnsafeFileError,
+    WorkerMessage,
+)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +52,8 @@ _POLL_SECONDS = 0.5
 # itself gives a stage 10 seconds to exit.
 _KILL_SECONDS = 30.0
 _MAX_LAUNCHES = 3
+# How often to look for files left by a stopped controller or a failed cleanup.
+_CLEAN_SECONDS = 300.0
 _ACTIVE = frozenset({"validating", "running", "finalizing"})
 
 _DISCONNECTED = RunError(
@@ -101,6 +111,9 @@ class SftCoordinator:
         self._wake = asyncio.Event()
         self._stopping = False
         self._launches: dict[str, int] = {}
+        self._launched_at: dict[str, float] = {}
+        # Clean up once at startup, then every few minutes.
+        self._next_cleanup = 0.0
         self._stop_requested: dict[str, float] = {}
         self._contacts: dict[str, datetime] = {}
 
@@ -204,7 +217,19 @@ class SftCoordinator:
             except Exception as error:
                 # Storage may be unavailable. Training continues, and the next tick tries again.
                 _LOGGER.warning("Could not update a training attempt (%s)", type(error).__name__)
+        self._clean_finished()
         return self.available and self.ledger.claim_training()
+
+    def _clean_finished(self) -> None:
+        """Retry cleanup that a stopped controller or a storage error left unfinished."""
+        if self.host is None or time.monotonic() < self._next_cleanup:
+            return
+        self._next_cleanup = time.monotonic() + _CLEAN_SECONDS
+        try:
+            for attempt_id in self.ledger.finished_attempts(self.host.attempts_to_clean()):
+                self.host.discard_files(attempt_id)
+        except Exception as error:
+            _LOGGER.warning("Could not clean up finished training attempts (%s)", type(error).__name__)
 
     def _manage(self, attempt: TrainingAttempt) -> None:
         if self.host is None:
@@ -218,10 +243,10 @@ class SftCoordinator:
         self._save_contact(attempt)
         active = self._is_active(attempt)
         if active and problem is None:
-            if state == "running":
+            if state == "running" and self.host.has_started(attempt.attempt_id):
                 return
-            if state == "not_started":
-                self._launch(attempt)
+            if state in ("running", "not_started"):
+                self._launch(attempt, state)
                 return
             problem = _DISCONNECTED
         self._finish(attempt, state, problem if active else None)
@@ -235,7 +260,8 @@ class SftCoordinator:
         attempt_id = attempt.attempt_id
         self.host.request_stop(attempt_id)
         requested = self._stop_requested.setdefault(attempt_id, time.monotonic())
-        if state == "orphaned" or time.monotonic() - requested > _KILL_SECONDS:
+        if time.monotonic() - requested > _KILL_SECONDS:
+            # If the supervisor exits first, its guard ends the stages without this.
             self.host.kill(attempt_id)
         # A late process could have checked for the stop file just before it was written. Check
         # again now that it exists. Any process that starts after this will see it.
@@ -247,7 +273,7 @@ class SftCoordinator:
             self.ledger.interrupt(attempt, error)
         self.ledger.mark_released(attempt_id)
         self.host.discard_files(attempt_id)
-        for saved in (self._launches, self._stop_requested, self._contacts):
+        for saved in (self._launches, self._launched_at, self._stop_requested, self._contacts):
             saved.pop(attempt_id, None)
 
     # ==================== Starting ====================
@@ -272,18 +298,25 @@ class SftCoordinator:
             # A run cancelled before launch has no processes to stop.
             self.host.discard_files(attempt.attempt_id)
         else:
-            self._launch(attempt)
+            self._launch(attempt, "not_started")
 
-    def _launch(self, attempt: TrainingAttempt) -> None:
+    def _launch(self, attempt: TrainingAttempt, state: ProcessState) -> None:
         """Start the supervisor. A repeated launch is safe, but give up if it never starts."""
         attempt_id = attempt.attempt_id
         if self.host.is_starting(attempt_id):
+            if time.monotonic() - self._launched_at.setdefault(attempt_id, time.monotonic()) > START_SECONDS:
+                # It may have frozen before starting its guard. The next tick launches another one.
+                self.host.kill_launched(attempt_id)
+            return
+        if state == "running":
+            # An earlier controller's supervisor is starting. If it stalls, its guard ends it.
             return
         launches = self._launches.get(attempt_id, 0)
         if launches >= _MAX_LAUNCHES or self.host.command is None:
             self._finish(attempt, "not_started", _NOT_STARTED if self.host.command else _NO_WORKER)
             return
         self._launches[attempt_id] = launches + 1
+        self._launched_at[attempt_id] = time.monotonic()
         self.host.launch(attempt_id)
 
     def _open_input(self, ref: ArtifactRef) -> BinaryIO:

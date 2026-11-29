@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -103,10 +104,12 @@ class TrainingTestCase(TestCase):
         host = LocalAttemptHost(self.root)
         for folder in (self.root / "attempts").glob("[!.]*"):
             host.request_stop(folder.name)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 3
+            host.kill(folder.name)
             while is_locked(folder / "attempt.lock") and time.monotonic() < deadline:
-                host.kill(folder.name)
                 time.sleep(0.05)
+        # Some tests leave processes that nothing else can end. Only this test uses this path.
+        subprocess.run(["pkill", "-KILL", "-f", str(self.temporary)])
 
     def submit(self, key="run"):
         return self.training.submit(self.request, key)
@@ -391,16 +394,174 @@ class OwnershipTests(TrainingTestCase):
         self.assertIsNone(self.ledger.attempt(run.run_id, run.attempt_id).released_at)
         self.assertEqual(self.outcome(self.finish(run, training=restarted)), DISCONNECTED)
 
+    def freeze_launches(self, count):
+        """Freeze the first few launched processes before they can start their guards."""
+        real, frozen = self.training.host.launch, []
+
+        def launch(attempt_id):
+            real(attempt_id)
+            if len(frozen) < count:
+                process = self.training.host._launched[attempt_id]
+                os.kill(process.pid, signal.SIGSTOP)
+                frozen.append(process.pid)
+
+        self.enterContext(patch.object(self.training.host, "launch", side_effect=launch))
+        return frozen
+
+    def test_a_process_frozen_at_startup_is_replaced(self):
+        # Review finding: nothing limited how long a launched process could take to start.
+        frozen = self.freeze_launches(1)
+        run = self.submit()
+        self.drive(lambda: frozen)
+        for _ in range(3):
+            self.training.tick()
+        self.assertEqual(self.training._launches, {run.attempt_id: 1})
+        with patch("modelforge.sft_jobs.START_SECONDS", 0.5):
+            self.drive(lambda: self.training._launches[run.attempt_id] == 2)
+        finished = self.finish(run)
+        self.assertEqual(finished.attempt_number, 1)
+        self.assert_succeeded_once(finished)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(frozen[0], 0)
+
+    def test_processes_that_always_freeze_at_startup_interrupt_the_run(self):
+        frozen = self.freeze_launches(3)
+        waiting = [self.submit(), self.submit("next")]
+        with patch("modelforge.sft_jobs.START_SECONDS", 0.3):
+            self.assertEqual(self.outcome(self.finish(waiting[0])), ("interrupted", "worker_incompatible"))
+        self.assertEqual(len(frozen), 3)
+        self.assertEqual(self.finish(waiting[1]).state, "succeeded")
+
+    def test_cancelling_a_process_frozen_at_startup_releases_the_queue(self):
+        frozen = self.freeze_launches(1)
+        run, waiting = self.submit(), self.submit("next")
+        self.drive(lambda: frozen)
+        self.ledger.cancel(run.run_id)
+        self.training.tick()
+        self.assertTrue(self.ledger.get(run.run_id).worker_active)
+        with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
+            self.assertEqual(self.finish(run).state, "cancelled")
+        self.assertFalse((self.folder(run) / "started.json").exists())
+        self.assertEqual(self.finish(waiting).state, "succeeded")
+
+    def test_a_frozen_process_that_resumes_after_a_restart_does_nothing(self):
+        # It froze before taking any locks, so the new controller can't see it, but it can't do any work.
+        frozen = self.freeze_launches(1)
+        run = self.submit()
+        self.drive(lambda: frozen)
+        self.ledger.cancel(run.run_id)
+        self.assertEqual(self.finish(run, training=self.new_coordinator()).state, "cancelled")
+        before = self.ledger.get(run.run_id)
+        os.kill(frozen[0], signal.SIGCONT)
+        self.wait(lambda: not self.training.host.is_starting(run.attempt_id))
+        self.assertEqual(self.stages(), [])
+        self.assertEqual(self.ledger.get(run.run_id), before)
+
+    @contextmanager
+    def changed_supervisor(self, *changes):
+        """Run these lines in each new supervisor before it starts."""
+        code = "\n".join((
+            "import os, signal, sys, modelforge.sft_supervisor as supervisor", *changes,
+            "sys.exit(supervisor.main(sys.argv[1:]))",
+        ))
+        real = subprocess.Popen
+
+        def popen(command, **options):
+            arguments = command[command.index("modelforge.sft_supervisor") + 1:]
+            return real([command[0], "-c", code, *arguments], **options)
+
+        with patch("modelforge.local_attempt_host.subprocess.Popen", popen):
+            yield
+
+    def launch_stalled_with_locks(self, start_seconds):
+        """Freeze a supervisor after it takes its locks, but before it records its start."""
+        with self.changed_supervisor(
+            f"supervisor.START_SECONDS = {start_seconds}",
+            "supervisor.write_new = lambda *args: os.kill(os.getpid(), signal.SIGSTOP)",
+        ):
+            run = self.submit()
+            self.drive(lambda: self.folder(run).exists() and is_locked(self.folder(run) / "attempt.lock"))
+        return run
+
+    def test_the_startup_limit_ends_once_the_attempt_has_started(self):
+        # Otherwise, every run longer than the limit would be killed.
+        with self.changed_supervisor("supervisor.START_SECONDS = 2"):
+            run = self.start_until_waiting("train")
+        until = time.monotonic() + 4
+        while time.monotonic() < until:
+            self.training.tick()
+            time.sleep(0.1)
+        self.assertEqual(self.ledger.get(run.run_id).state, "running")
+        self.release("go")
+        self.assert_succeeded_once(self.finish(run))
+
+    def test_a_frozen_startup_group_that_holds_the_locks_is_replaced(self):
+        # Its guard is frozen too, so only the controller that launched it can end it.
+        run = self.launch_stalled_with_locks(60)
+        os.killpg(self.training.host._launched[run.attempt_id].pid, signal.SIGSTOP)
+        self.assertEqual(self.training.host.probe(run.attempt_id), "running")
+        with patch("modelforge.sft_jobs.START_SECONDS", 0.3):
+            self.drive(lambda: self.training._launches[run.attempt_id] == 2)
+        self.assert_succeeded_once(self.finish(run))
+
+    def test_a_stall_with_the_locks_held_is_ended_after_a_restart(self):
+        # The new controller has no handle on the process, so only its guard can end it.
+        run, waiting = self.launch_stalled_with_locks(60), self.submit("next")
+        restarted = self.new_coordinator()
+        self.assertEqual(restarted.host.probe(run.attempt_id), "running")
+        self.assertFalse(restarted.host.has_started(run.attempt_id))
+        restarted.tick()
+        self.assertEqual(restarted._launches, {})
+        self.ledger.cancel(run.run_id)
+        with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
+            self.assertEqual(self.finish(run, training=restarted).state, "cancelled")
+        self.assertEqual(self.finish(waiting, training=restarted).state, "succeeded")
+
+    def test_the_guard_limits_startup_even_without_a_controller(self):
+        run = self.launch_stalled_with_locks(1)
+        self.wait(lambda: not is_locked(self.folder(run) / "attempt.lock"))
+        self.assertFalse((self.folder(run) / "kill").exists())
+        finished = self.finish(run, training=self.new_coordinator())
+        self.assertEqual(finished.attempt_number, 1)
+        self.assert_succeeded_once(finished)
+
+    def run_beside_another_program(self, *command):
+        """Run a command in a group it doesn't lead, and check that another program there survives.
+
+        The group is separate from this test's. If this protection breaks, the guard can only
+        kill processes started here, not the whole test run.
+        """
+        code = (
+            "import subprocess, sys, time\n"
+            "other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "result = subprocess.run(sys.argv[1:], capture_output=True, text=True)\n"
+            "time.sleep(0.5)\n"
+            "print(other.poll() is None, result.returncode, result.stderr)\n"
+            "other.kill()"
+        )
+        outer = subprocess.run(
+            [sys.executable, "-c", code, *command], capture_output=True, text=True, start_new_session=True, timeout=30)
+        self.assertEqual(outer.returncode, 0, "Another program's process group was killed")
+        survived, returncode, error = outer.stdout.split(maxsplit=2)
+        self.assertEqual(survived, "True")
+        return int(returncode), error
+
     def test_only_a_supervisor_in_its_own_session_can_start(self):
         run = self.submit()
         self.training.host.command = ("/usr/bin/false", "x")
         self.drive(lambda: self.folder(run).exists())
-        result = subprocess.run(
-            [sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)), "/usr/bin/false"],
-            capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("own session", result.stderr)
+        returncode, error = self.run_beside_another_program(
+            sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)), "/usr/bin/false")
+        self.assertEqual(returncode, 2)
+        self.assertIn("own session", error)
         self.assertFalse((self.folder(run) / "started.json").exists())
+
+    def test_a_guard_never_starts_in_another_programs_group(self):
+        # This doesn't rely on the supervisor's own check.
+        code = "import sys; from pathlib import Path; from modelforge.sft_supervisor import Guard; Guard.start(Path(sys.argv[1]))"
+        returncode, error = self.run_beside_another_program(sys.executable, "-c", code, str(self.temporary))
+        self.assertEqual(returncode, 1)
+        self.assertIn("contains only its own attempt", error)
 
     def test_the_gpu_is_shared_across_data_directories(self):
         held = try_lock(gpu_lock_path())
@@ -523,27 +684,85 @@ class RecoveryTests(TrainingTestCase):
         self.assertNotEqual(finished.attempt_id, run.attempt_id)
         self.assertEqual(self.ledger.artifact(run.run_id).attempt_id, finished.attempt_id)
 
-    def test_leftover_stages_are_stopped_before_anything_else_starts(self):
+    def guard(self, run):
+        pid = self.supervisor(run)
+        children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+        (guard,) = {int(child) for child in children} - {item["pid"] for item in self.stages()}
+        return guard
+
+    def test_the_guard_ends_leftover_stages_without_a_controller(self):
         run = self.start_until_waiting("train", ignore_term=True)
         waiting = self.submit("next")
-        child = self.stages("train")[0]["pid"]
         os.kill(self.supervisor(run), signal.SIGKILL)
-        self.wait(lambda: not is_locked(self.folder(run) / "supervisor.lock"))
-        self.assertTrue(is_locked(self.folder(run) / "attempt.lock"))
-        # The stage could still be using the GPU, so other controllers must not use it.
-        self.assertTrue(is_locked(gpu_lock_path()))
-        self.assertEqual(self.training.host.probe(run.attempt_id), "orphaned")
-        with patch.object(self.training.host, "kill"):
-            for _ in range(3):
-                self.training.tick()
-        current = self.ledger.get(run.run_id)
-        self.assertEqual((current.state, current.worker_active), ("running", True))
-        self.assertEqual(self.ledger.get(waiting.run_id).state, "queued")
-        os.kill(child, 0)
-
+        self.wait(lambda: not is_locked(self.folder(run) / "attempt.lock"))
+        self.assertFalse(is_locked(gpu_lock_path()))
+        self.assertFalse((self.folder(run) / "kill").exists())
+        self.assertEqual(self.ledger.get(run.run_id).state, "running")
         self.plan()
         self.assertEqual(self.outcome(self.finish(run)), DISCONNECTED)
+        self.assertEqual(self.finish(waiting).state, "succeeded")
+
+    def test_the_guard_outlasts_signals_sent_to_its_group(self):
+        for sent in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sent.name):
+                (self.control / "train.waiting").unlink(missing_ok=True)
+                run = self.start_until_waiting("train", self.submit(sent.name), ignore_term=True)
+                supervisor = self.supervisor(run)
+                os.killpg(supervisor, sent)
+                # A background job or nohup can make the supervisor ignore the signal, so end it
+                # separately. Only the guard can then end the stage, which ignores all three.
+                try:
+                    os.kill(supervisor, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.wait(lambda: not is_locked(self.folder(run) / "attempt.lock"))
+                self.assertEqual(self.outcome(self.finish(run)), DISCONNECTED)
+
+    def test_the_guard_never_holds_the_locks(self):
+        # A frozen guard must not keep an attempt, or the GPU, locked after everything else has exited.
+        run = self.start_until_waiting("train")
+        stage, guard = self.stages("train")[0]["pid"], self.guard(run)
+        os.kill(guard, signal.SIGSTOP)
+        os.kill(self.supervisor(run), signal.SIGKILL)
+        self.wait(lambda: not is_locked(self.folder(run) / "supervisor.lock"))
+        os.kill(stage, signal.SIGKILL)
+        self.wait(lambda: not is_locked(self.folder(run) / "attempt.lock"))
+        self.assertFalse(is_locked(gpu_lock_path()))
+        os.kill(guard, 0)
+        self.assertEqual(self.outcome(self.finish(run)), DISCONNECTED)
+
+    def test_a_supervisor_without_its_guard_stops_safely(self):
+        run = self.start_until_waiting("train")
+        os.kill(self.guard(run), signal.SIGKILL)
+        finished = self.finish(run)
+        self.assertEqual(self.outcome(finished), ("interrupted", "runtime_error"))
+        self.assertIn("protects this training attempt", finished.error.message)
         self.assertFalse(is_locked(self.folder(run) / "attempt.lock"))
+
+    def test_nothing_starts_or_is_signalled_while_an_unreachable_stage_is_running(self):
+        # With no guard or supervisor, nothing can safely end the stage. The controller must wait.
+        run = self.start_until_waiting("train", ignore_term=True)
+        waiting = self.submit("next")
+        child, guard, supervisor = self.stages("train")[0]["pid"], self.guard(run), self.supervisor(run)
+        # Freeze the supervisor, so it can't stop its stage when the guard dies.
+        os.kill(supervisor, signal.SIGSTOP)
+        os.kill(guard, signal.SIGKILL)
+        os.kill(supervisor, signal.SIGKILL)
+        self.wait(lambda: not is_locked(self.folder(run) / "supervisor.lock"))
+        for training in (self.training, self.new_coordinator()):
+            with patch("modelforge.sft_jobs._KILL_SECONDS", 0), patch("os.killpg") as signalled:
+                self.assertEqual(training.host.probe(run.attempt_id), "orphaned")
+                for _ in range(3):
+                    training.tick()
+                signalled.assert_not_called()
+            current = self.ledger.get(run.run_id)
+            self.assertEqual((current.state, current.worker_active), ("running", True))
+            self.assertEqual(self.ledger.get(waiting.run_id).state, "queued")
+            # The stage could still be using the GPU, so other controllers must not use it.
+            self.assertTrue(is_locked(gpu_lock_path()))
+        os.kill(child, signal.SIGKILL)
+        self.plan()
+        self.assertEqual(self.outcome(self.finish(run)), DISCONNECTED)
         self.assertEqual(self.finish(waiting).state, "succeeded")
 
     def test_a_process_left_by_a_stage_cannot_keep_the_locks(self):
@@ -718,12 +937,24 @@ class CancellationTests(TrainingTestCase):
         self.assertGreater(time.monotonic() - started, 8)
 
     def test_a_stuck_supervisor_is_killed_with_its_stages(self):
+        for name in ("same controller", "restarted controller"):
+            with self.subTest(name):
+                (self.control / "train.waiting").unlink(missing_ok=True)
+                run = self.start_until_waiting("train", self.submit(name))
+                # After a restart, the new controller must rely on the guard.
+                training = self.training if name.startswith("same") else self.new_coordinator()
+                os.kill(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGSTOP)
+                self.ledger.cancel(run.run_id)
+                training.tick()
+                self.assertTrue(self.ledger.get(run.run_id).worker_active)
+                with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
+                    self.assert_cancelled(self.finish(run, training=training))
+
+    def test_a_frozen_group_is_killed_by_the_controller_that_launched_it(self):
+        # Its guard is frozen too.
         run = self.start_until_waiting("train")
-        pid = json.loads((self.folder(run) / "started.json").read_text())["pid"]
-        os.kill(pid, signal.SIGSTOP)
+        os.killpg(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGSTOP)
         self.ledger.cancel(run.run_id)
-        self.training.tick()
-        self.assertTrue(self.ledger.get(run.run_id).worker_active)
         with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
             self.assert_cancelled(self.finish(run))
 
@@ -755,6 +986,85 @@ class CancellationTests(TrainingTestCase):
                 self.ledger.apply(old, message)
             self.assertEqual(refused.exception.code, "stale_attempt")
         self.assertEqual(self.ledger.get(run.run_id), before)
+
+
+class CleanupTests(TrainingTestCase):
+    def large(self, attempt_id):
+        folder = self.root / "attempts" / attempt_id
+        return sorted(path.name for path in (folder / "inputs", folder / "outbox", folder.with_name(f".{attempt_id}"))
+                      if os.path.lexists(path))
+
+    def test_cleanup_is_retried_after_a_restart_and_keeps_records(self):
+        # Review finding: released attempts were never looked at again.
+        with patch.object(self.training.host, "discard_files", side_effect=OSError("stopped")):
+            run = self.finish(self.submit())
+        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        before = self.ledger.get(run.run_id)
+        self.new_coordinator().tick()
+        self.assertEqual(self.large(run.attempt_id), [])
+        names = {path.name for path in self.folder(run).iterdir()}
+        self.assertLessEqual({
+            "spec.json", "started.json", "journal.jsonl", "worker.log", "resolved-config.json", "runtime.json", "stop",
+        }, names)
+        self.assertTrue(self.training.output(run.run_id, run.attempt_id, 0).complete)
+        self.assertEqual(self.ledger.get(run.run_id), before)
+        self.assert_succeeded_once(before)
+
+    def test_failed_cleanup_is_retried_without_restarting(self):
+        with patch("modelforge.local_attempt_host.shutil.rmtree"):
+            run = self.finish(self.submit())
+            self.training._next_cleanup = 0
+            self.training.tick()
+        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        self.training.tick()
+        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        self.training._next_cleanup = 0
+        self.training.tick()
+        self.assertEqual(self.large(run.attempt_id), [])
+
+    def test_cleanup_keeps_running_at_its_interval(self):
+        with patch("modelforge.sft_jobs._CLEAN_SECONDS", 0.5):
+            with patch("modelforge.local_attempt_host.shutil.rmtree"):
+                run = self.finish(self.submit())
+                self.training.tick()
+            self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+            # Nothing else changes, and the cleanup time isn't reset.
+            self.drive(lambda: not self.large(run.attempt_id), seconds=5)
+
+    def test_unfinished_input_copies_are_removed(self):
+        run = self.submit()
+        with patch("modelforge.local_attempt_host.write_new", side_effect=OSError("stopped")):
+            self.drive(lambda: self.large(run.attempt_id))
+        self.assertEqual(self.large(run.attempt_id), [f".{run.attempt_id}"])
+        self.ledger.cancel(run.run_id)
+        self.new_coordinator().tick()
+        self.assertEqual(self.large(run.attempt_id), [])
+
+    def test_only_finished_attempts_in_this_database_are_cleaned(self):
+        running = self.start_until_waiting("train")
+        queued = self.submit("queued")
+        attempts = self.root / "attempts"
+        for name in ("unknown", ".unknown", queued.attempt_id):
+            (attempts / name / "inputs").mkdir(parents=True)
+        outside = self.temporary / "outside"
+        (outside / "inputs").mkdir(parents=True)
+        (attempts / "linked").symlink_to(outside, target_is_directory=True)
+        self.new_coordinator().tick()
+        self.assertEqual(self.large(running.attempt_id), ["inputs", "outbox"])
+        self.assertEqual(self.large(queued.attempt_id), ["inputs"])
+        self.assertTrue((attempts / "unknown/inputs").exists() and (attempts / ".unknown/inputs").exists())
+        self.assertTrue((outside / "inputs").exists())
+
+        # A cancelled attempt's files are kept until every process has exited.
+        self.ledger.cancel(running.run_id)
+        self.assertEqual(self.ledger.finished_attempts([running.attempt_id]), set())
+        for name in ("unknown", ".unknown", "linked"):
+            path = attempts / name
+            path.unlink() if path.is_symlink() else shutil.rmtree(path)
+
+    def test_cleanup_errors_never_stop_training(self):
+        with patch.object(self.training.host, "attempts_to_clean", side_effect=OSError("unavailable")):
+            self.assert_succeeded_once(self.finish(self.submit()))
 
 
 class OutputTests(TrainingTestCase):
@@ -985,6 +1295,7 @@ class ControllerTests(TrainingTestCase):
                 run = self.ledger.get(run_id)
                 self.assertEqual(run.attempt_number, 1)
                 self.assert_succeeded_once(run)
+                self.assertFalse({"inputs", "outbox"} & {path.name for path in self.folder(run).iterdir()})
 
     def test_training_outlives_killed_and_stopped_controllers_and_lost_clients(self):
         self.plan(train={"wait_for": "go"})

@@ -25,6 +25,7 @@ from .worker_protocol import (
     HEARTBEAT,
     INPUTS,
     JOURNAL,
+    KILL,
     OUTBOX,
     OUTPUT,
     SPEC,
@@ -33,7 +34,6 @@ from .worker_protocol import (
     SUPERVISOR_LOCK,
     AttemptSpec,
     Heartbeat,
-    SupervisorStart,
     UnsafeFileError,
     WorkerMessage,
     open_worker_file,
@@ -95,6 +95,10 @@ class LocalAttemptHost:
     def _folder(self, attempt_id: str) -> Path:
         return self.root / attempt_id
 
+    def _draft(self, attempt_id: str) -> Path:
+        """Where inputs are copied before the attempt's folder appears."""
+        return self.root / f".{attempt_id}"
+
     def prepare(
         self, spec: AttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
     ) -> None:
@@ -103,7 +107,7 @@ class LocalAttemptHost:
         if os.path.lexists(folder):
             return
         self.root.mkdir(mode=0o700, exist_ok=True)
-        draft = self.root / f".{spec.attempt_id}"
+        draft = self._draft(spec.attempt_id)
         # A stopped controller can leave a partial draft. Nothing has used it.
         shutil.rmtree(draft, ignore_errors=True)
         draft.mkdir(mode=0o700)
@@ -158,31 +162,47 @@ class LocalAttemptHost:
             return "orphaned"
         return "exited" if started else "not_started"
 
-    def request_stop(self, attempt_id: str) -> None:
-        """Ask the attempt to stop, now or whenever it starts."""
+    def has_started(self, attempt_id: str) -> bool:
+        """Whether the attempt recorded its start. It can record only one."""
+        return os.path.lexists(self._folder(attempt_id) / STARTED)
+
+    def _request(self, attempt_id: str, name: str) -> None:
         folder = self._folder(attempt_id)
-        if folder.is_dir() and not os.path.lexists(folder / STOP):
+        if folder.is_dir() and not os.path.lexists(folder / name):
             try:
-                write_new(folder / STOP, b"")
+                write_new(folder / name, b"")
             except FileExistsError:
                 pass
 
-    def kill(self, attempt_id: str) -> None:
-        """End every process in the attempt's group, but only if one of them still holds its lock."""
-        folder = self._folder(attempt_id)
-        content = read_json_file(folder, STARTED)
-        if content is None or not is_locked(folder / ATTEMPT_LOCK):
+    def request_stop(self, attempt_id: str) -> None:
+        """Ask the attempt to stop, now or whenever it starts."""
+        self._request(attempt_id, STOP)
+
+    def kill_launched(self, attempt_id: str) -> None:
+        """Kill the process this controller launched, and its group, if it hasn't exited.
+
+        `poll` collects an exited process. While it returns None, the process hasn't been
+        collected, so its ID and group ID can't be reused. Nothing else collects it.
+        """
+        process = self._launched.get(attempt_id)
+        if process is None or process.poll() is not None:
             return
         try:
-            group = SupervisorStart.model_validate_json(content).pid
-        except ValidationError:
-            return
-        # A group ID can't be reused while the group has members.
-        if group != os.getpgrp():
-            try:
-                os.killpg(group, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            # It exited after `poll`. macOS reports a group with no running processes as a permission error.
+            pass
+
+    def kill(self, attempt_id: str) -> None:
+        """End every process in an attempt that must not continue.
+
+        This never signals a saved process ID. The attempt's guard kills its own group, and this
+        controller can also kill a process it launched. That covers one that froze before it
+        started its guard. Such a process from an earlier controller holds no locks. If it
+        resumes, it sees the stop request.
+        """
+        self._request(attempt_id, KILL)
+        self.kill_launched(attempt_id)
 
     def last_contact(self, attempt_id: str) -> datetime | None:
         content = read_json_file(self._folder(attempt_id), HEARTBEAT)
@@ -239,12 +259,36 @@ class LocalAttemptHost:
         return OutputChunk(text=text, next_offset=offset + len(content) - unfinished, at_end=at_end and not unfinished)
 
     def discard_files(self, attempt_id: str) -> None:
-        """Remove a released attempt's large files. Its records and training output stay."""
-        self._launched.pop(attempt_id, None)
+        """Remove a finished attempt's large files. Its records and training output stay.
+
+        Anything that can't be removed now is found again by `attempts_to_clean`.
+        """
+        process = self._launched.get(attempt_id)
+        if process is None or process.poll() is not None:
+            self._launched.pop(attempt_id, None)
         self._read.pop(attempt_id, None)
         folder = self._folder(attempt_id)
-        for name in (INPUTS, OUTBOX):
-            shutil.rmtree(folder / name, ignore_errors=True)
+        if folder.is_symlink() or self.root.is_symlink():
+            # Its contents are somewhere else, so they aren't this attempt's files.
+            return
+        for leftover in (folder / INPUTS, folder / OUTBOX, self._draft(attempt_id)):
+            shutil.rmtree(leftover, ignore_errors=True)
+
+    def attempts_to_clean(self) -> set[str]:
+        """Attempts that still have large files, including unfinished input copies."""
+        found = set()
+        try:
+            entries = list(os.scandir(self.root))
+        except FileNotFoundError:
+            return found
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.name.startswith("."):
+                found.add(entry.name[1:])
+            elif any(os.path.lexists(Path(entry.path) / name) for name in (INPUTS, OUTBOX)):
+                found.add(entry.name)
+        return found
 
 
 def input_files(name: str, shards: Iterable[ArtifactRef]) -> tuple[ArtifactFile, ...]:

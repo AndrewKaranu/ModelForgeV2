@@ -39,6 +39,8 @@ RUNTIME = "runtime.json"
 JOURNAL = "journal.jsonl"
 HEARTBEAT = "heartbeat.json"
 STOP = "stop"
+# Asks the attempt's guard to kill its own process group.
+KILL = "kill"
 OUTPUT = "worker.log"
 INPUTS = "inputs"
 OUTBOX = "outbox"
@@ -52,6 +54,9 @@ MODEL = "model"
 MODEL_MANIFEST = "model.manifest.json"
 
 STAGE_CHANNEL = "MODELFORGE_STAGE_CHANNEL"
+
+# How long a launched process has to record its start.
+START_SECONDS = 60.0
 
 
 # ==================== Controller to supervisor ====================
@@ -81,7 +86,11 @@ class AttemptSpec(_Contract):
 
 
 class SupervisorStart(_Contract):
-    """Written once. The supervisor leads its process group, so this is also the group's ID."""
+    """Written once, so an attempt can start only once.
+
+    The process ID is only for people to read. Never send it a signal, because it could
+    belong to another process by then.
+    """
 
     pid: Annotated[int, Field(gt=1)]
 

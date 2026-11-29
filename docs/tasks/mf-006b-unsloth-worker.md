@@ -1,6 +1,6 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a is ready for review. Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a is in review ([PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39)). Training can't be started yet.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
@@ -36,7 +36,7 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 |---|---|---|
 | 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
 | 2 | Rendering, masks, base lookup, and dataset and worker checks | Merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) |
-| 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Ready for review |
+| 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | In review ([PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39)) |
 | 3b | Saving checkpoints, deleting old ones, and resuming from them | Needs Andrew's approval |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
@@ -87,14 +87,20 @@ If the tokenizer can't encode or decode a row, it's reported as `span_mismatch`,
 | `local_attempt_host.py` | Prepares, starts, checks, stops, and reads attempts on this machine. A remote host would provide the same methods. |
 | `sft_jobs.py` | Checks training requests, saves results, and recovers attempts after a restart. |
 
-**Starting:** the controller copies the inputs, then saves `launched_at` before it starts the supervisor. A controller that restarts at any point can launch it again. The supervisor takes `supervisor.lock`, then `attempt.lock`, and creates `started.json`, which can only be created once. Launching an attempt again has no effect. If the supervisor never starts, the controller tries three times, then interrupts the run.
+**Starting:** the controller copies the inputs, then saves `launched_at` before it starts the supervisor. A controller that restarts at any point can launch it again. The supervisor takes `supervisor.lock`, then `attempt.lock`, and creates `started.json`, which can only be created once. Launching an attempt again has no effect. A process has 60 seconds to record its start. If it doesn't, its guard ends it. The controller that launched it can also kill it, in case it froze before starting its guard. After three failed launches, the run is interrupted.
 
 **Process checks:** these decide whether an attempt has ended, so their order matters.
 1. The controller reads `started.json`, then checks `attempt.lock`, then `supervisor.lock`. A supervisor that starts during the checks can't look like it has exited.
 2. It reads the journal after these checks. If every process has exited, the journal is complete.
 3. Before releasing an attempt, it creates `stop` and checks again. Otherwise, a late supervisor could check for `stop` just before it was created, and keep running after its release. Any supervisor that starts later sees `stop`.
 
-If the supervisor exits before its stages, the controller kills the rest of the process group. It doesn't interrupt the run until they've all exited. It only kills a group while `attempt.lock` is held, because a group's ID can't be reused while it has members. A new run can't start until the last attempt is released, even if it was cancelled.
+**Ending processes:** a process ID saved on disk is never signalled, because it could belong to another process by then. There are two safe ways to end an attempt's processes:
+- **The guard:** before taking any locks, the supervisor starts a guard in its own process group. The guard can only kill its own group. Both the supervisor and the guard refuse to start unless the supervisor leads that group, so the group can't include a shell or another program. The guard kills the group if the supervisor exits, if startup takes longer than 60 seconds, or if the controller creates a `kill` file. It doesn't need a controller, and it doesn't hold any locks. It ignores SIGTERM, SIGINT, and SIGHUP. If the guard stops, the supervisor ends its stage, and the run can be retried.
+- **The controller that launched the process:** the process's ID and group ID can't be reused until the controller collects its exit status. Until then, the controller can safely kill its group, even if the guard is frozen too.
+
+A stopped or cancelled attempt has 30 seconds to exit before the controller uses both. The run isn't interrupted, the attempt isn't released, and another run can't start until all processes holding its locks have exited. This includes cancelled runs.
+
+**Cleanup:** the controller tries to delete the input, outbox, and unfinished input copy as soon as an attempt is released. It checks again at startup and every five minutes, in case it stopped or a deletion failed. It only deletes files for attempts that the database shows are finished. It doesn't follow links, even if an attempt's folder or the whole `attempts` folder has been replaced with one. It keeps records, `worker.log`, and unknown folders.
 
 **Journal:** each message, its events, and the new journal position are saved in one transaction. The first event's key includes the message's number and hash. This allows a repeated message, but refuses a reused number with different content. It doesn't need a database migration. A message's files are checked and copied to the artifact store first. If storage isn't available, training continues and the message is tried again. Damaged files and invalid messages stop the worker and interrupt the run. Event times are when the worker recorded them.
 
@@ -108,7 +114,8 @@ If the supervisor exits before its stages, the controller kills the rest of the 
 
 **Limits**
 - An attempt that starts from a checkpoint is interrupted with `checkpoint_incompatible`. PR 3b adds resume. It never starts from step 0 instead.
-- Stages inherit the locks. But Python's `subprocess` closes inherited files by default, so a program started by a stage doesn't normally hold them. If one keeps running after its stage exits, the lock can't show it. PR 4's stages must wait for any programs they start.
+- Stages inherit the locks. But Python's `subprocess` closes inherited files by default, so a program started by a stage doesn't normally hold them. When the supervisor exits, the guard ends that program too, unless it left the process group. While the supervisor is running, a program left by one stage could overlap the next. After the supervisor exits, the locks could be free for a moment before the guard ends the program. PR 4's stages must wait for any programs they start.
+- If both the guard and supervisor are gone, a stage exits the next time it sends a message. If it's stuck and never sends one, nothing can end it safely. The controller waits without interrupting the run or starting another, so someone must end the stage manually. The same is true if the whole group, including the guard, is frozen while holding locks and the controller that launched it has stopped.
 - A journal grows until its attempt ends, and `worker.log` has no size limit.
 
 ## What PR 3b must add
@@ -215,7 +222,7 @@ PR 37 merged, and both CI runs on `3ae9a59` passed. Andrew approved starting PR 
 Tests use real supervisor and stage processes. A stand-in program runs the stages without loading a model, so these results don't cover Unsloth, a GPU, or numerical results. Only tests can run the stand-in.
 
 - **Restarts:** a real controller was killed at 22 points, before and after the calls that claim, prepare, launch, save, and release an attempt. Each time, a new controller finished the same attempt. No stage ran twice, and no events were missing or repeated. Training also kept running after a controller was killed, another stopped normally, and a client disconnected. A new controller could start while the worker was still running, so the worker doesn't hold the controller's lock.
-- **Crashes:** tests kill the whole group, only the supervisor, or only a stage. If only the supervisor is killed, its leftover stage keeps the GPU lock until it stops. Another test finishes a run after its journal is read, and checks that the run isn't interrupted. A retry or a new run can't start while a process from the last attempt still holds its lock. Tests also cover late and repeated launches, a supervisor that can't start, and a child process left behind by a stage.
+- **Crashes:** tests kill the whole group, only the supervisor, or only a stage. If only the supervisor is killed, its guard ends the leftover stage without a controller. If the guard is gone too, the leftover stage keeps its locks, including the GPU lock, and nothing else starts until it exits. Another test finishes a run after its journal is read, and checks that the run isn't interrupted. A retry or a new run can't start while a process from the last attempt still holds its lock. Tests also cover late and repeated launches, a supervisor that can't start, and a child process left behind by a stage.
 - **Cancellation:** tests cancel a run while it's queued, at three points during launch, during each stage, and after its work finishes but before it's saved. Others use a stage that ignores SIGTERM, a frozen supervisor, and controllers killed at four points while stopping a run. Nothing is published after a run is cancelled.
 - **Old attempts:** every message type is refused if it has an old attempt ID or fence. So are attempts to launch, interrupt, or fail the run, or read its config.
 - **Journal:** tests cover incomplete, invalid, skipped, repeated, and changed messages, as well as full or busy storage and lost responses. If any write for a model message fails, none of it is saved, and it can be sent again.
@@ -224,8 +231,8 @@ Tests use real supervisor and stage processes. A stand-in program runs the stage
 
 Commands run and observed results on macOS:
 
-- `uv run --locked python -m unittest discover -s tests`: 294 tests passed, 76 of them new, in about 170 seconds. Before PR 3a, the 218 tests took about 16 seconds. The new tests take longer because they start real processes and wait for real timeouts.
-- **Deliberate faults:** the tests now catch all 65 faults. At first, they missed 10 of the first 64, and I added or changed tests for each one. None showed a bug in the app. For the 65th, I removed the `-P` option, and its test caught that the first time. The faults ran in separate copies, so the real source files weren't changed. Every copy was restored, and none of the test groups timed out. I recorded the test group that caught each fault, not the individual test.
+- `uv run --locked python -m unittest discover -s tests`: for `06bfdcf`, 294 tests passed, 76 of them new, in about 170 seconds. Before PR 3a, the 218 tests took about 16 seconds. The new tests take longer because they start real processes and wait for real timeouts.
+- **Deliberate faults:** for `06bfdcf`, I recorded only the test group that caught each of 65 faults. The [results after review](#first-review-of-06bfdcf) replace that run.
 - **Problems fixed during development:** a supervisor that started late could keep running after its attempt was released. Incomplete models were verified before being refused. Without `-P`, Python could load a module from the attempt's folder instead of the real one.
 - The fixtures and both API schemas were regenerated without changes. The generated clients, database migration, recipes, lockfiles, spike, and MF-003a evidence weren't changed.
 
@@ -235,4 +242,27 @@ Checks not run and why:
 - **A real full disk or power loss:** tests simulate storage errors, but don't cause real ones.
 - **Frontend checks:** PR 3a doesn't change the frontend. GitHub Actions will run them.
 
-Next action: Codex reviews PR 3a. PR 3b needs Andrew's approval.
+### First review of `06bfdcf`
+
+All three CI runs passed on Linux, including the process and lock tests: one on `474ff20` and two on `06bfdcf`. I reproduced all three findings from the [review of PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) before fixing them.
+
+| Finding | Fix |
+|---|---|
+| A process that stalled before recording its start couldn't be stopped, so the next run stayed queued (P2) | Startup is now limited to 60 seconds. The controller can kill a process it launched, even if it froze before starting its guard. The reviewer used the same controller. I also found that after a restart, a stall that held the locks couldn't be stopped. The guard fixes this, because it starts before the locks are taken. |
+| A saved process ID could be reused between the lock check and the signal (P2) | Saved IDs are never signalled. The guard kills its own group. The controller only signals a process it launched and hasn't collected. |
+| Files stayed on disk if the controller stopped between releasing an attempt and cleaning it up (P3) | Cleanup is retried at startup and every five minutes, including after a failed deletion. It also removes unfinished input copies, which had the same problem. |
+
+There's one tradeoff. If the guard and supervisor are both gone and a stage is stuck, the controller now waits. Before, it would have used the saved ID, which might have belonged to another process.
+
+**Other problems found while testing the fixes**
+- **Cleanup followed a linked attempt folder.** It could then delete folders named `inputs` and `outbox` outside the data directory. I reproduced this in a temporary folder. Cleanup now refuses a linked attempt folder or a linked `attempts` folder.
+- **The guard relied on one check.** The first fault run removed the supervisor's check that it leads its own process group. The test then started the supervisor in the same group as the fault tests, and its guard killed them all. Only test processes were affected. The controller always starts the supervisor in a new session, and the supervisor's own check was working. The guard now makes its own check too. With either check removed, the other one still protects other programs. The tests now use a separate group and confirm that another program in it survives.
+
+**Results after the fixes, on macOS**
+- All 317 Python tests pass, 23 more than on `06bfdcf`, in about 200 seconds. They also pass with SIGINT and SIGHUP ignored, as with some background jobs and `nohup`. The fixtures and API schemas didn't change when regenerated.
+- All 91 deliberate faults are caught. For each one, I recorded which test caught it.
+- **I discarded two sets of results.** The first run stopped early, as described above. In the second, all 90 faults appeared to be caught, but 18 of those results weren't valid. One new test expected SIGINT and SIGHUP to stop the supervisor, so it failed in a background job even on the correct code. I fixed the test and reran all 18. This time, every copy first had to pass the training tests on the correct code, in the same setup. The tests missed 7 faults. I added tests for 6, including the link problem above. The seventh was in code that was no longer needed, so I removed it. I then reran those 6, 2 new faults for linked folders, and 1 whose code had changed. All 9 were caught, after the correct code passed in every copy.
+- **The most serious test gap was the guard's startup limit.** If it stayed on after training started, the guard would kill any run longer than 60 seconds. The code was correct, but no test ran for that long. A test now runs past a shorter limit.
+- GitHub Actions hasn't run on these fixes yet. Check its results on PR 39. WSL2, Unsloth, and the GPU are still untested.
+
+Next action: check the fixes. PR 3b needs Andrew's approval.

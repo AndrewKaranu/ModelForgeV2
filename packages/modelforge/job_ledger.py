@@ -1,7 +1,7 @@
 """SQLite ledger for local execution attempts and their durable events."""
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -580,6 +580,20 @@ class JobLedger:
                 UPDATE run_attempts SET released_at = ?
                 WHERE attempt_id = ? AND launched_at IS NOT NULL AND released_at IS NULL
             """, (_now(), attempt_id))
+
+    def finished_attempts(self, attempt_ids: Iterable[str]) -> set[str]:
+        """Which of these training attempts can't have any processes or do any more work.
+
+        Attempts this database doesn't know are never included, so their files are kept.
+        """
+        with self._connection() as db:
+            return {attempt_id for attempt_id in attempt_ids if db.execute("""
+                SELECT 1 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
+                WHERE attempt.attempt_id = ? AND runs.kind = 'sft'
+                    AND (attempt.launched_at IS NULL OR attempt.released_at IS NOT NULL)
+                    AND NOT (runs.attempt_id = attempt.attempt_id
+                        AND runs.state IN ('queued', 'validating', 'running', 'finalizing'))
+            """, (attempt_id,)).fetchone()}
 
     def record_contact(self, attempt_id: str, at: datetime) -> None:
         """Save when the worker was last seen. This is for display only."""

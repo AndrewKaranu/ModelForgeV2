@@ -8,10 +8,15 @@ and verification loads the model cleanly.
 
 The supervisor runs each stage as `STAGE_COMMAND... STAGE ATTEMPT_FOLDER`. It's the only
 writer of the attempt's journal and never opens the run database.
+
+Before taking any locks, it starts a guard in its own process group. The guard is the only
+process that can end an attempt without a handle on it. It can only signal its own group, so
+it can't reach another process, even if an ID is reused.
 """
 
 import os
 import queue
+import select
 import signal
 import subprocess
 import sys
@@ -19,13 +24,14 @@ import threading
 import time
 import traceback
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from .dataset_contracts import ArtifactRef
-from .process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
+from .process_lock import gpu_lock_path, try_lock, wait_for_lock
 from .run_contracts import PreflightReport
 from .training_contracts import (
     ArtifactFile,
@@ -44,6 +50,7 @@ from .worker_protocol import (
     CONFIG,
     HEARTBEAT,
     JOURNAL,
+    KILL,
     MODEL,
     MODEL_MANIFEST,
     OUTBOX,
@@ -52,6 +59,7 @@ from .worker_protocol import (
     SPEC,
     STAGE_CHANNEL,
     STAGE_MESSAGE,
+    START_SECONDS,
     STARTED,
     STOP,
     SUPERVISOR_LOCK,
@@ -106,6 +114,64 @@ def _crashed(message: str) -> _Failed:
     return _Failed(RunError(code="runtime_error", message=message, retryable=True))
 
 
+def leads_group() -> bool:
+    """Whether this process leads its own group. `start_new_session` makes that true for a supervisor."""
+    return os.getpgrp() == os.getpid()
+
+
+@dataclass(frozen=True)
+class Guard:
+    """A process that ends this whole group if the supervisor exits, stalls at startup, or must be killed."""
+
+    pid: int
+    pipe: int
+
+    @classmethod
+    def start(cls, folder: Path) -> "Guard":
+        """Start the guard. Call this before starting any threads or taking any locks.
+
+        The guard kills its whole group, so refuse to start one in a group that this process
+        doesn't lead. That group could include other programs, such as a shell or a test run.
+        """
+        if not leads_group():
+            raise RuntimeError("A guard needs a process group that contains only its own attempt")
+        # Only the supervisor keeps the write end. It closes when the supervisor exits for any reason.
+        receive, send = os.pipe()
+        if (pid := os.fork()) == 0:
+            try:
+                os.close(send)
+                _watch(folder, receive)
+            finally:
+                # This ends the guard and everything else in its group, and nothing outside it.
+                os.killpg(0, signal.SIGKILL)
+        os.close(receive)
+        return cls(pid=pid, pipe=send)
+
+    def mark_started(self) -> None:
+        """The attempt has recorded its start, so the startup limit no longer applies."""
+        os.write(self.pipe, b"1")
+
+    def is_running(self) -> bool:
+        try:
+            return os.waitpid(self.pid, os.WNOHANG) == (0, 0)
+        except ChildProcessError:
+            return False
+
+
+def _watch(folder: Path, receive: int) -> None:
+    """Return when the guard must end its group."""
+    for ignored in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(ignored, signal.SIG_IGN)
+    deadline: float | None = time.monotonic() + START_SECONDS
+    while deadline is None or time.monotonic() < deadline:
+        if select.select([receive], [], [], _POLL_SECONDS)[0]:
+            if not os.read(receive, 1):
+                return
+            deadline = None
+        if os.path.lexists(folder / KILL):
+            return
+
+
 class Journal:
     """Append numbered messages. Each one is on disk before the supervisor continues."""
 
@@ -128,8 +194,8 @@ class Journal:
 
 
 class Supervisor:
-    def __init__(self, folder: Path, spec: AttemptSpec, command: Sequence[str], attempt_lock: int):
-        self.folder, self.spec, self.command = folder, spec, tuple(command)
+    def __init__(self, folder: Path, spec: AttemptSpec, command: Sequence[str], attempt_lock: int, guard: Guard):
+        self.folder, self.spec, self.command, self.guard = folder, spec, tuple(command), guard
         self.outbox = folder / OUTBOX
         # Stages inherit these locks.
         self._locks = [attempt_lock]
@@ -177,6 +243,9 @@ class Supervisor:
     def _check_stop(self) -> None:
         if os.path.lexists(self.folder / STOP):
             raise _Stopped
+        if not self.guard.is_running():
+            # Without it, nothing could end this attempt if the supervisor failed.
+            raise _crashed("The process that protects this training attempt stopped. Retry the run.")
 
     def _save(self, name: str, content: bytes) -> ArtifactFile:
         write_new(self.outbox / name, content)
@@ -351,12 +420,14 @@ def main(arguments: Sequence[str]) -> int:
     if len(arguments) < 2:
         print("Usage: python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...", file=sys.stderr)
         return 2
-    if os.getpgrp() != os.getpid():
-        # The whole group may be killed, so it must contain only this attempt.
+    if not leads_group():
+        # The guard can kill the whole group, so it must contain only this attempt.
         print("The supervisor must start in its own session.", file=sys.stderr)
         return 2
     os.umask(0o077)
     folder, command = Path(arguments[0]), arguments[1:]
+    # If this process stalls after taking a lock, the guard still ends it.
+    guard = Guard.start(folder)
     # Take the supervisor lock first. The controller checks the attempt lock first, so it can't
     # mistake a starting supervisor for leftover processes.
     supervisor_lock = wait_for_lock(folder / SUPERVISOR_LOCK, _LOCK_SECONDS)
@@ -374,13 +445,10 @@ def main(arguments: Sequence[str]) -> int:
     except FileExistsError:
         # The attempt was launched twice. Only the first launch may run.
         return 0
+    guard.mark_started()
     threading.Thread(target=_send_heartbeats, args=(folder,), daemon=True).start()
-    Supervisor(folder, spec, command, attempt_lock).run()
-
-    # A stage may have left a process behind. It would still hold the attempt and GPU locks.
-    os.close(attempt_lock)
-    if is_locked(folder / ATTEMPT_LOCK):
-        os.killpg(0, signal.SIGKILL)
+    Supervisor(folder, spec, command, attempt_lock, guard).run()
+    # When this process exits, the guard ends anything a stage left behind.
     return 0
 
 

@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -391,27 +392,75 @@ class HostTests(TestCase):
         for descriptor in held:
             os.close(descriptor)
 
-    def test_kill_needs_a_held_lock_and_a_valid_group(self):
+    def test_a_saved_process_id_is_never_signalled(self):
+        # Review finding: the ID could belong to another process by the time the signal is sent.
         self.prepare()
-        with patch("os.killpg") as kill:
-            self.host.kill("attempt")
-            write_new(self.folder / "started.json", b'{"pid": 4242}')
-            self.host.kill("attempt")
-            kill.assert_not_called()
-            held = try_lock(self.folder / "attempt.lock")
-            self.host.kill("attempt")
-            self.assertEqual(kill.call_args.args[0], 4242)
-            kill.reset_mock()
-            for content in (b'{"pid": 1}', b'{"pid": 0}', b'{"pid": -5}', b"bad", f'{{"pid": {os.getpgrp()}}}'.encode()):
-                (self.folder / "started.json").write_bytes(content)
-                self.host.kill("attempt")
-            kill.assert_not_called()
-            os.close(held)
-        (self.folder / "started.json").write_bytes(b'{"pid": 4242}')
+        write_new(self.folder / "started.json", b'{"pid": 4242}')
         held = try_lock(self.folder / "attempt.lock")
-        with patch("os.killpg", side_effect=ProcessLookupError):
+        with patch("os.killpg") as group, patch("os.kill") as single:
             self.host.kill("attempt")
+            self.host.kill("attempt")
+            group.assert_not_called()
+            single.assert_not_called()
+        self.assertTrue((self.folder / "kill").exists())
         os.close(held)
+
+    def test_only_an_uncollected_launched_process_is_signalled(self):
+        self.prepare()
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.host._launched["attempt"] = process
+        self.host.kill_launched("other")
+        self.assertIsNone(process.poll())
+        self.host.kill_launched("attempt")
+        self.assertFalse((self.folder / "kill").exists())
+        self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+        with patch("os.killpg") as group:
+            self.host.kill_launched("attempt")
+            group.assert_not_called()
+
+        # It can exit after the check, but its ID can't be reused until it's collected.
+        exited = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True)
+        self.host._launched["attempt"] = exited
+        for error in (ProcessLookupError, PermissionError):
+            with patch.object(exited, "poll", return_value=None), patch("os.killpg", side_effect=error):
+                self.host.kill_launched("attempt")
+        exited.wait(timeout=5)
+
+    def test_cleanup_never_follows_a_linked_attempt_folder(self):
+        # This could have removed folders outside the data directory.
+        outside = self.root / "outside"
+        for name in ("inputs", "outbox"):
+            (outside / name).mkdir(parents=True)
+        self.folder.parent.mkdir()
+        self.folder.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.host.attempts_to_clean(), set())
+        self.host.discard_files("attempt")
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["inputs", "outbox"])
+
+        self.folder.unlink()
+        self.folder.parent.rmdir()
+        (self.root / "elsewhere/attempt/inputs").mkdir(parents=True)
+        self.folder.parent.symlink_to(self.root / "elsewhere", target_is_directory=True)
+        self.host.discard_files("attempt")
+        self.assertTrue((self.root / "elsewhere/attempt/inputs").exists())
+
+        # A linked folder inside a real attempt isn't followed either.
+        self.folder.parent.unlink()
+        self.folder.mkdir(parents=True)
+        (self.folder / "inputs").symlink_to(outside / "inputs", target_is_directory=True)
+        (outside / "inputs" / "kept").touch()
+        self.host.discard_files("attempt")
+        self.assertTrue((outside / "inputs" / "kept").exists())
+
+    def test_a_running_process_is_still_tracked_after_its_files_are_removed(self):
+        self.prepare()
+        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.host._launched["attempt"] = process
+        self.host.discard_files("attempt")
+        self.assertTrue(self.host.is_starting("attempt"))
+        process.communicate()
+        self.host.discard_files("attempt")
+        self.assertEqual(self.host._launched, {})
 
     def test_journal_reading_continues_rereads_and_finds_problems(self):
         self.assertEqual(list(self.host.read_messages("attempt", 0)), [])
