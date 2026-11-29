@@ -53,7 +53,8 @@ class RunMigrationTests(TestCase):
 
     def start_controller(self):
         with patch.dict("os.environ", {"MODELFORGE_DATA_DIR": str(self.root), "MODELFORGE_WEB_DIST": ""}):
-            return TestClient(local_app())
+            # Use a loopback address, as a local browser would.
+            return TestClient(local_app(), base_url="http://127.0.0.1:8000")
 
     def snapshot(self):
         with self.connect() as db:

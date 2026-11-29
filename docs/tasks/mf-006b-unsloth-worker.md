@@ -87,6 +87,7 @@ Commands run and observed results on macOS:
 Checks not run and why:
 - GPU checks, because PR 1 doesn't run training.
 - Windows and WSL2. The controller lock's code moved to its own module without changes to its behavior.
+- The `Host` and `Origin` checks are in a separate, unmerged change. In a throwaway clone, they merged with PR 35 without conflicts. All 169 Python tests and all frontend checks passed, including browser tests for the checks. This used a small update to that change's tests. They now use the run database only after the controller starts.
 - GitHub Actions passed on `7e2f1e4`, before the review fixes. Check the PR for results on later commits.
 
 ### First review of `7e2f1e4`
