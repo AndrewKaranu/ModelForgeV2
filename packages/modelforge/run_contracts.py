@@ -50,8 +50,9 @@ RUN_REQUEST: TypeAdapter[CpuJobRequest | SftJobRequest] = TypeAdapter(RunRequest
 class RetryRunRequest(_Contract):
     """Where a new attempt starts.
 
-    `latest` uses the most recently published checkpoint that is still available, or
-    step 0 if there are none.
+    `latest` uses the current attempt's most recently published available checkpoint. If
+    it has none, the new attempt starts where the current one did: from the same
+    checkpoint or step 0. CPU test runs always start at step 0.
     """
 
     start_from: Literal["latest", "beginning", "checkpoint"] = "latest"
@@ -91,12 +92,16 @@ class JobRun(_Contract):
     state: RunState
     error: RunError | None = Field(description="The error from the latest state change, if it had one.")
     worker: WorkerContact | None = Field(
-        description="The current attempt's worker. Null before its first contact, and for CPU test runs.",
+        description=(
+            "The current attempt's worker. Null before its first contact, and for CPU test runs. "
+            "It can be null while worker_active is true."
+        ),
     )
     worker_active: bool = Field(
         description=(
-            "True until the exit of every worker process launched for this run is confirmed. "
-            "It can stay true after the run is cancelled."
+            "True until the exit of every worker process launched for this run is confirmed, including "
+            "processes from earlier attempts. It can stay true after the run is cancelled. "
+            "Always false for CPU test runs."
         ),
     )
     created_at: AwareDatetime

@@ -53,9 +53,14 @@ class RunFixtureTests(TestCase):
                 parsed[name] = model.model_validate_json(json.dumps(document[name]))
                 self.assertEqual(parsed[name].model_dump(mode="json"), document[name])
 
-        # Run state and worker activity can disagree, so views must show both.
-        shown = {(run.state, run.worker_active) for run in parsed["runs"].runs}
-        self.assertLessEqual({("running", True), ("cancelled", True), ("interrupted", False)}, shown)
+        # State, contact, and worker activity are separate facts, so views must show all three.
+        shown = {(run.kind, run.state, run.worker and run.worker.health, run.worker_active)
+                 for run in parsed["runs"].runs}
+        self.assertLessEqual({
+            ("sft", "running", "connected", True), ("sft", "running", "disconnected", True),
+            ("sft", "cancelled", "stale", True), ("sft", "queued", None, True),
+            ("cpu_test", "running", None, False),
+        }, shown)
         self.assertIn(None, [run.request for run in parsed["runs"].runs])
         self.assertEqual({c.available for c in parsed["checkpoints"].checkpoints}, {True, False})
         self.assertEqual(validate_run_events(parsed["events"].events), "running")

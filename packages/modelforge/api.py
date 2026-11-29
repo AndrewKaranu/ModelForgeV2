@@ -70,6 +70,8 @@ def local_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            # Upgrade run metadata under the lock this controller keeps until it stops.
+            await run_in_threadpool(ledger.migrate)
             # The lock guarantees that no other controller is staging artifacts here.
             await run_in_threadpool(discard_abandoned_staging)
             await run_in_threadpool(ledger.interrupt_active)

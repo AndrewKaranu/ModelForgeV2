@@ -325,10 +325,13 @@ def build_run_fixtures() -> dict[str, str]:
             "code": "cancelled_by_user", "retryable": False, "message": "The run was cancelled."}),
         run("run_interrupted", "interrupted", 10, worker=contact("disconnected", 9), error=DISCONNECTED),
         run("run_e", "running", 15, attempt_number=2, worker=contact("connected", 15), worker_active=True),
+        # The new attempt is queued, but the previous attempt's process hasn't exited yet.
+        run("run_waiting", "queued", 11, attempt_number=2, worker_active=True),
         run("run_bad_worker", "interrupted", 4, worker=contact("disconnected", 3), error=WORKER_ERROR),
         run("run_d", "failed", 4, worker=contact("disconnected", 3), error=DATASET_ERROR),
         run("run_trained", "succeeded", 16, worker=contact("disconnected", 16),
             artifact=ref(build_fixtures()["model-artifact.json"])),
+        run("run_cpu_active", "running", 12, **cpu),
         run("run_cpu", "succeeded", 24, **cpu, artifact=ref("cpu artifact")),
         run("run_unreadable", "failed", 2, request=None, error={
             "code": "config_invalid", "retryable": False,

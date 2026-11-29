@@ -34,6 +34,13 @@ Added by [MF-002d](https://github.com/AndrewKaranu/ModelForgeV2/issues/27). `Mod
 - An empty value means that the config records no arguments. It doesn't prove that none were used. `llama-3.2-1b-instruct-qlora` version 1 was trained with `date_string` set to `26 Jul 2024`, but its saved config is empty. `can_resume` can't detect this, because the config and its fingerprint haven't changed. A worker that loads version 1 must use that date everywhere it renders prompts, or refuse the run. The spike's `template_arguments()` supplies the date for that exact recipe only.
 - Changing a published recipe's arguments requires a new `recipe_version`.
 
+### Approved MF-006b rendering rules
+
+MF-006b PR 2 will add one shared renderer, and MF-004a must use it too. See the [MF-006b decisions](mf-006b-unsloth-worker.md#approved-decisions).
+
+- **Tool results:** training and inference pass `ToolResult.content` unchanged as a string. Tool-call arguments stay objects. Recipe version 2 was verified this way, so it doesn't need a new version. Any change needs a recorded recipe setting, a new recipe version, and new GPU evidence.
+- **Recipe version 1:** the worker and evaluation must refuse every `llama-3.2-1b-instruct-qlora` version 1 recipe, rather than supplying its original date. The MF-003a spike still supplies that date for its saved outputs.
+
 ## Requested and resolved settings
 
 Call `parse_sft_request()` on raw request JSON, then `resolve_sft_request()` with the available recipes. Resolution reports every problem it finds at once, raising `SftConfigError` with a tuple of `ConfigIssue`s. It never clamps or silently changes a value. Hardware-dependent precision stays unset until worker preflight calls `finalize_precision()`. That adds a `hardware` resolution and a new fingerprint.

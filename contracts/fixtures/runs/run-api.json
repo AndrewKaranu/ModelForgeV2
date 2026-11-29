@@ -403,6 +403,68 @@
         "artifact": null
       },
       {
+        "run_id": "run_waiting",
+        "attempt_id": "att_waiting2",
+        "attempt_number": 2,
+        "kind": "sft",
+        "request": {
+          "kind": "sft",
+          "sft": {
+            "schema_version": 1,
+            "method": "sft_lora",
+            "recipe": {
+              "recipe_id": "llama-3.2-1b-instruct-qlora",
+              "recipe_version": 1
+            },
+            "train_dataset": {
+              "dataset_id": "ds_support",
+              "version_id": "dsv_support_1",
+              "manifest": {
+                "sha256": "1a7dec3896578b9b570b3bdef5075464fba00ed1a351d1909724246c96167e93",
+                "size_bytes": 27
+              }
+            },
+            "validation_dataset": {
+              "dataset_id": "ds_support_heldout",
+              "version_id": "dsv_heldout_1",
+              "manifest": {
+                "sha256": "17904402ea6dcdecdd99f75441a24c5ac7e8075923f1efbf2d8eacf9c3cce918",
+                "size_bytes": 32
+              }
+            },
+            "settings": {
+              "epochs": null,
+              "max_steps": 96,
+              "learning_rate": 0.0001,
+              "per_device_batch_size": 2,
+              "gradient_accumulation_steps": 4,
+              "warmup_steps": 10,
+              "lora_r": 32,
+              "lora_alpha": 32,
+              "lora_dropout": 0.05,
+              "quantization": "4bit",
+              "max_seq_length": 2048,
+              "seed": 7,
+              "loss_target": "assistant_only",
+              "packing": false,
+              "eval_every_steps": 32,
+              "save_every_steps": 32,
+              "keep_checkpoints": 3
+            },
+            "output_label": "support-assistant-r32",
+            "acknowledge_unverified_recipe": true
+          }
+        },
+        "state": "queued",
+        "error": null,
+        "worker": null,
+        "worker_active": true,
+        "created_at": "2026-11-28T10:00:00Z",
+        "updated_at": "2026-11-28T10:11:00Z",
+        "last_sequence": 11,
+        "artifact": null
+      },
+      {
         "run_id": "run_bad_worker",
         "attempt_id": "att_bad_worker1",
         "attempt_number": 1,
@@ -610,6 +672,24 @@
           "sha256": "49cca2854cc23cc73f4b591ecfebbbcd809cf4b4322ad727594019c243399033",
           "size_bytes": 7534
         }
+      },
+      {
+        "run_id": "run_cpu_active",
+        "attempt_id": "att_cpu_active1",
+        "attempt_number": 1,
+        "kind": "cpu_test",
+        "request": {
+          "kind": "cpu_test",
+          "steps": 20
+        },
+        "state": "running",
+        "error": null,
+        "worker": null,
+        "worker_active": false,
+        "created_at": "2026-11-28T10:00:00Z",
+        "updated_at": "2026-11-28T10:12:00Z",
+        "last_sequence": 12,
+        "artifact": null
       },
       {
         "run_id": "run_cpu",

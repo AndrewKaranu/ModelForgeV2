@@ -317,13 +317,13 @@ export type JobRun = {
      */
     updated_at: string;
     /**
-     * The current attempt's worker. Null before its first contact, and for CPU test runs.
+     * The current attempt's worker. Null before its first contact, and for CPU test runs. It can be null while worker_active is true.
      */
     worker: WorkerContact | null;
     /**
      * Worker Active
      *
-     * True until the exit of every worker process launched for this run is confirmed. It can stay true after the run is cancelled.
+     * True until the exit of every worker process launched for this run is confirmed, including processes from earlier attempts. It can stay true after the run is cancelled. Always false for CPU test runs.
      */
     worker_active: boolean;
 };
@@ -695,8 +695,9 @@ export type ResolvedSftConfig = {
  *
  * Where a new attempt starts.
  *
- * `latest` uses the most recently published checkpoint that is still available, or
- * step 0 if there are none.
+ * `latest` uses the current attempt's most recently published available checkpoint. If
+ * it has none, the new attempt starts where the current one did: from the same
+ * checkpoint or step 0. CPU test runs always start at step 0.
  */
 export type RetryRunRequest = {
     /**

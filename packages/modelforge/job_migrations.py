@@ -1,9 +1,6 @@
 """SQLite migrations for the run metadata database."""
 
 import sqlite3
-from pathlib import Path
-
-from .coordinator_lock import coordinator_lock
 
 
 def _write_once(table: str, column: str) -> str:
@@ -11,6 +8,29 @@ def _write_once(table: str, column: str) -> str:
         CREATE TRIGGER {table}_{column}_write_once BEFORE UPDATE OF {column} ON {table}
         WHEN OLD.{column} IS NOT NULL AND NEW.{column} IS NOT OLD.{column}
         BEGIN SELECT RAISE(ABORT, '{table}.{column} is already saved and cannot be changed'); END
+    """
+
+
+def _current_attempt_exists(name: str, change: str) -> str:
+    return f"""
+        CREATE TRIGGER runs_current_attempt_{name} BEFORE {change} ON runs
+        WHEN NOT EXISTS (
+            SELECT 1 FROM run_attempts WHERE run_id = NEW.run_id AND attempt_id = NEW.attempt_id
+        )
+        BEGIN SELECT RAISE(ABORT, 'A run needs a saved row for its current attempt'); END
+    """
+
+
+def _only_written_by(version: int) -> str:
+    """Reject writes from a ledger that opened the database before it was upgraded.
+
+    Every ledger write adds an event, and version 1 can't check the schema again after
+    opening it. Each later migration must drop this trigger and add one for its version.
+    """
+    return f"""
+        CREATE TRIGGER run_events_ledger_version BEFORE INSERT ON run_events
+        WHEN NEW.ledger_version IS NOT {version}
+        BEGIN SELECT RAISE(ABORT, 'Another ModelForge version upgraded this run database. Restart ModelForge'); END
     """
 
 
@@ -48,9 +68,11 @@ _MIGRATIONS = (
     """, """
         ALTER TABLE runs ADD COLUMN error_json TEXT
     """, """
+        ALTER TABLE run_events ADD COLUMN ledger_version INTEGER
+    """, """
         CREATE TABLE run_attempts (
             attempt_id TEXT PRIMARY KEY NOT NULL,
-            run_id TEXT NOT NULL REFERENCES runs (run_id),
+            run_id TEXT NOT NULL REFERENCES runs (run_id) DEFERRABLE INITIALLY DEFERRED,
             number INTEGER NOT NULL CHECK (number > 0),
             created_at TEXT NOT NULL,
             start_checkpoint_id TEXT,
@@ -100,24 +122,23 @@ _MIGRATIONS = (
             WHERE run_events.run_id = runs.run_id AND json_extract(event_json, '$.payload.type') = 'state_changed'
             ORDER BY sequence DESC LIMIT 1
         )
-    """),
+    """, _current_attempt_exists("insert", "INSERT"),
+     _current_attempt_exists("update", "UPDATE OF run_id, attempt_id"),
+     _only_written_by(2)),
 )
+LEDGER_VERSION = len(_MIGRATIONS)
 
 
-def _version(db: sqlite3.Connection) -> int:
-    (version,) = db.execute("PRAGMA user_version").fetchone()
-    if version > len(_MIGRATIONS):
-        raise RuntimeError("Run metadata was created by a newer ModelForge version")
-    return version
+def migrate_run_metadata(db: sqlite3.Connection) -> None:
+    """Apply missing schema changes atomically.
 
-
-def migrate_run_metadata(db: sqlite3.Connection, root: Path) -> None:
-    """Apply missing schema changes atomically while no controller is using the database."""
-    if _version(db) == len(_MIGRATIONS):
-        return
-    with coordinator_lock(root), db:
+    The caller must hold the coordinator lock, and keep it for as long as it uses the database.
+    """
+    with db:
         db.execute("BEGIN IMMEDIATE")
-        version = _version(db)
+        (version,) = db.execute("PRAGMA user_version").fetchone()
+        if version > len(_MIGRATIONS):
+            raise RuntimeError("Run metadata was created by a newer ModelForge version")
         for number, statements in enumerate(_MIGRATIONS[version:], start=version + 1):
             for statement in statements:
                 db.execute(statement)

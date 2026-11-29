@@ -25,7 +25,7 @@ from modelforge.api import local_app
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
 from modelforge.coordinator_lock import coordinator_lock
 from modelforge.job_ledger import CpuJobArtifact, CpuJobRequest, JobError, JobLedger
-from modelforge.run_contracts import RUN_ARTIFACT, RetryRunRequest, RunApiError
+from modelforge.run_contracts import RUN_ARTIFACT, PreflightReport, RetryRunRequest, RunApiError
 from modelforge.training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
@@ -47,6 +47,7 @@ class JobLedgerTests(TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.store = ArtifactStore(root)
         self.ledger = JobLedger(self.store)
+        self.ledger.migrate()
 
     def artifact(self, attempt, *, owner=None):
         payload = CpuJobArtifact(
@@ -242,12 +243,28 @@ class JobLedgerTests(TestCase):
         self.assertEqual(self.ledger.get(cpu.run_id).state, "interrupted")
         self.assertEqual([self.ledger.get(run.run_id) for run in (active, queued)], before)
 
-    def test_retry_starts_from_the_chosen_available_checkpoint(self):
+    def as_sft(self, run):
+        self.execute("UPDATE runs SET kind = 'sft' WHERE run_id = ?", run.run_id)
+
+    def interrupt_again(self, run):
+        """Interrupt the queued attempt. Only the state matters, because nothing can run SFT yet."""
+        self.execute("UPDATE runs SET state = 'interrupted' WHERE run_id = ?", run.run_id)
+        return self.ledger.get(run.run_id)
+
+    def retry_start(self, run, **start):
+        self.ledger.retry(run.run_id, RetryRunRequest(**start))
+        chosen = self.ledger.attempts(run.run_id, 0, 1).attempts[0].start_checkpoint_id
+        return chosen, self.interrupt_again(run)
+
+    def test_retry_can_start_from_any_available_checkpoint_in_the_run(self):
         run, other = self.interrupted("resume"), self.interrupted("other")
+        for training in (run, other):
+            self.as_sft(training)
         ref = self.add_checkpoint("step-40", run, 40)
         self.add_checkpoint("step-20", run, 20)
         self.add_checkpoint("removed", run, 30, expired=True)
         self.add_checkpoint("foreign", other, 10)
+        run = self.ledger.get(run.run_id)
 
         page = self.ledger.checkpoints(run.run_id, 0, 2)
         self.assertEqual([(c.checkpoint_id, c.available) for c in page.checkpoints],
@@ -261,19 +278,51 @@ class JobLedgerTests(TestCase):
                 self.ledger.retry(run.run_id, RetryRunRequest(start_from="checkpoint", checkpoint_id=missing))
             self.assertEqual(rejected.exception.code, "checkpoint_not_found")
         self.assertEqual(self.ledger.get(run.run_id), run)
+        self.assertEqual(self.retry_start(run, start_from="checkpoint", checkpoint_id="step-40")[0], "step-40")
+        self.assertIsNone(self.retry_start(run, start_from="beginning")[0])
 
-        # The latest checkpoint is the one published last, not the one with the most steps.
-        for start, expected in (
-            (RetryRunRequest(), "step-20"),
-            (RetryRunRequest(start_from="checkpoint", checkpoint_id="step-40"), "step-40"),
-            (RetryRunRequest(start_from="beginning"), None),
-        ):
-            with self.subTest(start=start.start_from):
-                self.ledger.retry(run.run_id, start)
-                attempt = self.ledger.attempts(run.run_id, 0, 1).attempts[0]
-                self.assertEqual(attempt.start_checkpoint_id, expected)
-                self.ledger.claim_next()
-                self.ledger.interrupt_active()
+    def test_latest_follows_the_current_attempt_and_never_a_skipped_checkpoint(self):
+        run = self.interrupted("lineage")
+        self.as_sft(run)
+        self.add_checkpoint("step-40", run, 40)
+        self.add_checkpoint("step-20", run, 20)
+
+        # Newest means published last. An attempt without its own checkpoint keeps its start.
+        chosen, run = self.retry_start(run)
+        self.assertEqual(chosen, "step-20")
+        chosen, run = self.retry_start(run)
+        self.assertEqual(chosen, "step-20")
+
+        chosen, run = self.retry_start(run, start_from="checkpoint", checkpoint_id="step-40")
+        chosen, run = self.retry_start(run)
+        self.assertEqual(chosen, "step-40")
+
+        chosen, run = self.retry_start(run, start_from="beginning")
+        chosen, run = self.retry_start(run)
+        self.assertIsNone(chosen)
+
+        self.add_checkpoint("restart-5", run, 5)
+        self.add_checkpoint("restart-10", run, 10, expired=True)
+        chosen, run = self.retry_start(run)
+        self.assertEqual(chosen, "restart-5")
+
+        self.execute("UPDATE run_checkpoints SET expired_at = '2026-11-29T01:00:00+00:00' WHERE checkpoint_id = 'restart-5'")
+        with self.assertRaisesRegex(JobError, "Choose another checkpoint") as rejected:
+            self.ledger.retry(run.run_id)
+        self.assertEqual(rejected.exception.code, "checkpoint_not_found")
+        self.assertEqual(self.ledger.get(run.run_id), run)
+
+    def test_cpu_retries_never_claim_to_start_from_a_checkpoint(self):
+        run = self.interrupted("cpu-checkpoint")
+        self.add_checkpoint("cpu", run, 1)
+        with self.assertRaises(JobError) as rejected:
+            self.ledger.retry(run.run_id, RetryRunRequest(start_from="checkpoint", checkpoint_id="cpu"))
+        self.assertEqual(rejected.exception.code, "checkpoint_not_found")
+        self.assertEqual(self.ledger.get(run.run_id), run)
+        for start in ("latest", "beginning"):
+            with self.subTest(start=start):
+                chosen, run = self.retry_start(run, start_from=start)
+                self.assertIsNone(chosen)
 
     def test_worker_contact_is_separate_from_run_state(self):
         run = self.ledger.submit(REQUEST, "contact")
@@ -304,13 +353,30 @@ class JobLedgerTests(TestCase):
         retried = self.ledger.retry(run.run_id)
         self.assertEqual((retried.worker, retried.worker_active), (None, True))
 
-    def test_saved_model_manifests_are_returned_as_run_artifacts(self):
-        raw = (TRAINING_FIXTURES / "model-artifact.json").read_bytes()
-        ref = self.store.put(io.BytesIO(raw))
+    def test_artifacts_must_match_their_run_attempt_and_kind(self):
         run = self.ledger.submit(REQUEST, "model")
-        self.execute("UPDATE runs SET kind = 'sft', artifact_json = ? WHERE run_id = ?", ref.model_dump_json(), run.run_id)
-        self.assertEqual(self.ledger.artifact(run.run_id), RUN_ARTIFACT.validate_json(raw))
-        self.assertEqual(self.ledger.artifact(run.run_id).kind, "lora_adapter")
+        model = RUN_ARTIFACT.validate_json((TRAINING_FIXTURES / "model-artifact.json").read_bytes())
+        owned = model.model_copy(update={"run_id": run.run_id, "attempt_id": run.attempt_id})
+        cpu = CpuJobArtifact(
+            kind="cpu_test", run_id=run.run_id, attempt_id=run.attempt_id, steps=2, result_sha256="a" * 64)
+        for kind, artifact, matches in (
+            ("sft", owned, True),
+            ("sft", owned.model_copy(update={"run_id": "other"}), False),
+            ("sft", owned.model_copy(update={"attempt_id": "other"}), False),
+            ("sft", cpu, False),
+            ("cpu_test", cpu, True),
+            ("cpu_test", cpu.model_copy(update={"run_id": "other"}), False),
+            ("cpu_test", cpu.model_copy(update={"attempt_id": "other"}), False),
+            ("cpu_test", owned, False),
+        ):
+            ref = self.store.put(io.BytesIO(artifact.model_dump_json().encode("utf-8")))
+            self.execute("UPDATE runs SET kind = ?, artifact_json = ?", kind, ref.model_dump_json())
+            with self.subTest(kind=kind, run=artifact.run_id, attempt=artifact.attempt_id, artifact=artifact.kind):
+                if matches:
+                    self.assertEqual(self.ledger.artifact(run.run_id), artifact)
+                else:
+                    with self.assertRaises(ArtifactIntegrityError):
+                        self.ledger.artifact(run.run_id)
 
     def store_request(self, run, request):
         with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
@@ -465,17 +531,30 @@ class JobApiTests(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(client.get(path).json()["code"], "invalid_request")
 
-    def test_saved_preflight_reports_are_returned_in_full(self):
+    def test_preflight_reports_are_returned_only_for_their_own_attempt(self):
         app = local_app()
         ledger = app.state.job_coordinator.ledger
-        report = (TRAINING_FIXTURES.parent / "runs" / "preflight-report.json").read_bytes()
-        ref = ledger.artifacts.put(io.BytesIO(report))
+        example = PreflightReport.model_validate_json(
+            (TRAINING_FIXTURES.parent / "runs" / "preflight-report.json").read_bytes())
         with TestClient(app) as client:
             run = self.submit(client, "preflight").json()
-            with closing(sqlite3.connect(ledger.database_path)) as db, db:
-                db.execute("UPDATE run_attempts SET preflight_json = ?", (ref.model_dump_json(),))
             path = f"{RUNS}/{run['run_id']}/attempts/{run['attempt_id']}/preflight"
-            self.assertEqual(client.get(path).json(), json.loads(report))
+            owner = {"run_id": run["run_id"], "attempt_id": run["attempt_id"]}
+            for changes, status in (({}, 200), ({"run_id": "other"}, 503), ({"attempt_id": "other"}, 503)):
+                report = example.model_copy(update={**owner, **changes})
+                ref = ledger.artifacts.put(io.BytesIO(report.model_dump_json().encode("utf-8")))
+                # Saved references can't be changed, so remove that rule to simulate damaged metadata.
+                with closing(sqlite3.connect(ledger.database_path)) as db, db:
+                    db.execute("DROP TRIGGER IF EXISTS run_attempts_preflight_json_write_once")
+                    db.execute("UPDATE run_attempts SET preflight_json = ?", (ref.model_dump_json(),))
+                with self.subTest(changes=changes):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, status)
+                    if status == 200:
+                        self.assertEqual(response.json(), report.model_dump(mode="json"))
+                    else:
+                        self.assertEqual(response.json()["code"], "run_storage_unavailable")
+                        self.assertNotIn("train-12", response.text)
 
     def test_retry_accepts_an_optional_starting_point(self):
         app = local_app()
@@ -483,6 +562,7 @@ class JobApiTests(TestCase):
         with TestClient(app) as client:
             for key, body, status, code in (
                 ("none", None, 200, None),
+                ("empty", None, 200, None),
                 ("latest", {"start_from": "latest"}, 200, None),
                 ("beginning", {"start_from": "beginning"}, 200, None),
                 ("missing", {"start_from": "checkpoint", "checkpoint_id": "x"}, 404, "checkpoint_not_found"),
@@ -494,7 +574,10 @@ class JobApiTests(TestCase):
                     with self.run_with_fault(ledger.artifacts, "put", OSError(errno.ENOSPC, "injected")):
                         route = f"{RUNS}/{self.submit(client, key).json()['run_id']}"
                         before = self.wait_for(lambda: client.get(route).json(), "interrupted")
-                    response = client.post(f"{route}/retry", **({} if body is None else {"json": body}))
+                    # An empty JSON body is the same as no body.
+                    response = client.post(f"{route}/retry", **(
+                        {"headers": {"Content-Type": "application/json"}} if key == "empty" else
+                        {} if body is None else {"json": body}))
                     self.assertEqual((response.status_code, response.json().get("code")), (status, code))
                     if status == 200:
                         self.assertEqual((response.json()["attempt_number"], response.json()["error"]), (2, None))
@@ -512,6 +595,7 @@ class JobApiTests(TestCase):
     def test_run_reads_stay_available_when_a_stored_request_cannot_be_read(self):
         app = local_app()
         ledger = app.state.job_coordinator.ledger
+        ledger.migrate()
         unreadable = ledger.submit(REQUEST, "unreadable")
         healthy = ledger.submit(REQUEST, "healthy")
         stored_request = '{"kind":"future","steps":2}'
@@ -535,6 +619,9 @@ class JobApiTests(TestCase):
             self.assertEqual(detail.status_code, 200, detail.text)
             self.assertEqual(detail.json(), runs[1])
             self.assertEqual(self.final_error(client, path)["code"], "config_invalid")
+            # The run still owns its key, even though its request can't be compared.
+            reused = self.submit(client, "unreadable")
+            self.assertEqual((reused.status_code, reused.json()["code"]), (409, "idempotency_conflict"))
 
         with closing(sqlite3.connect(ledger.database_path)) as db:
             row = db.execute("SELECT request_json FROM runs WHERE run_id = ?", (unreadable.run_id,)).fetchone()

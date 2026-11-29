@@ -20,7 +20,7 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 
 | Operation | Result |
 |---|---|
-| `POST /api/runs` | Accepts a `cpu_test` or `sft` request, chosen by `kind`. SFT requests are checked, then refused with `503 training_unavailable` until MF-006b adds the worker. They aren't queued. SFT settings errors return `422 config_invalid` with `issues`. For CPU tests, returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. Requests are compared after defaults are applied. A body that can't be decoded returns `400 invalid_request`. |
+| `POST /api/runs` | Accepts a `cpu_test` or `sft` request, chosen by `kind`. SFT requests are checked, then refused with `503 training_unavailable` until MF-006b adds the worker. They aren't queued. SFT settings errors return `422 config_invalid` with `issues`. For CPU tests, returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. So does reusing the key of a run whose stored request can't be read. Requests are compared after defaults are applied. A body that can't be decoded returns `400 invalid_request`. |
 | `GET /api/runs` | Lists newest runs first with `offset`, `limit`, and `next_offset`. |
 | `GET /api/runs/{run_id}` | Returns the kind, request, state, attempt ID and number, latest error, last sequence, and committed artifact reference when available. For training runs, `worker` is the last contact with the current worker. `worker_active` stays true until every launched worker process is confirmed to have exited, so it can be true after cancellation. |
 | `GET /api/runs/{run_id}/attempts` | Lists newest attempts first, with their starting checkpoint, saved config and runtime, and worker details. CPU attempts have no training details. |
@@ -29,8 +29,10 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 | `GET /api/runs/{run_id}/checkpoints` | Lists the most recently published checkpoints first. `available` is false once the files have been removed. CPU runs have no checkpoints. |
 | `GET /api/runs/{run_id}/events?after=0&limit=50` | Returns events after the cursor in sequence order. Continue with `next_after`. The same cursor can resume polling when no newer events exist. |
 | `POST /api/runs/{run_id}/cancel` | Cancels queued or active work. Repeating cancellation returns the current terminal state. |
-| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. The optional `start_from` is `latest` (default), `beginning`, or `checkpoint` with a `checkpoint_id`. `latest` uses the most recently published available checkpoint, or step 0 if there are none. A checkpoint that is unknown, removed, or from another run returns `404 checkpoint_not_found`. |
+| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. The optional `start_from` is `latest` (default), `beginning`, or `checkpoint` with a `checkpoint_id`. `latest` uses the current attempt's most recently published available checkpoint. If it has none, the new attempt starts where the current one did. This stops a retry from returning to a checkpoint the user skipped. A checkpoint that is unknown, removed, or from another run returns `404 checkpoint_not_found`. So does `latest` if it needs the starting checkpoint but that was removed. CPU test runs always start at step 0, so choosing a checkpoint for one returns the same error. |
 | `GET /api/runs/{run_id}/artifact` | Reads the verified artifact after success: a CPU test result or a model manifest, chosen by `kind`. |
+
+Preflight reports and artifacts must match the requested run and attempt. Artifacts must also match the run's `kind`. A mismatch is a storage error and returns `503 run_storage_unavailable`, not another attempt's data. `training_unavailable` also uses `503`, so check `code`, not just the status.
 
 The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
 
@@ -52,9 +54,13 @@ Recovery interrupts only CPU test runs, because their executor runs inside the c
 
 ## Database upgrades
 
-`runs.sqlite3` is now at version 2, which adds attempts, checkpoints, saved training values, and each run's latest error. When a controller opens a version 1 database, it upgrades it in one transaction while holding the coordinator lock. Existing requests, events, states, and artifact references don't change. Attempts and errors for existing runs come from their events. If another controller holds the lock, or the upgrade fails, the database stays at version 1.
+`runs.sqlite3` is now at version 2, which adds attempts, checkpoints, saved training values, and each run's latest error. When a controller starts with a version 1 database, it takes the coordinator lock, upgrades the database in one transaction, and keeps that lock until it stops. Existing requests, events, states, and artifact references don't change. Attempts and errors for existing runs come from their events. If another controller holds the lock, or the upgrade fails, the database stays at version 1.
 
 A saved config, runtime, or preflight reference can't be replaced.
+
+An older controller can open the database, pause before taking the lock, and continue after the upgrade. Version 1 doesn't check the database version again, so the database protects itself:
+- **Older code can't write.** Every ledger write adds an event, and version 2 rejects events from any other ledger version. The whole transaction rolls back. The older controller's submit, retry, and cancel requests return `503`. Each later migration must update this rule.
+- **Every run needs its current attempt.** A run can't be added, or moved to a new attempt, unless that attempt is saved for the same run.
 
 **There is no downgrade.** Older controllers refuse a version 2 database. Before upgrading important data, stop the controller and back up the whole data directory.
 

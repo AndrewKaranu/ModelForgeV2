@@ -10,9 +10,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from .artifact_store import ArtifactStore
+from .artifact_store import ArtifactIntegrityError, ArtifactStore
 from .dataset_contracts import ArtifactRef
-from .job_migrations import migrate_run_metadata
+from .job_migrations import LEDGER_VERSION, migrate_run_metadata
 from .run_contracts import (
     RUN_ARTIFACT,
     RUN_REQUEST,
@@ -29,6 +29,7 @@ from .run_contracts import (
     RunArtifact,
     RunAttempt,
     RunCheckpoint,
+    RunKind,
     RunRequest,
 )
 from .training_contracts import (
@@ -73,6 +74,7 @@ _UNREADABLE = RunError(
 _CANCELLED = RunError(code="cancelled_by_user", message="The run was cancelled.", retryable=False)
 _CONNECTED_FOR = timedelta(seconds=15)
 _STALE_FOR = timedelta(seconds=60)
+_ARTIFACT_KINDS: dict[RunKind, str] = {"cpu_test": "cpu_test", "sft": "lora_adapter"}
 
 # Every run has a row for its current attempt.
 _RUNS = """
@@ -113,8 +115,15 @@ class JobLedger:
     def __init__(self, artifacts: ArtifactStore):
         self.artifacts = artifacts
         self.database_path = artifacts.root / "runs.sqlite3"
+
+    def migrate(self) -> None:
+        """Create or upgrade the database before any other call.
+
+        Call this while holding the coordinator lock, and keep the lock while using the ledger.
+        Otherwise, another controller could upgrade the database or use it at the same time.
+        """
         with self._connection() as db:
-            migrate_run_metadata(db, artifacts.root)
+            migrate_run_metadata(db)
             db.execute("PRAGMA journal_mode = WAL")
 
     @contextmanager
@@ -139,15 +148,19 @@ class JobLedger:
         return row
 
     @staticmethod
-    def _run(row: sqlite3.Row) -> JobRun:
-        artifact, error = row["artifact_json"], row["error_json"]
+    def _request(row: sqlite3.Row) -> RunRequest | None:
+        """The stored request, or None if this version cannot read it."""
         try:
-            request = RUN_REQUEST.validate_json(row["request_json"])
+            return RUN_REQUEST.validate_json(row["request_json"])
         except ValidationError:
-            request = None
+            return None
+
+    @classmethod
+    def _run(cls, row: sqlite3.Row) -> JobRun:
+        artifact, error = row["artifact_json"], row["error_json"]
         return JobRun(
             run_id=row["run_id"], attempt_id=row["attempt_id"], attempt_number=row["attempt_number"],
-            kind=row["kind"], request=request, state=row["state"],
+            kind=row["kind"], request=cls._request(row), state=row["state"],
             error=RunError.model_validate_json(error) if error is not None else None,
             worker=_worker(row), worker_active=bool(row["worker_active"]),
             last_sequence=row["last_sequence"], created_at=_time(row["created_at"]),
@@ -166,9 +179,9 @@ class JobLedger:
             state = payload.to_state
             error = payload.error.model_dump_json() if payload.error is not None else None
         db.execute("""
-            INSERT INTO run_events (run_id, sequence, attempt_id, event_key, event_json)
-            VALUES (?, ?, ?, ?, ?)
-        """, (event.run_id, event.sequence, event.attempt_id, key, event.model_dump_json()))
+            INSERT INTO run_events (run_id, sequence, attempt_id, event_key, event_json, ledger_version)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (event.run_id, event.sequence, event.attempt_id, key, event.model_dump_json(), LEDGER_VERSION))
         db.execute("""
             UPDATE runs SET state = ?, error_json = ?, last_sequence = ?, updated_at = ? WHERE run_id = ?
         """, (state, error, event.sequence, event.at.isoformat(timespec="microseconds"), event.run_id))
@@ -184,20 +197,22 @@ class JobLedger:
             prior = db.execute(f"{_RUNS} WHERE runs.submit_key = ?", (key,)).fetchone()
             if prior is not None:
                 # Compare parsed requests so a new field with a default still matches older submissions.
-                if RUN_REQUEST.validate_json(prior["request_json"]) != request:
+                # A request this version cannot read never matches, but it still owns its key.
+                if self._request(prior) != request:
                     raise JobError("idempotency_conflict", "This key is already associated with a different run request.")
                 return self._run(prior)
             if not isinstance(request, CpuJobRequest):
                 # MF-006b adds the training worker. Until then, nothing could run this.
                 raise JobError("training_unavailable", "Training isn't available on this controller yet.")
             run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
+            # A run can't be saved without its current attempt, so the attempt goes first.
+            db.execute("""
+                INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
+            """, (attempt_id, run_id, now))
             db.execute("""
                 INSERT INTO runs (run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (run_id, key, submitted, attempt_id, fence, now, now, request.kind))
-            db.execute("""
-                INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
-            """, (attempt_id, run_id, now))
             row = self._row(db, run_id)
             self._append(db, row, self._transition(row, "queued"))
             return self._run(self._row(db, run_id))
@@ -273,7 +288,10 @@ class JobLedger:
         if report is None:
             raise JobError("preflight_not_found", "This attempt does not have a preflight report.")
         with self.artifacts.open(ArtifactRef.model_validate_json(report)) as stream:
-            return PreflightReport.model_validate_json(stream.read())
+            saved = PreflightReport.model_validate_json(stream.read())
+        if (saved.run_id, saved.attempt_id) != (run_id, attempt_id):
+            raise ArtifactIntegrityError("The stored preflight report belongs to another attempt")
+        return saved
 
     def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
         """Read raw worker output. No worker writes any until MF-006b adds the supervisor."""
@@ -391,25 +409,43 @@ class JobLedger:
                 self._append(db, row, self._transition(row, "interrupted", _INTERRUPTED))
 
     @staticmethod
-    def _start_checkpoint(db: sqlite3.Connection, run_id: str, start: RetryRunRequest) -> str | None:
+    def _start_checkpoint(db: sqlite3.Connection, run: sqlite3.Row, start: RetryRunRequest) -> str | None:
         """The checkpoint for a new attempt, or None for step 0. Its files are checked before use."""
+        if run["kind"] == "cpu_test":
+            # The CPU executor always starts over, so an attempt must not claim otherwise.
+            if start.start_from == "checkpoint":
+                raise JobError("checkpoint_not_found", "CPU test runs can't start from a checkpoint.")
+            return None
         if start.start_from == "beginning":
             return None
         available = "SELECT checkpoint_id FROM run_checkpoints WHERE run_id = ? AND expired_at IS NULL"
+        wanted, message = start.checkpoint_id, "This run does not have that checkpoint, or its files were removed."
         if start.start_from == "latest":
-            row = db.execute(f"{available} ORDER BY rowid DESC LIMIT 1", (run_id,)).fetchone()
-            return row["checkpoint_id"] if row is not None else None
-        row = db.execute(f"{available} AND checkpoint_id = ?", (run_id, start.checkpoint_id)).fetchone()
-        if row is None:
-            raise JobError("checkpoint_not_found", "This run does not have that checkpoint, or its files were removed.")
-        return row["checkpoint_id"]
+            # Follow the current attempt, so a retry never returns to a checkpoint the user skipped.
+            newest = db.execute(
+                f"{available} AND attempt_id = ? ORDER BY rowid DESC LIMIT 1", (run["run_id"], run["attempt_id"]),
+            ).fetchone()
+            if newest is not None:
+                return newest["checkpoint_id"]
+            (wanted,) = db.execute(
+                "SELECT start_checkpoint_id FROM run_attempts WHERE attempt_id = ?", (run["attempt_id"],),
+            ).fetchone()
+            if wanted is None:
+                return None
+            message = (
+                "The checkpoint this attempt started from was removed. "
+                "Choose another checkpoint or start from the beginning."
+            )
+        if db.execute(f"{available} AND checkpoint_id = ?", (run["run_id"], wanted)).fetchone() is None:
+            raise JobError("checkpoint_not_found", message)
+        return wanted
 
     def retry(self, run_id: str, start: RetryRunRequest = RetryRunRequest()) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
             if row["state"] != "interrupted":
                 raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
-            checkpoint_id, attempt_id = self._start_checkpoint(db, run_id, start), uuid4().hex
+            checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
             db.execute("""
                 INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
                 VALUES (?, ?, ?, ?, ?)
@@ -424,4 +460,8 @@ class JobLedger:
         if run.artifact is None:
             raise JobError("artifact_not_found", "This run does not have a committed artifact.")
         with self.artifacts.open(run.artifact) as stream:
-            return RUN_ARTIFACT.validate_json(stream.read())
+            artifact = RUN_ARTIFACT.validate_json(stream.read())
+        expected = (run.run_id, run.attempt_id, _ARTIFACT_KINDS[run.kind])
+        if (artifact.run_id, artifact.attempt_id, artifact.kind) != expected:
+            raise ArtifactIntegrityError("The stored artifact does not match this run, attempt, and kind")
+        return artifact

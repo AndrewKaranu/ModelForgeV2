@@ -564,10 +564,10 @@
                 "type": "null"
               }
             ],
-            "description": "The current attempt's worker. Null before its first contact, and for CPU test runs."
+            "description": "The current attempt's worker. Null before its first contact, and for CPU test runs. It can be null while worker_active is true."
           },
           "worker_active": {
-            "description": "True until the exit of every worker process launched for this run is confirmed. It can stay true after the run is cancelled.",
+            "description": "True until the exit of every worker process launched for this run is confirmed, including processes from earlier attempts. It can stay true after the run is cancelled. Always false for CPU test runs.",
             "title": "Worker Active",
             "type": "boolean"
           }
@@ -1242,7 +1242,7 @@
       },
       "RetryRunRequest": {
         "additionalProperties": false,
-        "description": "Where a new attempt starts.\n\n`latest` uses the most recently published checkpoint that is still available, or\nstep 0 if there are none.",
+        "description": "Where a new attempt starts.\n\n`latest` uses the current attempt's most recently published available checkpoint. If\nit has none, the new attempt starts where the current one did: from the same\ncheckpoint or step 0. CPU test runs always start at step 0.",
         "properties": {
           "checkpoint_id": {
             "anyOf": [
