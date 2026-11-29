@@ -15,7 +15,7 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, local
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
@@ -38,6 +38,7 @@ from modelforge.training_contracts import (
 
 
 RUNS = "/api/runs"
+LOG_WAIT = 0.05
 TRAINING_FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "fixtures" / "training"
 REQUEST = CpuJobRequest(kind="cpu_test", steps=2)
 
@@ -696,17 +697,27 @@ class JobApiTests(TestCase):
         ledger = app.state.job_coordinator.ledger
         busy = Event()
         real_log = ledger.log
+        # Only log writes use the short wait. Reads can briefly wait too, such as when the last
+        # connection closes. With a short wait, status checks would sometimes fail.
+        writing_log = local()
 
         def log(*args):
+            writing_log.active = True
             try:
                 return real_log(*args)
             except sqlite3.OperationalError:
                 busy.set()
                 raise
+            finally:
+                writing_log.active = False
 
         connect = sqlite3.connect
+
+        def connect_with_wait(path):
+            return connect(path, timeout=LOG_WAIT if getattr(writing_log, "active", False) else 5)
+
         with (
-            patch("modelforge.job_ledger.sqlite3.connect", lambda path: connect(path, timeout=0.05)),
+            patch("modelforge.job_ledger.sqlite3.connect", connect_with_wait),
             patch.object(ledger, "log", side_effect=log), TestClient(app) as client,
         ):
             route = f"{RUNS}/{self.submit(client, 'locked', 20).json()['run_id']}"
