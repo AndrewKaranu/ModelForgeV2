@@ -134,7 +134,7 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
 
   // Let the controller commit a second dataset and withhold its response from the tab.
   await selectFile(page, alpaca);
-  await page.getByRole('textbox', { name: 'Dataset name' }).fill('Interrupted browser save');
+  await page.getByRole('textbox', { name: 'Dataset name' }).fill('Browser restart test');
   await page.getByRole('checkbox', { name: 'Exclude 1 invalid row' }).check();
   let lost;
   let originalKey;
@@ -146,7 +146,7 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
   }, { times: 1 });
   await page.getByRole('button', { name: 'Save 2 valid rows' }).click();
   await page.getByRole('button', { name: 'Retry save' }).waitFor();
-  assert.equal(await page.getByRole('textbox', { name: 'Dataset name' }).inputValue(), 'Interrupted browser save');
+  assert.equal(await page.getByRole('textbox', { name: 'Dataset name' }).inputValue(), 'Browser restart test');
   await page.reload();
   await page.getByRole('heading', { name: 'Recover interrupted save' }).waitFor();
   const [recovered] = await Promise.all([
@@ -155,9 +155,43 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
   assert.equal(recovered.status(), 201);
   assert.equal(recovered.request().headers()['idempotency-key'], originalKey);
   assert.deepEqual(await recovered.json(), lost);
-  await page.getByRole('heading', { name: 'Interrupted browser save', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Browser restart test', exact: true }).waitFor();
   await page.getByRole('link', { name: '← Datasets' }).click();
-  await page.getByRole('link', { name: /Interrupted browser save/ }).waitFor();
+  for (const version of [manifest, lost]) {
+    await page.getByRole('link', { name: new RegExp(`Browser restart test.*${version.version_id}`) }).waitFor();
+  }
   assert.equal(await page.locator('.dataset-list li').count(), 2);
+
+  for (const [status, code] of [[410, 'import_expired'], [404, 'import_not_found']]) {
+    await selectFile(page, mixed);
+    await page.route('**/publish', route => route.fulfill({
+      status, json: { code, message: 'Review unavailable' },
+    }), { times: 1 });
+    await page.getByRole('checkbox', { name: 'Exclude 3 invalid rows' }).check();
+    await page.getByRole('button', { name: 'Save 2 valid rows' }).click();
+    await page.getByRole('alert').getByText(/Select Validate file to review it again/).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Row preview' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Retry save' }).count(), 0);
+    await page.getByText('mf-001b-mixed-conversations.jsonl', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Validate file' }).click();
+    await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+  }
+
+  // A conflicting key on the recovery screen allows a new import.
+  await page.route('**/publish', route => route.abort(), { times: 1 });
+  await page.getByRole('checkbox', { name: 'Exclude 3 invalid rows' }).check();
+  await page.getByRole('button', { name: 'Save 2 valid rows' }).click();
+  await page.getByRole('button', { name: 'Retry save' }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: 'Recover interrupted save' }).waitFor();
+  await page.route('**/publish', route => route.fulfill({
+    status: 409, json: { code: 'idempotency_conflict', message: 'This key is associated with different publish inputs.' },
+  }), { times: 1 });
+  await page.getByRole('button', { name: 'Recover save' }).click();
+  await page.getByRole('alert').getByText(/key is associated with different publish inputs/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Recover save' }).count(), 0);
+  assert.equal(await page.getByText(/Change the dataset name/).count(), 0);
+  await page.getByRole('button', { name: 'Start new import' }).click();
+  await page.getByRole('heading', { name: 'Source file' }).waitFor();
   assert.deepEqual(errors, []);
 });

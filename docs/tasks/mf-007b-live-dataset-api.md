@@ -11,4 +11,6 @@ The Data workbench sends requests to the local controller through the generated 
 
 If a status request is interrupted, **Retry status** continues polling the same staged import. If the save response is interrupted, **Retry save** reuses the same request and key. After a refresh in the same tab, return to **Import dataset** and use **Recover save**. The tab temporarily keeps the attempt ID, selected name, and exclusion acknowledgement in session storage. The controller stores the source data, review, and saved versions.
 
+If the review expired or is missing, validate the file again. If recovery reports an idempotency conflict, use **Start new import**. The dataset list shows the latest version ID alongside each name so you can distinguish datasets that share a name.
+
 The browser acceptance test runs against a temporary storage directory. It drives the production UI in Chromium, restarts the real controller, opens the same version from a new browser context, and drops a successful save response to test recovery after a reload. [Test commands](../development.md#cpu-verification)

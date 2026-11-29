@@ -143,6 +143,15 @@ export function ImportDataset({ client }: { client: Client }) {
         rememberPublish(null);
         window.location.hash = versionPath(result.error);
       } else {
+        if (result.error?.code === 'import_expired' || result.error?.code === 'import_not_found') {
+          rememberPublish(null);
+          resetReview();
+          setRecovery(null);
+          setFileError(file
+            ? 'This review is no longer available. Select Validate file to review it again.'
+            : 'This review is no longer available. Choose a file and validate it again.');
+          return;
+        }
         if (result.error?.code === 'idempotency_conflict') setConflictingSave(JSON.stringify(current.body));
         if (result.error?.code && result.response && result.response.status < 500) rememberPublish(null);
         setSaveError(timeout.aborted
@@ -178,10 +187,12 @@ export function ImportDataset({ client }: { client: Client }) {
             <div><h2 id="recovery-heading">Recover interrupted save</h2><p>Check the outcome of the last save for {recovery.body.name}.</p></div>
           </div>
           <div className="recovery-actions">
-            <button className="button button-primary" disabled={saving || !!conflictingSave} onClick={() => void publish(recovery)}>
-              {saving ? 'Recovering…' : 'Recover save'}
-            </button>
-            <button className="button button-secondary" disabled={saving} onClick={() => {
+            {!conflictingSave && (
+              <button className="button button-primary" disabled={saving} onClick={() => void publish(recovery)}>
+                {saving ? 'Recovering…' : 'Recover save'}
+              </button>
+            )}
+            <button className={`button ${conflictingSave ? 'button-primary' : 'button-secondary'}`} disabled={saving} onClick={() => {
               rememberPublish(null);
               setRecovery(null);
               setSaveError('');

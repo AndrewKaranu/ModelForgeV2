@@ -57,7 +57,10 @@ export function Datasets({ client }: { client: Client }) {
             <li key={dataset.dataset_id}>
               <a href={versionPath({ dataset_id: dataset.dataset_id, version_id: dataset.latest_version_id })}>
                 <span className="file-icon" aria-hidden="true">{'{ }'}</span>
-                <strong>{dataset.name}</strong>
+                <span className="dataset-identity">
+                  <strong>{dataset.name}</strong>
+                  <small>Version <code>{dataset.latest_version_id}</code></small>
+                </span>
                 <span className="dataset-link">Open latest version <span aria-hidden="true">→</span></span>
               </a>
             </li>
