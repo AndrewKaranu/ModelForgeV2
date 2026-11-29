@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from modelforge.api import local_app
 from modelforge.dataset_contracts import ArtifactRef

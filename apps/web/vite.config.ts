@@ -10,8 +10,14 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 5173,
       strictPort: true,
+      // Vite's default lets pages on any loopback port read proxied responses.
+      cors: false,
       proxy: {
-        '/api': MODELFORGE_API_ORIGIN || 'http://127.0.0.1:8000',
+        '/api': {
+          target: MODELFORGE_API_ORIGIN || 'http://127.0.0.1:8000',
+          // The controller compares the browser's Host and Origin, so Host must not be rewritten.
+          changeOrigin: false,
+        },
       },
     },
   };

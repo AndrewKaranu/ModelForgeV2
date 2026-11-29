@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import AsyncMock
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 from pydantic import TypeAdapter
 
 from modelforge.api import create_app

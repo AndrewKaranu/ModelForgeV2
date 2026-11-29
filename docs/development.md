@@ -31,6 +31,21 @@ MODELFORGE_WEB_DIST=apps/web/dist uv run --locked uvicorn modelforge.api:local_a
 
 Open `http://127.0.0.1:8000`. For PowerShell, set `$env:MODELFORGE_WEB_DIST = 'apps/web/dist'` before running the `uv run` command.
 
+### Open the app from another machine or port
+
+The controller only accepts requests for `localhost`, `127.0.0.1`, or `[::1]`, on any port. In the browser, use one of those names, not a machine name or network address. Keep `--host 127.0.0.1`. The [local request checks](architecture.md#local-request-checks) aren't authentication, and they don't make it safe to listen on other network interfaces.
+
+- **WSL2:** With localhost forwarding on, start the controller in WSL2 and open `http://localhost:8000` on Windows.
+- **SSH tunnel:** Replace `user@host` with your SSH login for the machine running the controller. The local port can be different. For this example, open `http://localhost:9000`.
+
+  ```sh
+  ssh -N -L 9000:127.0.0.1:8000 user@host
+  ```
+
+- **Vite:** There are no allowed origins to configure. In `apps/web/vite.config.ts`, `changeOrigin: false` forwards the browser's `Host` so the controller can compare it with `Origin`. If Vite rewrites `Host`, saving from the app fails and the controller can't refuse names such as `evil.localhost`. `cors: false` turns off Vite's default, which lets pages on any loopback port read proxied responses. Keep both settings. They work with any frontend port and any `MODELFORGE_API_ORIGIN`. A page on the Vite port must use its `/api` proxy, because the controller refuses its direct requests.
+
+Command-line clients such as `curl` work without an `Origin` header. `invalid_host` means the address isn't one of the three allowed names. `cross_origin_request` means the request came from another site, port, or loopback name, or that a proxy changed `Host` or `Origin`.
+
 ## CPU verification
 
 Run the same checks defined in the GitHub Actions workflow.
@@ -42,7 +57,7 @@ npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 
-Run the browser acceptance test after building the frontend. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
+Run the browser tests after building the frontend. They cover dataset import and the local request checks, including the Vite proxy, changed ports, pages on other ports, and DNS rebinding. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
 
 ```sh
 npm --prefix apps/web exec -- playwright-core install --only-shell chromium
