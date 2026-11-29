@@ -114,9 +114,13 @@ def _crashed(message: str) -> _Failed:
     return _Failed(RunError(code="runtime_error", message=message, retryable=True))
 
 
-def leads_group() -> bool:
-    """Whether this process leads its own group. `start_new_session` makes that true for a supervisor."""
-    return os.getpgrp() == os.getpid()
+def leads_session() -> bool:
+    """Whether this process leads its own session, as `start_new_session` ensures.
+
+    Leading a group isn't enough, because any program in the same session can join it. Only
+    processes started from a session can be in it. Its leader also always leads its own group.
+    """
+    return os.getsid(0) == os.getpid()
 
 
 @dataclass(frozen=True)
@@ -130,11 +134,12 @@ class Guard:
     def start(cls, folder: Path) -> "Guard":
         """Start the guard. Call this before starting any threads or taking any locks.
 
-        The guard kills its whole group, so refuse to start one in a group that this process
-        doesn't lead. That group could include other programs, such as a shell or a test run.
+        The guard kills its whole group, so refuse to start one unless this process leads its
+        own session. Otherwise, the group could include other programs, such as a shell or a
+        test run.
         """
-        if not leads_group():
-            raise RuntimeError("A guard needs a process group that contains only its own attempt")
+        if not leads_session():
+            raise RuntimeError("A guard needs a session that contains only its own attempt")
         # Only the supervisor keeps the write end. It closes when the supervisor exits for any reason.
         receive, send = os.pipe()
         if (pid := os.fork()) == 0:
@@ -420,7 +425,7 @@ def main(arguments: Sequence[str]) -> int:
     if len(arguments) < 2:
         print("Usage: python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...", file=sys.stderr)
         return 2
-    if not leads_group():
+    if not leads_session():
         # The guard can kill the whole group, so it must contain only this attempt.
         print("The supervisor must start in its own session.", file=sys.stderr)
         return 2

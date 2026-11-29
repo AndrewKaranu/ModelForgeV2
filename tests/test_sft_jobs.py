@@ -108,8 +108,11 @@ class TrainingTestCase(TestCase):
             host.kill(folder.name)
             while is_locked(folder / "attempt.lock") and time.monotonic() < deadline:
                 time.sleep(0.05)
-        # Some tests leave processes that nothing else can end. Only this test uses this path.
-        subprocess.run(["pkill", "-KILL", "-f", str(self.temporary)])
+        # If a test fails, this ends anything left. Only this test uses this path.
+        try:
+            subprocess.run(["pkill", "-KILL", "-f", str(self.temporary)], capture_output=True)
+        except FileNotFoundError:
+            pass
 
     def submit(self, key="run"):
         return self.training.submit(self.request, key)
@@ -139,6 +142,39 @@ class TrainingTestCase(TestCase):
             current = self.ledger.get(run.run_id)
             return current if current.state in ENDED and not current.worker_active else None
         return self.drive(ended, **options)
+
+    @contextmanager
+    def changed_supervisor(self, *changes):
+        """Run these lines in each new supervisor before it starts."""
+        code = "\n".join((
+            "import os, signal, sys, modelforge.sft_supervisor as supervisor", *changes,
+            "sys.exit(supervisor.main(sys.argv[1:]))",
+        ))
+        real = subprocess.Popen
+
+        def popen(command, **options):
+            arguments = command[command.index("modelforge.sft_supervisor") + 1:]
+            return real([command[0], "-c", code, *arguments], **options)
+
+        with patch("modelforge.local_attempt_host.subprocess.Popen", popen):
+            yield
+
+    @contextmanager
+    def recorded_guards(self):
+        """Save each new guard's process ID, so tests don't need to list other programs' processes."""
+        path = str(self.control / "guard.pid")
+        with self.changed_supervisor(
+            "start = supervisor.Guard.start",
+            "def recorded(folder):",
+            "    guard = start(folder)",
+            f"    open({path!r}, 'w').write(str(guard.pid))",
+            "    return guard",
+            "supervisor.Guard.start = recorded",
+        ):
+            yield
+
+    def guard(self):
+        return int((self.control / "guard.pid").read_text())
 
     def start_until_waiting(self, stage, run=None, **options):
         self.plan(**{stage: {"wait_for": "go", **options}})
@@ -457,22 +493,6 @@ class OwnershipTests(TrainingTestCase):
         self.assertEqual(self.stages(), [])
         self.assertEqual(self.ledger.get(run.run_id), before)
 
-    @contextmanager
-    def changed_supervisor(self, *changes):
-        """Run these lines in each new supervisor before it starts."""
-        code = "\n".join((
-            "import os, signal, sys, modelforge.sft_supervisor as supervisor", *changes,
-            "sys.exit(supervisor.main(sys.argv[1:]))",
-        ))
-        real = subprocess.Popen
-
-        def popen(command, **options):
-            arguments = command[command.index("modelforge.sft_supervisor") + 1:]
-            return real([command[0], "-c", code, *arguments], **options)
-
-        with patch("modelforge.local_attempt_host.subprocess.Popen", popen):
-            yield
-
     def launch_stalled_with_locks(self, start_seconds):
         """Freeze a supervisor after it takes its locks, but before it records its start."""
         with self.changed_supervisor(
@@ -525,43 +545,62 @@ class OwnershipTests(TrainingTestCase):
         self.assertEqual(finished.attempt_number, 1)
         self.assert_succeeded_once(finished)
 
-    def run_beside_another_program(self, *command):
-        """Run a command in a group it doesn't lead, and check that another program there survives.
+    def run_beside_another_program(self, command, *, leads_group):
+        """Run a command in a shared session, and check that another program in its group survives.
 
-        The group is separate from this test's. If this protection breaks, the guard can only
+        The session is separate from this test's. If this protection breaks, the guard can only
         kill processes started here, not the whole test run.
         """
         code = (
-            "import subprocess, sys, time\n"
-            "other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-            "result = subprocess.run(sys.argv[1:], capture_output=True, text=True)\n"
+            "import json, os, subprocess, sys, time\n"
+            "leads = sys.argv[1] == 'True'\n"
+            "process = subprocess.Popen(sys.argv[2:], stderr=subprocess.PIPE, process_group=0 if leads else None)\n"
+            "sleep = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+            "other = subprocess.Popen(sleep, process_group=process.pid if leads else None)\n"
+            "assert os.getpgid(other.pid) == (process.pid if leads else os.getpgrp())\n"
+            "error = process.communicate()[1].decode()\n"
             "time.sleep(0.5)\n"
-            "print(other.poll() is None, result.returncode, result.stderr)\n"
+            "print(json.dumps([other.poll() is None, process.returncode, error]))\n"
             "other.kill()"
         )
         outer = subprocess.run(
-            [sys.executable, "-c", code, *command], capture_output=True, text=True, start_new_session=True, timeout=30)
-        self.assertEqual(outer.returncode, 0, "Another program's process group was killed")
-        survived, returncode, error = outer.stdout.split(maxsplit=2)
-        self.assertEqual(survived, "True")
-        return int(returncode), error
+            [sys.executable, "-c", code, str(leads_group), *command],
+            capture_output=True, text=True, start_new_session=True, timeout=30)
+        self.assertEqual(outer.returncode, 0, f"Another program's process group was killed, or the test failed: {outer.stderr}")
+        survived, returncode, error = json.loads(outer.stdout)
+        self.assertTrue(survived, "Another program in the group was killed")
+        return returncode, error
 
     def test_only_a_supervisor_in_its_own_session_can_start(self):
         run = self.submit()
         self.training.host.command = ("/usr/bin/false", "x")
         self.drive(lambda: self.folder(run).exists())
-        returncode, error = self.run_beside_another_program(
-            sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)), "/usr/bin/false")
-        self.assertEqual(returncode, 2)
-        self.assertIn("own session", error)
-        self.assertFalse((self.folder(run) / "started.json").exists())
+        command = [sys.executable, "-m", "modelforge.sft_supervisor", str(self.folder(run)), "/usr/bin/false"]
+        # Review finding: a group's leader can share its session, so other programs can join its group.
+        for leads_group in (False, True):
+            with self.subTest(leads_group=leads_group):
+                returncode, error = self.run_beside_another_program(command, leads_group=leads_group)
+                self.assertEqual(returncode, 2)
+                self.assertIn("own session", error)
+                self.assertFalse((self.folder(run) / "started.json").exists())
 
-    def test_a_guard_never_starts_in_another_programs_group(self):
+    def test_a_guard_never_starts_in_a_shared_session(self):
         # This doesn't rely on the supervisor's own check.
         code = "import sys; from pathlib import Path; from modelforge.sft_supervisor import Guard; Guard.start(Path(sys.argv[1]))"
-        returncode, error = self.run_beside_another_program(sys.executable, "-c", code, str(self.temporary))
-        self.assertEqual(returncode, 1)
-        self.assertIn("contains only its own attempt", error)
+        for leads_group in (False, True):
+            with self.subTest(leads_group=leads_group):
+                returncode, error = self.run_beside_another_program(
+                    [sys.executable, "-c", code, str(self.temporary)], leads_group=leads_group)
+                self.assertEqual(returncode, 1)
+                self.assertIn("contains only its own attempt", error)
+
+    def test_other_sessions_cannot_join_a_supervisors_group(self):
+        run = self.start_until_waiting("train")
+        group = json.loads((self.folder(run) / "started.json").read_text())["pid"]
+        with self.assertRaises((PermissionError, subprocess.SubprocessError)):
+            subprocess.Popen([sys.executable, "-c", ""], process_group=group).wait()
+        self.release("go")
+        self.assertEqual(self.finish(run).state, "succeeded")
 
     def test_the_gpu_is_shared_across_data_directories(self):
         held = try_lock(gpu_lock_path())
@@ -684,12 +723,6 @@ class RecoveryTests(TrainingTestCase):
         self.assertNotEqual(finished.attempt_id, run.attempt_id)
         self.assertEqual(self.ledger.artifact(run.run_id).attempt_id, finished.attempt_id)
 
-    def guard(self, run):
-        pid = self.supervisor(run)
-        children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
-        (guard,) = {int(child) for child in children} - {item["pid"] for item in self.stages()}
-        return guard
-
     def test_the_guard_ends_leftover_stages_without_a_controller(self):
         run = self.start_until_waiting("train", ignore_term=True)
         waiting = self.submit("next")
@@ -720,20 +753,23 @@ class RecoveryTests(TrainingTestCase):
 
     def test_the_guard_never_holds_the_locks(self):
         # A frozen guard must not keep an attempt, or the GPU, locked after everything else has exited.
-        run = self.start_until_waiting("train")
-        stage, guard = self.stages("train")[0]["pid"], self.guard(run)
+        with self.recorded_guards():
+            run = self.start_until_waiting("train")
+        stage, guard = self.stages("train")[0]["pid"], self.guard()
         os.kill(guard, signal.SIGSTOP)
         os.kill(self.supervisor(run), signal.SIGKILL)
         self.wait(lambda: not is_locked(self.folder(run) / "supervisor.lock"))
         os.kill(stage, signal.SIGKILL)
         self.wait(lambda: not is_locked(self.folder(run) / "attempt.lock"))
         self.assertFalse(is_locked(gpu_lock_path()))
-        os.kill(guard, 0)
+        # It's still frozen, so this is still its ID.
+        os.kill(guard, signal.SIGKILL)
         self.assertEqual(self.outcome(self.finish(run)), DISCONNECTED)
 
     def test_a_supervisor_without_its_guard_stops_safely(self):
-        run = self.start_until_waiting("train")
-        os.kill(self.guard(run), signal.SIGKILL)
+        with self.recorded_guards():
+            run = self.start_until_waiting("train")
+        os.kill(self.guard(), signal.SIGKILL)
         finished = self.finish(run)
         self.assertEqual(self.outcome(finished), ("interrupted", "runtime_error"))
         self.assertIn("protects this training attempt", finished.error.message)
@@ -741,9 +777,10 @@ class RecoveryTests(TrainingTestCase):
 
     def test_nothing_starts_or_is_signalled_while_an_unreachable_stage_is_running(self):
         # With no guard or supervisor, nothing can safely end the stage. The controller must wait.
-        run = self.start_until_waiting("train", ignore_term=True)
+        with self.recorded_guards():
+            run = self.start_until_waiting("train", ignore_term=True)
         waiting = self.submit("next")
-        child, guard, supervisor = self.stages("train")[0]["pid"], self.guard(run), self.supervisor(run)
+        child, guard, supervisor = self.stages("train")[0]["pid"], self.guard(), self.supervisor(run)
         # Freeze the supervisor, so it can't stop its stage when the guard dies.
         os.kill(supervisor, signal.SIGSTOP)
         os.kill(guard, signal.SIGKILL)
