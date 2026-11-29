@@ -77,7 +77,10 @@ class Model:
         record("load_adapter", folder=str(folder), strict=strict_adapter_check)
 
     def generate(self, *, input_ids, max_new_tokens, **options):
-        record("generate", options=sorted(options), weight=self.weight, input_ids=input_ids.values[0])
+        # Unsloth cuts a long prompt to max_seq_length and only logs a warning. Its own check
+        # uses the base model's limit, which is much longer. The result still has the whole prompt.
+        record("generate", options=sorted(options), weight=self.weight, max_seq_length=self.max_seq_length,
+               max_new_tokens=max_new_tokens, input_ids=input_ids.values[0][:self.max_seq_length])
         new = [ord(letter) for letter in plan("generated", f"Hi {self.weight:.3f}")][:max_new_tokens]
         from torch import Tensor
         scores = [float("nan")] if plan("bad_output") else [0.5]

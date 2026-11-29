@@ -500,8 +500,8 @@ def train(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
 
     torch.cuda.reset_peak_memory_stats()
     trainer = build_trainer(
-        config, load_base_model(config, snapshot), tokenizer, rows, folder / TRAINER_OUTPUT,
-        make_callback(torch, folder, config, start_step, channel),
+        config, load_base_model(config, snapshot, max_seq_length=config.settings.max_seq_length),
+        tokenizer, rows, folder / TRAINER_OUTPUT, make_callback(torch, folder, config, start_step, channel),
     )
     if changed := changed_settings(config, trainer, rows):
         raise StageError(
@@ -577,25 +577,33 @@ def verify(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
     check_same_worker(torch, config, runtime)
     recipe, saved = config.recipe, folder / OUTBOX / MODEL
     snapshot = find_base_snapshot(recipe)
-    model = load_base_model(config, snapshot)
-    try:
-        model = load_adapter(model, saved)
-    except AdapterError:
-        raise failed("The saved adapter doesn't load completely on the base model.") from None
-    FastLanguageModel.for_inference(model)
-
     try:
         tokenizer = load_tokenizer(saved, recipe)
     except (OSError, ValueError):
         # RecipeRefusedError is a ValueError. Here, it means the saved template has changed.
         raise failed("The saved tokenizer can't be loaded, or its chat template changed.") from None
-    # After a clean reload, the saved tokenizer must give the model the same tokens as training.
+    # In this new process, the saved tokenizer must give the same tokens as training.
     prompt = served_prompt(tokenizer, recipe)
     inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")
     record = prompt_record(prompt, inputs["input_ids"][0].tolist())
     report_prompt(channel, "verify", record)
     if read_json_file(folder, PROMPT_CHECK) != json.dumps(record).encode("utf-8"):
         raise failed("The saved tokenizer doesn't encode the test prompt in the same way as training did.")
+
+    # The test prompt can be longer than the training limit. Unsloth would cut it without an
+    # error, and the result would still include the whole prompt.
+    needed = len(record["input_ids"]) + _VERIFY_TOKENS
+    model = load_base_model(config, snapshot, max_seq_length=max(config.settings.max_seq_length, needed))
+    try:
+        model = load_adapter(model, saved)
+    except AdapterError:
+        raise failed("The saved adapter doesn't load completely on the base model.") from None
+    FastLanguageModel.for_inference(model)
+    if getattr(model, "max_seq_length", 0) < needed:
+        raise StageError(
+            "settings_not_applied", retryable=False,
+            message="The model was loaded without enough room for the test prompt and reply, so it wasn't verified.",
+        )
 
     inputs = inputs.to("cuda")
     with torch.no_grad():

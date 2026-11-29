@@ -12,7 +12,7 @@ class FastLanguageModel:
     @staticmethod
     def from_pretrained(*, model_name, max_seq_length, dtype, load_in_4bit, on_model_resolved=None, **options):
         import torch
-        record("load_model", name=model_name, dtype=dtype, load_in_4bit=load_in_4bit, options={
+        record("load_model", name=model_name, max_seq_length=max_seq_length, dtype=dtype, load_in_4bit=load_in_4bit, options={
             key: value for key, value in sorted(options.items())}, offline=os.environ.get("HF_HUB_OFFLINE"),
             gpus=os.environ.get("CUDA_VISIBLE_DEVICES"))
         if plan("out_of_memory"):

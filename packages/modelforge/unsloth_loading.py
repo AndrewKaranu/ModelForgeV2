@@ -2,8 +2,8 @@
 
 Training, verification, and evaluation use the same functions, so they can't load different
 models or render different prompts. Nothing here imports an ML library until it's called.
-Unsloth must be imported before transformers and peft, so call `load_base_model` first when a
-process needs a model.
+If a process needs a model, it must import Unsloth first, before transformers and peft. Loading
+a tokenizer imports transformers.
 """
 
 import json
@@ -38,8 +38,13 @@ def load_tokenizer(folder: Path, recipe: ModelRecipe) -> Any:
     return tokenizer
 
 
-def load_base_model(config: ResolvedSftConfig, folder: Path) -> Any:
+def load_base_model(config: ResolvedSftConfig, folder: Path, *, max_seq_length: int) -> Any:
     """Load the base model from its pinned folder, and from nowhere else.
+
+    Training must pass its own limit. To generate, pass enough for the whole prompt and reply,
+    even if that's more than the training limit. Unsloth cuts a longer prompt and only logs a
+    warning. Never pass more than the base model supports, because Unsloth can then change how
+    it handles positions.
 
     `folder` must come from `find_base_snapshot`. Unsloth can replace a repository name with
     another one and then ignore its revision. If the folder has an adapter config, it loads
@@ -65,7 +70,7 @@ def load_base_model(config: ResolvedSftConfig, folder: Path) -> Any:
     settings = config.settings
     model, _ = FastLanguageModel.from_pretrained(
         model_name=str(folder),
-        max_seq_length=settings.max_seq_length,
+        max_seq_length=max_seq_length,
         dtype=torch.bfloat16 if config.precision == "bf16" else torch.float16,
         load_in_4bit=settings.quantization == "4bit",
         use_exact_model_name=True,

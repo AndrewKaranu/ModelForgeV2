@@ -54,7 +54,7 @@ PR 1 doesn't include training, preflight checks, saving or loading checkpoints, 
 - Handle requests that can't be read, unavailable checkpoints, and both artifact kinds. A preflight event may list only some of its issues, so use the report for the rest.
 - Keep training output hidden until the user opens it. First warn that it can include dataset text and local paths. Show plain text and ignore terminal control codes. Continue from `next_offset`, which counts bytes, not characters. Stop when `complete` is true. If the attempt has no output, the route returns `output_not_found`.
 
-**[MF-004a](https://github.com/AndrewKaranu/ModelForgeV2/issues/15)** can start on its evaluation records and result parsing. After PR 2, use `render_chat()`, `check_chat_template()`, and `prompt_sha256()` from `chat_rendering`, plus `find_base_snapshot()` from `base_snapshot`. Load the base model from the returned folder, not its repository name. Pass messages and tools to `render_chat()` unchanged, and don't call `apply_chat_template` directly. After PR 4, use the shared model loader. Compare prompt hashes, and take the GPU lock before inference. PR 1 doesn't define evaluation schemas.
+**[MF-004a](https://github.com/AndrewKaranu/ModelForgeV2/issues/15)** can start on its evaluation records and result parsing. After PR 2, use `render_chat()`, `check_chat_template()`, and `prompt_sha256()` from `chat_rendering`, plus `find_base_snapshot()` from `base_snapshot`. Load the base model from the returned folder, not its repository name. Pass messages and tools to `render_chat()` unchanged, and don't call `apply_chat_template` directly. After PR 4, use the shared model loader, and pass it a `max_seq_length` with room for each whole prompt and reply, not just the training limit. Compare prompt hashes, and take the GPU lock before inference. PR 1 doesn't define evaluation schemas.
 
 ## What PR 2 adds
 
@@ -173,6 +173,7 @@ If the file doesn't match before launch, the attempt never starts. If any of the
 
 **Loading**
 - `load_base_model()` uses the folder from `find_base_snapshot()` and works only with `HF_HUB_OFFLINE=1`. It never uses a saved Hugging Face token. Unsloth reports each model it chooses before it loads it, and any folder except the pinned one stops the load.
+- Callers must pass `max_seq_length` to `load_base_model()`. Training passes its own limit. To generate, pass enough for the whole prompt and reply, because Unsloth cuts longer prompts. Never pass more than the base model supports, because Unsloth can then change how it handles positions.
 - Every stage loads the tokenizer with `load_tokenizer()`, not the one Unsloth returns. Unsloth can change its tokenizer's chat template, padding token, and padding side, so it might not match the one preflight used.
 - An adapter must load every tensor. By default, PEFT only warns about missing or unexpected ones.
 
@@ -182,10 +183,10 @@ If the file doesn't match before launch, the attempt never starts. If any of the
 
 **Prompt check:** this confirms that training and inference use the same prompt. It uses a fixed example with no user data. If the recipe supports tools, the example has a tool call and a tool result stored as a string.
 - **Train** encodes the whole example with `encode_row()`, as it does for training rows, and takes the tokens before the answer. Before it loads the model, they must match the tokens that inference gets from the prompt alone. If they don't, the run fails with `config_invalid`.
-- **Verify** renders and encodes the prompt with the saved tokenizer after reloading the adapter. The result must match what training saved. The model then generates from those exact tokens.
+- **Verify** renders and encodes the prompt with the saved tokenizer in its new process. The result must match what training saved. Verify then loads the model and adapter, and generates from those exact tokens.
 - Both stages log the prompt's hash and token IDs in a run event. The hash is also the model manifest's `prompt_sha256`.
 
-**Verification** loads the saved adapter on the pinned base model in a new process. The saved tokenizer must have the recipe's chat template and pass the prompt check. The model must then generate at least one token, and every output value must be finite.
+**Verification** loads the saved adapter on the pinned base model in a new process. The saved tokenizer must have the recipe's chat template and pass the prompt check. This happens before the model loads, because the prompt can be longer than the training limit. The model is loaded with the training limit, or with room for the prompt and 16 new tokens if that's longer. Verify reads the limit back from the loaded model. If there isn't enough room, the run fails with `settings_not_applied` and nothing is generated. The saved config and training limit don't change. The model must then generate at least one token, and every output value must be finite.
 
 **Results and errors:** final losses come from Trainer's log at the last step. Trainer's own average covers only the steps since the last resume. With a validation dataset, training always ends with an evaluation. Running out of GPU memory fails the run with `out_of_memory`. Other crashes can be retried from a checkpoint. Messages never include exception text. Tracebacks go only to the attempt's private output.
 
@@ -198,6 +199,7 @@ I downloaded these packages from the URLs in `uv.lock`, checked their hashes, an
 - **Resuming at the last step trains an extra one.** Trainer checks whether to stop only after each step. With the 30-step fixture run, step 30 is partway through an epoch, so resuming there would train step 31 and save a checkpoint. Unsloth changes other parts of this loop, but not its step logic. If no steps are left, the stage loads the checkpoint's adapter and doesn't call `train()`. After training, it also checks that the run ended at the expected step.
 - **Trainer hides bad losses by default.** `logging_nan_inf_filter` replaces NaN and infinite losses with an average of earlier ones. The MF-003a spike used this default, so **its `all_losses_finite` result doesn't rule out a bad training loss**. The stage turns the filter off, and a bad loss fails the run before that step's checkpoint is saved. Infinite gradient norms are left out instead, because they're normal while an fp16 scaler adjusts.
 - **Unsloth cuts long inputs, but not their labels.** If a batch is longer than `max_seq_length`, Unsloth shortens the inputs and mask. Its default loss flattens the outputs and labels, then uses the label positions to choose outputs. It never compares their lengths. This can match labels in every row after the first with the wrong outputs, and may not raise an error. In the stand-in, two 129-token rows padded to 136 give 65 of 130 labels the wrong outputs. This affects only limits that aren't multiples of eight, so the recipe's default of 2048 is safe. The PR 41 review found this.
+- **Unsloth cuts long prompts when generating.** It uses the `max_seq_length` that the model was loaded with, and only logs a warning. The length check in `generate()` doesn't catch this, because it uses the base model's much larger `max_position_embeddings`. The returned sequence still starts with the whole prompt, so it doesn't show what the model read. The second PR 41 review found this.
 - **Unsloth can load a different model.** It can replace a repository name and then ignore the requested revision. If the model folder has an adapter config, it loads the base model named there, without a revision.
 - **Trainer's resume only warns about adapter tensors that don't match.** The stage loads them strictly first.
 - **Trainer saves the gradient scaler only if it has one.** If `scaler.pt` is missing on resume, Trainer uses a new scaler and reports no error.
@@ -221,6 +223,8 @@ I downloaded these packages from the URLs in `uv.lock`, checked their hashes, an
 | G10 | `main` points to a decoy revision, but only the pinned files load. A pinned revision that isn't in the offline cache fails. The adapter reloads in a new process with every tensor. Using the real tokenizer, the `train` and `verify` prompt-check events have the same hash and token IDs for the tool-result example. The hash also matches the model manifest. Save both events, and the prompt rendered from the fixed example. |
 
 G3 and G4 use the default limit of 2048, so they don't test other limits. Add a **short run with `max_seq_length` set to 251**, the longest row MF-003a recorded with the real tokenizer (`max_row_tokens` in `inspect.json`). The old padding would have made that row's batch 256 tokens long. Train for one full epoch (12 steps), so every row is used. Confirm that batches are no longer than the limit, and that the log doesn't have Unsloth's truncation warning. Don't train with the old padding on the GPU, because its out-of-range reads could cause CUDA errors. This check needs approval with the rest of the session.
+
+The 251-token run can't check for cut prompts during verification. The tool-result prompt has 223 tokens with the real tokenizer, so with 16 new tokens it needs 239. Add a **two-row, one-step run with `max_seq_length` set to 129**, using two fixture rows that fit. The reviewer used rows of 71 and 88 tokens. The run must succeed, training must still use 129, and both prompt-check events must have all 223 tokens. The verification log must not have Unsloth's truncation warning. This check needs approval with the rest of the session too.
 
 I also want to run two short checks for problems that stand-ins can't rule out. Both need approval, and PR 5 covers them if they don't run in this session:
 - **Retry after the last step:** stop verification once the last checkpoint is saved, then retry. No steps should be trained, and the final adapter should match.
@@ -481,11 +485,30 @@ Both CI runs passed. I checked both findings before changing anything.
 - The prompt check also works with the real pinned chat template, which accepts both examples. The template text has the recipe's checksum, and I used the same Jinja settings as transformers 5.17.0. The tool result renders as a JSON-encoded string, as decided. The tokenizer was still a stand-in, so G10 must check the real tokens.
 
 **Results after the fixes, on macOS**
-- All 413 Python tests pass in 430 seconds, 7 more than on `2625457`. The training tests were also being run again with SIGINT and SIGHUP ignored, but hadn't finished when this was recorded. Check PR 41 for the result.
+- All 413 Python tests pass in 430 seconds, 7 more than on `2625457`. The 195 training tests also pass with SIGINT and SIGHUP ignored.
 - In a separate copy of the same code, the fixtures and API schemas didn't change when regenerated. Dependencies, lockfiles, recipes, dataset fixtures, the spike, MF-003a evidence, and the web app didn't change either.
 - **All 90 deliberate faults are caught on the final code.** This includes 25 new ones for these fixes. Two earlier faults were replaced, because verification no longer compares the saved and pinned tokenizers directly. The faults ran in four separate copies, after the worker tests passed on the correct code in each one. Before counting any result, I checked that the fault compiled and that a named test caught it.
 - **One fault needed another check.** It brings back the old padding and removes the length check, to show that the tests can find wrong labels without that check. A test of the length check caught it first, which didn't show this. I ran the whole-run and padding tests on their own. Both pass on the correct code and fail with this fault. The whole-run test fails because it finds wrong labels.
 
-CI hasn't run on these fixes yet. WSL2, the real ML libraries and tokenizer, and the GPU are still untested.
+Both CI runs later passed on `3ac7ad8`. WSL2, the real ML libraries and tokenizer, and the GPU are still untested.
 
-Next action: review these fixes, then run the [first GPU session](#first-gpu-session) on the reviewed code if Andrew approves it. Don't merge PR 4 until that session passes. If it leads to code changes, rerun every affected check on the final code.
+### Second review, of `3ac7ad8`
+
+| Finding | Fix |
+|---|---|
+| **P2:** verification loads the model with the training limit. If the test prompt is longer, Unsloth cuts it, but the logged hash and token IDs still describe the whole prompt. | Verification checks the prompt first, then loads the model with enough room for the prompt and reply. It checks the loaded model's limit before generating. Training still uses the requested limit. |
+
+I confirmed this in the locked source and reproduced it with stand-ins before changing the stage. With a training limit of 200, the model read only 200 of the stand-in's 375 prompt tokens, and the cut part included the tool result. **The run still succeeded, and both prompt-check events matched.** My stand-in missed this because it didn't cut prompts when generating. It does now. This hasn't been reproduced with real Unsloth. The reviewer measured 223 prompt tokens, and rows of 71 and 88 tokens, with the real tokenizer. I haven't checked those numbers.
+
+`load_base_model()` now requires `max_seq_length`, so MF-004a can't use the training limit by accident. The planned 251-token GPU run would have missed this, so the plan now has a 129-token run too.
+
+**Results after the fix, on macOS**
+- The new regression test failed on the old stage and passes with the fix. Two more tests check that a longer training limit is kept, and that verification needs exactly enough room for the prompt and reply.
+- All 416 Python tests pass in 434 seconds, 3 more than on `3ac7ad8`. The 198 training tests also pass with SIGINT and SIGHUP ignored. No test processes were left running.
+- The fixtures and API schemas didn't change when regenerated. Dependencies, lockfiles, recipes, dataset fixtures, the spike, MF-003a evidence, and the web app didn't change either.
+- **All 99 deliberate faults are caught:** the 90 earlier ones and 9 new ones. They ran in four separate copies, after the worker tests passed on the correct code in each one. I checked that every fault compiled, that a named test caught it, and that every copy was restored.
+- **Two faults needed another check,** because another test caught each one first. One brings back this bug and removes the check on the loaded limit. The regression test passes on the correct code and fails with this fault because the prompt is cut. The other makes training load a longer limit. Two tests that should succeed instead fail with `settings_not_applied`, so the existing settings check stops it.
+
+CI hasn't run on this fix yet. WSL2, the real ML libraries and tokenizer, and the GPU are still untested.
+
+Next action: review this fix, then run the [first GPU session](#first-gpu-session) on the reviewed code if Andrew approves it. Don't merge PR 4 until that session passes. If it leads to code changes, rerun every affected check on the final code.

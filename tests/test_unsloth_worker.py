@@ -1,6 +1,7 @@
 """The real training stages, with stand-ins only for the ML libraries, hardware, and download."""
 
 import importlib
+import io
 import json
 import math
 import os
@@ -18,10 +19,12 @@ from fake_stage import load_stage
 from local_client import TestClient
 from sft_controller import RECIPE, ROOT
 from test_sft_checkpoints import CheckpointTestCase
+from test_sft_jobs import FIXTURES
 
 from modelforge.api import local_app
 from modelforge.base_snapshot import BaseModelUnavailableError
 from modelforge.chat_rendering import RecipeRefusedError, RenderError
+from modelforge.dataset_contracts import DatasetManifest
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import RetryRunRequest
 from modelforge.sft_jobs import SftCoordinator, load_training_setup
@@ -96,6 +99,22 @@ class WorkerTestCase(CheckpointTestCase):
     def without_validation(self):
         self.request = self.request.model_copy(update={
             "sft": self.request.sft.model_copy(update={"validation_dataset": None})})
+
+    def use_shortest_rows(self, count):
+        """Train on only the shortest fixture rows, without validation."""
+        lines = (FIXTURES / "spike-train.rows.jsonl").read_bytes().splitlines(keepends=True)
+        content = b"".join(sorted(lines, key=len)[:count])
+        manifest = json.loads((FIXTURES / "spike-train.manifest.json").read_bytes())
+        manifest.update(
+            dataset_id="ds_short", version_id="dsv_short_1",
+            shards=[{"artifact": self.store.artifacts.put(io.BytesIO(content)).model_dump(), "row_count": count}],
+            validation={"total_rows": count, "accepted_rows": count, "rejected_rows": 0})
+        reference = self.store.publish(DatasetManifest.model_validate_json(json.dumps(manifest)))
+        self.without_validation()
+        dataset = self.request.sft.train_dataset.model_copy(update={
+            "dataset_id": "ds_short", "version_id": "dsv_short_1", "manifest": reference})
+        self.request = self.request.model_copy(update={
+            "sft": self.request.sft.model_copy(update={"train_dataset": dataset})})
 
     def losses(self, run, name="loss"):
         """The latest value reported for each step."""
@@ -491,6 +510,51 @@ class VerificationTests(WorkerTestCase):
         (generated,) = self.logged("generate")
         self.assertEqual(generated["input_ids"], checks["train"]["input_ids"])
 
+    def test_verification_reads_the_whole_prompt_when_the_training_limit_is_shorter(self):
+        # Review finding: verification used the training limit, so Unsloth cut the tool result off.
+        limit = 200
+        self.use_shortest_rows(2)
+        self.settings(max_steps=2, eval_every_steps=None, max_seq_length=limit)
+        run = self.finish(self.submit())
+        self.assert_succeeded(run)
+        checks = self.prompt_checks(run)
+        prompt = checks["train"]["input_ids"]
+        self.assertGreater(len(prompt), limit)
+        self.assertEqual(checks["verify"], checks["train"])
+        (generated,) = self.logged("generate")
+        self.assertEqual(generated["input_ids"], prompt)
+        # There's room for the reply too, but training still used the requested limit.
+        needed = len(prompt) + generated["max_new_tokens"]
+        self.assertEqual([item["max_seq_length"] for item in self.logged("load_model")], [limit, needed])
+        self.assertEqual(self.ledger.artifact(run.run_id).resolved_config.settings.max_seq_length, limit)
+
+    def test_verification_keeps_a_training_limit_that_is_long_enough(self):
+        self.settings(max_steps=2)
+        self.assert_succeeded(self.finish(self.submit()))
+        self.assertEqual([item["max_seq_length"] for item in self.logged("load_model")], [2048, 2048])
+
+    def test_nothing_is_generated_if_the_loaded_model_has_too_little_room(self):
+        self.settings(max_steps=2)
+        reply = load_stage()._VERIFY_TOKENS
+        for short in (False, True):
+            with self.subTest(short=short):
+                for path in ("go", "verify.waiting"):
+                    (self.control / path).unlink(missing_ok=True)
+                self.clear_log()
+                self.ml(wait_before_verify="go")
+                run = self.submit(str(short))
+                self.drive((self.control / "verify.waiting").exists)
+                prompt = json.loads((self.folder(run) / "outbox/prompt-check.json").read_text())["input_ids"]
+                # The prompt fits in both cases. One token less leaves too little room for the reply.
+                self.ml(max_seq_length=len(prompt) + reply - short)
+                self.release("go")
+                run = self.finish(run)
+                if short:
+                    self.assertEqual(self.outcome(run), ("failed", "settings_not_applied"), run.error)
+                    self.assertEqual((self.logged("generate"), run.artifact), ([], None))
+                else:
+                    self.assert_succeeded(run)
+
     def test_different_training_and_inference_prompts_stop_before_the_model_loads(self):
         run = self.fails_with(("failed", "config_invalid"), different_prompts=True)
         self.assertIn("training and inference", run.error.message)
@@ -554,7 +618,7 @@ class StageUnitTests(TestCase):
         row = lambda number: self.stage.EncodedRow(
             row_id=str(number), input_ids=(1, 2, number), labels=(-100, -100, number))
         rows = {"train": [row(3), row(4)], "validation": [row(5)]}
-        model = load_base_model(config, self.snapshot)
+        model = load_base_model(config, self.snapshot, max_seq_length=config.settings.max_seq_length)
         return self.stage.build_trainer(config, model, None, rows, self.folder / "out", None), rows
 
     def test_every_setting_is_read_back_and_a_change_to_any_is_found(self):
@@ -609,7 +673,7 @@ class StageUnitTests(TestCase):
                 row_id=str(first), input_ids=ids, labels=(-100,) * (size // 2) + ids[size // 2:])
 
         rows = {"train": [row(1, length), row(1000, length)], "validation": [row(5, 5)]}
-        model = load_base_model(config, self.snapshot)
+        model = load_base_model(config, self.snapshot, max_seq_length=config.settings.max_seq_length)
         trainer = self.stage.build_trainer(config, model, None, rows, self.folder / "out", None)
         return config, trainer, rows
 
@@ -730,15 +794,15 @@ class StageUnitTests(TestCase):
                 if value is not None:
                     os.environ["HF_HUB_OFFLINE"] = value
                 with self.assertRaisesRegex(RuntimeError, "HF_HUB_OFFLINE"):
-                    load_base_model(self.config, self.snapshot)
+                    load_base_model(self.config, self.snapshot, max_seq_length=2048)
 
     def test_loader_errors_are_typed_and_show_no_paths(self):
         self.ml(other_model="/private/other")
         with self.assertRaises(BaseModelUnavailableError) as refused:
-            load_base_model(self.config, self.snapshot)
+            load_base_model(self.config, self.snapshot, max_seq_length=2048)
         self.assertNotIn("/private", refused.exception.error.message)
         self.ml()
-        model = load_base_model(self.config, self.snapshot)
+        model = load_base_model(self.config, self.snapshot, max_seq_length=2048)
         for load in (load_adapter, load_adapter_weights):
             with self.assertRaises(AdapterError) as broken:
                 load(model, self.folder / "missing")
