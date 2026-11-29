@@ -16,7 +16,9 @@ The initial supported training target should be a tested Linux NVIDIA GPU worker
 
 | Reference | Adopt or integrate | ModelForge's responsibility |
 |---|---|---|
-| [Distilabel pipelines](https://distilabel.argilla.io/latest/sections/how_to_guides/basic/pipeline/) | Integrate selected processing and generation steps in an isolated Python runtime. Route hosted inference through the ModelForge adapter. | A visual recipe specification, schema checks, review tools, provenance, budgets, and consistent recovery across the whole experiment. |
+| [NeMo Data Designer](https://github.com/NVIDIA-NeMo/DataDesigner) | Use as the default generation tool, pending MF-004b. Run selected generation, validation, and judging steps in an isolated Python runtime. Route hosted inference through the ModelForge adapter. | A visual recipe specification, schema checks, review tools, provenance, budgets, and consistent recovery across the whole experiment. |
+| [DeepFabric](https://github.com/nolabs-ai/deepfabric) | Compare with Data Designer on tool-calling data in MF-004b. Use it only for tool-calling recipes, and only if it is clearly better and meets the integration requirements. Run it in its own environment, and review its PostHog analytics before use. | The same recipe, adapter, validation, and dataset contracts as for Data Designer. |
+| [Distilabel](https://github.com/argilla-io/distilabel) | Use its instruction and preference-data methods as references. Its latest release is from January 2025, so don't make it a default dependency. Consider it for preference data only if a Data Designer recipe doesn't work well. | Our own recipes, with attribution for any reused methods or code. |
 | [OpenRouter](https://openrouter.ai/docs/api_reference/overview) | Use its model catalog and Chat Completions API for the first hosted generation adapter. Reuse the adapter for optional hosted inference and judges when those workflows are added. | Model selection, capability checks, explicit routing, credentials, usage, and stable request and result types so additional providers can be added later. |
 | [Unsloth Studio](https://unsloth.ai/docs/new/studio) | Learn from guided setup, connected data/training/inference workflows, progress visibility, and accessible settings. Keep Unsloth itself as the training foundation. | An independently designed interface centered on experiment lineage, measured outcomes, and executable verification. Avoid embedding a second product's entire frontend. |
 | [TMax](https://github.com/hamishivi/tmax) | Task/environment/verifier/trajectory structure and end-to-end experimentation discipline. | Generalize beyond terminal agents and expose the workflow without requiring shell scripts. Its open-instruct SFT/DPPO stack is a reference, not our training dependency. |
@@ -25,7 +27,7 @@ The initial supported training target should be a tested Linux NVIDIA GPU worker
 | [LM Evaluation Harness](https://github.com/EleutherAI/lm-evaluation-harness) | A primary runner for general language-model benchmarks. | A curated catalog, compatibility checks, comparable configurations, reports, and resource scheduling. |
 | [Axolotl](https://docs.axolotl.ai/docs/config-reference.html) and [LlamaFactory](https://llamafactory.readthedocs.io/en/latest/) | Declarative configuration, explicit data/model formatting, and a coherent path across preparation, training, evaluation, and export. | One resolved configuration shared by the UI, workers, and exported workflows; a smaller support matrix that is actually tested. |
 
-Integration boundaries matter: Distilabel manages data steps; the ModelForge coordinator manages durable experiment jobs; evaluation runners own benchmark protocols; Unsloth owns model training. Each adapter produces versioned artifacts instead of sharing mutable Python objects across libraries.
+Integration boundaries matter: Data Designer runs the steps in a generation recipe; the ModelForge coordinator manages durable experiment jobs; evaluation runners own benchmark protocols; Unsloth owns model training. Each adapter produces versioned artifacts instead of sharing mutable Python objects across libraries.
 
 ## 3. Product experience
 
@@ -64,7 +66,7 @@ A new user should complete import → train → compare → export through the i
 | Local metadata | SQLite in WAL mode, SQLAlchemy and versioned migrations; one coordinator owns writes | Simple installation without a mandatory database service. Workers use the API rather than opening the database. |
 | Large artifacts | Local immutable files/shards plus manifests and checksums | Datasets, checkpoints, sources, and logs do not belong inside metadata rows. Add an object-store implementation for existing cloud workflows. |
 | Work execution | Supervised worker processes with a durable execution ledger; database-backed job queue | Browser requests submit work and return job IDs. Worker restarts and controller restarts have explicit recovery paths. |
-| ML environments | Separately pinned data, training, evaluation, and executable-task environments | Distilabel, Unsloth/TRL, and evaluation dependencies need not resolve inside one Python environment. |
+| ML environments | Separately pinned data, training, evaluation, and executable-task environments | Data Designer, Unsloth/TRL, and evaluation dependencies need not resolve inside one Python environment. |
 | Live updates | Structured events via server-sent events with persisted cursors; polling fallback | Reconnect without losing logs or reconstructing state from console text. |
 | Optional cloud services | Existing Supabase integration behind storage/account adapters; Postgres for an eventual shared coordinator | Preserve cloud access without making every local user run a hosted service. |
 
@@ -77,7 +79,7 @@ flowchart TD
     API --> DB[(Metadata and durable jobs)]
     API --> STORE[(Versioned data and artifacts)]
     API --> WORKER[Local or securely connected remote worker]
-    WORKER --> DATA[Distilabel data runtime]
+    WORKER --> DATA[Data Designer data runtime]
     WORKER --> TRAIN[Unsloth training runtime]
     WORKER --> EVAL[Evaluation runners and model server]
     EVAL --> TASKS[Isolated executable tasks]
@@ -144,11 +146,11 @@ Build the data system in layers:
 1. **Ingest and normalize:** JSON/JSONL/CSV and supported conversation formats; source-document extraction; URL/web-search snapshots; explicit column mapping and schema validation.
 2. **Inspect:** role/turn visualization, tool-call linkage, length distributions, answer coverage, duplicate clusters, source balance, and supervised-token preview.
 3. **Transform:** filter, map, chunk, deduplicate, mix datasets, allocate source-grouped splits, and preserve provenance through every transformation.
-4. **Generate and judge:** teacher generation, candidate expansion, schema checks, rubric scoring, optional repair and human review. [Structured generation support varies by provider and integration.](https://distilabel.argilla.io/latest/sections/how_to_guides/advanced/structured_generation/)
+4. **Generate and judge:** teacher generation, candidate expansion, schema checks, rubric scoring, optional repair and human review. [Structured output support varies by model.](https://openrouter.ai/docs/guides/features/structured-outputs) Data Designer's built-in Python and SQL validators check code without running it, so execution checks belong in the next step.
 5. **Verify:** deterministic format checks, document evidence checks, code execution, and tool/environment trials where applicable.
 6. **Publish:** freeze accepted rows into an immutable version; retain rejected rows and their reasons separately.
 
-Every step needs a preview, accepted/rejected counts, time/cost estimates where available, bounded retries, cancellation, and a cache key covering inputs, configuration, and implementation version. Leverage [Distilabel's cache facilities](https://distilabel.argilla.io/latest/sections/how_to_guides/advanced/caching/) while keeping ModelForge's job and artifact accounting authoritative. A cached response is reused evidence, not proof that a hosted model can regenerate the identical response.
+Every step needs a preview, accepted/rejected counts, time/cost estimates where available, bounded retries, cancellation, and a cache key covering inputs, configuration, and implementation version. Data Designer can [resume from completed row groups](https://github.com/NVIDIA-NeMo/DataDesigner/blob/v1.0.1/fern/versions/latest/pages/concepts/architecture-and-performance.mdx), but ModelForge's job and artifact accounting stays authoritative. Don't use Data Designer's [config fingerprint](https://github.com/NVIDIA-NeMo/DataDesigner/blob/v1.0.1/packages/data-designer-config/src/data_designer/config/fingerprint.py) as the cache key. It can miss changes to custom code, such as values captured by a closure. Data Designer can also drop rows after some errors, so ModelForge must record every rejected or missing row and the reason. A cached response is reused evidence, not proof that a hosted model can regenerate the identical response.
 
 Split source documents and task families before generating train/test derivatives. Detect exact and near-duplicate overlap across splits. Use development and validation failures for subsequent data generation and reserve a final test suite that stays outside the training loop. Include the local context snapshot and routing settings in generation cache keys. Disable reuse when the inputs cannot be identified reliably.
 
@@ -266,10 +268,10 @@ These are capability milestones, not promised dates. Estimate effort after the c
 
 | Phase | Concrete deliverables | Exit evidence |
 |---|---|---|
-| 0 — Contracts and compatibility | Parity inventory, UX flow prototype, domain and API schemas, and independent spikes for Unsloth save and resume, OpenRouter with Distilabel, one general evaluation, and one Harbor task | Two model and template families smoke-tested where hardware permits, pinned dependencies, and sample artifacts that round-trip. OpenRouter and Harbor feasibility do not gate the first SFT path. |
+| 0 — Contracts and compatibility | Parity inventory, UX flow prototype, domain and API schemas, and independent spikes for Unsloth save and resume, OpenRouter with Data Designer, one general evaluation, and one Harbor task | Two model and template families smoke-tested where hardware permits, pinned dependencies, and sample artifacts that round-trip. OpenRouter and Harbor feasibility do not gate the first SFT path. |
 | 1 — Reliable end-to-end core | Local launcher, React shell, metadata/artifact stores, durable jobs, worker supervision, dataset import/validation, one SFT recipe, exact-base domain evaluation, export | Import → freeze → train → compare → reload exported model. Browser refresh and process interruption recover correctly. Duplicate submission does not create duplicate training. |
 | 2 — Feature parity and usable beta | Remaining legacy flows, remote worker setup, cloud migration and profiles, notebook and Colab export, Gist, Hugging Face uploads, arena, and all five generation templates through OpenRouter | Every retained parity scenario has evidence. Old data migrates without silent loss. Generation uses credentials for the new integration. A fresh user completes the main flow without editing code. |
-| 3 — Data and evaluation depth | Distilabel recipe integration, cached/resumable processing, richer inspection, general benchmark catalog, experiment branching/comparisons, benchmark reports | Interrupted generation resumes; quality/filter decisions are traceable; cached baselines require matching fingerprints; benchmark protocol changes are visible. |
+| 3 — Data and evaluation depth | Data Designer recipe integration, cached/resumable processing, richer inspection, general benchmark catalog, experiment branching/comparisons, benchmark reports | Interrupted generation resumes; quality/filter decisions are traceable; cached baselines require matching fingerprints; benchmark protocol changes are visible. |
 | 4 — Verified tasks and trajectories | Environment wizard, sandbox executor, code/tool/terminal evaluation, verifier audit, trajectory viewer and SFT conversion | Correct solutions pass, known wrong solutions fail, hidden tests remain inaccessible, trials reset correctly, cancellation cleans up resources, verified trajectories train and evaluate end to end. |
 | 5 — Preference training and RL | Preference-data review, supported preference tuning, simple verified-reward RL, then gated multi-turn RL | Reward tests and held-out gains/regressions reported; no observation-token training leakage; rollout policy identity and restart behavior verified. |
 

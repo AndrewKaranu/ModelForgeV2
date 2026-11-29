@@ -80,7 +80,7 @@ MF-002d changed how the spike renders prompts, resumes checkpoints, and reloads 
 
 ### GPU checks for `2665fcc`
 
-These checks ran on November 28, 2026, on the same GPU and locked runtime as MF-003a. They used a separate folder and a copy of the version 1 outputs. A checksum of every file in the original MF-003a output folder was the same before and after. Raw outputs are on the worker under `~/mf-002d` and are not committed.
+These checks ran on November 28, 2026, on the same GPU and locked runtime as MF-003a. They used a separate folder and a copy of the version 1 outputs. A checksum of every file in the original MF-003a output folder was the same before and after. The raw MF-002d outputs, including those from the second set of checks below, were not committed. They were deleted from the worker on November 29, 2026, after PR 33 merged. These tables are the remaining record. The original MF-003a outputs are still on the worker.
 
 | Check | Result |
 |---|---|
