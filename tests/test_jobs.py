@@ -18,7 +18,7 @@ from threading import Event
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from modelforge.api import local_app
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore

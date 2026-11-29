@@ -16,6 +16,7 @@ from .dataset_store import DatasetStore
 from .job_api import job_router
 from .job_ledger import JobLedger
 from .local_dataset_import import LocalDatasetImportService
+from .local_requests import LocalRequestMiddleware
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ def create_app(
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ModelForge", lifespan=lifespan)
+    app.add_middleware(LocalRequestMiddleware)
 
     @app.get("/api/health")
     def health() -> HealthResponse:

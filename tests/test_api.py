@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from modelforge.api import create_app
 
