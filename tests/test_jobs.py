@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -14,13 +15,13 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from modelforge.api import local_app
-from modelforge.artifact_store import ArtifactStore
+from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
 from modelforge.cpu_jobs import coordinator_lock
 from modelforge.job_ledger import CpuJobArtifact, CpuJobRequest, JobError, JobLedger
 from modelforge.training_contracts import LogLine, validate_run_events
@@ -137,6 +138,64 @@ class JobLedgerTests(TestCase):
         self.assertIsNone(self.ledger.get(run.run_id).artifact)
         self.assertEqual(validate_run_events(self.ledger.events(run.run_id, 0, 50).events), "cancelled")
 
+    def test_repeated_worker_writes_have_no_further_effect(self):
+        run = self.ledger.submit(REQUEST, "repeat")
+        attempt = self.ledger.claim_next()
+        with self.assertRaises(JobError) as skipped:
+            self.ledger.advance(attempt, "finalizing")
+        self.assertEqual(skipped.exception.code, "invalid_transition")
+        for state in ("running", "finalizing"):
+            self.ledger.advance(attempt, state)
+            before = self.ledger.get(run.run_id)
+            self.ledger.advance(attempt, state)
+            self.assertEqual(self.ledger.get(run.run_id), before)
+        with self.assertRaises(JobError) as backwards:
+            self.ledger.advance(attempt, "running")
+        self.assertEqual(backwards.exception.code, "invalid_transition")
+
+        ref = self.artifact(attempt)
+        succeeded = self.ledger.finalize(attempt, ref)
+        self.assertEqual(self.ledger.finalize(attempt, ref), succeeded)
+        other = self.store.put(io.BytesIO(b"other"))
+        for stale, output in ((replace(attempt, fence="other"), ref), (attempt, other)):
+            with self.subTest(attempt=stale, ref=output), self.assertRaises(JobError) as rejected:
+                self.ledger.finalize(stale, output)
+            self.assertEqual(rejected.exception.code, "stale_attempt")
+        self.assertEqual(validate_run_events(self.ledger.events(run.run_id, 0, 50).events), "succeeded")
+
+    def test_finalize_rejects_bytes_that_are_not_a_cpu_result(self):
+        self.ledger.submit(REQUEST, "malformed")
+        attempt = self.finalizing()
+        with self.assertRaises(JobError) as rejected:
+            self.ledger.finalize(attempt, self.store.put(io.BytesIO(b"not json")))
+        self.assertEqual(rejected.exception.code, "artifact_invalid")
+
+    def test_unreadable_request_fails_without_blocking_the_queue(self):
+        bad = self.ledger.submit(REQUEST, "unreadable")
+        good = self.ledger.submit(REQUEST, "readable")
+        self.store_request(bad, '{"kind":"future","steps":2}')
+        self.assertEqual(self.ledger.claim_next().run_id, good.run_id)
+        history = self.ledger.events(bad.run_id, 0, 50).events
+        self.assertEqual(validate_run_events(history), "failed")
+        self.assertEqual(history[-1].payload.error.code, "config_invalid")
+
+    def test_resubmission_matches_a_request_saved_before_a_default_existed(self):
+        run = self.ledger.submit(CpuJobRequest(kind="cpu_test"), "defaults")
+        self.store_request(run, '{"kind":"cpu_test"}')
+        self.assertEqual(self.ledger.submit(CpuJobRequest(kind="cpu_test"), "defaults").run_id, run.run_id)
+
+    def store_request(self, run, request):
+        with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+            db.execute("UPDATE runs SET request_json = ? WHERE run_id = ?", (request, run.run_id))
+
+    @skipIf(os.name == "nt", "flock is POSIX only")
+    def test_lock_errors_distinguish_contention_from_unsupported_storage(self):
+        for code, message in ((errno.EAGAIN, "Another controller"), (errno.ENOLCK, "supports file locks")):
+            with self.subTest(code=code), patch("fcntl.flock", side_effect=OSError(code, "injected")):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    with coordinator_lock(self.store.root):
+                        self.fail("The lock should not be acquired")
+
     def test_local_coordinator_owns_the_storage_root_exclusively(self):
         with coordinator_lock(self.store.root):
             with self.assertRaisesRegex(RuntimeError, "separate data directory"):
@@ -233,6 +292,138 @@ class JobApiTests(TestCase):
             committed = ledger.submit(REQUEST, "lost-queue-notification")
             route = f"{RUNS}/{committed.run_id}"
             self.wait_for(lambda: client.get(route).json(), "succeeded")
+
+    def run_with_fault(self, target, name, *errors):
+        """Raise each error once from the patched method, then let calls through."""
+        pending, real = list(errors), getattr(target, name)
+
+        def call(*args):
+            if pending:
+                raise pending.pop(0)
+            return real(*args)
+
+        return patch.object(target, name, side_effect=call)
+
+    def final_error(self, client, route):
+        return client.get(f"{route}/events", params={"limit": 100}).json()["events"][-1]["payload"]["error"]
+
+    def test_runner_survives_unexpected_errors(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        with (
+            self.run_with_fault(ledger, "claim_next", RuntimeError("claim")),
+            self.run_with_fault(ledger, "advance", RuntimeError("execute")),
+            self.run_with_fault(ledger, "fail", RuntimeError("record")),
+            TestClient(app) as client,
+        ):
+            first = f"{RUNS}/{self.submit(client, 'first').json()['run_id']}"
+            self.wait_for(lambda: client.get(first).json(), "failed")
+            self.assertEqual(self.final_error(client, first)["code"], "runtime_error")
+            second = f"{RUNS}/{self.submit(client, 'second').json()['run_id']}"
+            self.wait_for(lambda: client.get(second).json(), "succeeded")
+
+    def test_run_outlasts_a_held_write_lock(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        busy = Event()
+        real_log = ledger.log
+
+        def log(*args):
+            try:
+                return real_log(*args)
+            except sqlite3.OperationalError:
+                busy.set()
+                raise
+
+        connect = sqlite3.connect
+        with (
+            patch("modelforge.job_ledger.sqlite3.connect", lambda path: connect(path, timeout=0.05)),
+            patch.object(ledger, "log", side_effect=log), TestClient(app) as client,
+        ):
+            route = f"{RUNS}/{self.submit(client, 'locked', 20).json()['run_id']}"
+            self.wait_for(lambda: client.get(route).json(), "running")
+            with closing(connect(ledger.database_path, isolation_level=None)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                self.assertTrue(busy.wait(timeout=5))
+                db.execute("ROLLBACK")
+            self.wait_for(lambda: client.get(route).json(), "succeeded")
+            events = client.get(f"{route}/events", params={"limit": 100}).json()["events"]
+            self.assertEqual([event["payload"]["type"] for event in events].count("log"), 20)
+
+    def test_lost_finalize_response_does_not_change_the_committed_success(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        real, calls = ledger.finalize, []
+
+        def finalize(*args):
+            run = real(*args)
+            calls.append(run)
+            if len(calls) == 1:
+                error = sqlite3.OperationalError("database is locked")
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+            return run
+
+        with patch.object(ledger, "finalize", side_effect=finalize), TestClient(app) as client:
+            route = f"{RUNS}/{self.submit(client, 'lost').json()['run_id']}"
+            self.wait_for(lambda: client.get(route).json(), "succeeded")
+            deadline = time.monotonic() + 5
+            while len(calls) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+
+    def test_unavailable_storage_leaves_the_run_retryable(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        fault = OSError(errno.ENOSPC, "injected")
+        with self.run_with_fault(ledger.artifacts, "put", fault), TestClient(app) as client:
+            route = f"{RUNS}/{self.submit(client, 'full').json()['run_id']}"
+            self.wait_for(lambda: client.get(route).json(), "interrupted")
+            error = self.final_error(client, route)
+            self.assertEqual((error["code"], error["retryable"]), ("runtime_error", True))
+            self.assertEqual(client.post(f"{route}/retry").status_code, 200)
+            self.wait_for(lambda: client.get(route).json(), "succeeded")
+
+    def test_artifact_failures_keep_their_error_code(self):
+        for key, fault in (
+            ("corrupt", ArtifactIntegrityError("injected")), ("foreign", JobError("artifact_invalid", "injected")),
+        ):
+            app = local_app()
+            ledger = app.state.job_coordinator.ledger
+            with self.subTest(fault=key), self.run_with_fault(ledger, "finalize", fault), TestClient(app) as client:
+                route = f"{RUNS}/{self.submit(client, key).json()['run_id']}"
+                self.wait_for(lambda: client.get(route).json(), "failed")
+                self.assertEqual(self.final_error(client, route)["code"], "artifact_invalid")
+
+    def test_same_app_processes_runs_after_its_lifespan_restarts(self):
+        app = local_app()
+        for key in ("first", "second"):
+            with self.subTest(lifespan=key), TestClient(app) as client:
+                route = f"{RUNS}/{self.submit(client, key).json()['run_id']}"
+                self.wait_for(lambda: client.get(route).json(), "succeeded")
+
+    def test_startup_removes_abandoned_staging_only_while_holding_the_lock(self):
+        app = local_app()
+        abandoned = Path(self.root) / "staging" / "artifact-abandoned"
+        abandoned.mkdir()
+        (abandoned / "payload").write_bytes(b"partial")
+        with coordinator_lock(Path(self.root)):
+            with self.assertRaisesRegex(RuntimeError, "separate data directory"), TestClient(app):
+                self.fail("A second controller started")
+            self.assertTrue(abandoned.exists())
+        with TestClient(app):
+            self.assertFalse(abandoned.exists())
+
+    def test_undecodable_body_returns_the_typed_error(self):
+        with TestClient(local_app()) as client:
+            response = client.post(
+                RUNS, content=b'{"kind":"\xff"}',
+                headers={"Idempotency-Key": "bytes", "Content-Type": "application/json"},
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["code"], "invalid_request")
+            self.assertIn("400", client.get("/openapi.json").json()["paths"][RUNS]["post"]["responses"])
 
     @contextmanager
     def controller(self, port):

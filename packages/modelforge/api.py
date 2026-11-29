@@ -1,4 +1,4 @@
-import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,6 +16,9 @@ from .dataset_store import DatasetStore
 from .job_api import job_router
 from .job_ledger import JobLedger
 from .local_dataset_import import LocalDatasetImportService
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class HealthResponse(BaseModel):
@@ -57,12 +60,20 @@ def local_app() -> FastAPI:
     ledger = JobLedger(dataset_store.artifacts)
     jobs = CpuJobCoordinator(ledger)
 
+    def discard_abandoned_staging() -> None:
+        try:
+            dataset_store.artifacts.discard_abandoned_staging()
+        except OSError as error:
+            _LOGGER.warning("Could not remove abandoned staging files (%s)", type(error).__name__)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            # The lock guarantees that no other controller is staging artifacts here.
+            await run_in_threadpool(discard_abandoned_staging)
             await run_in_threadpool(ledger.interrupt_active)
             await service.resume_pending()
-            runner = asyncio.create_task(jobs.run())
+            runner = jobs.start()
             try:
                 yield
             finally:

@@ -20,7 +20,7 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 
 | Operation | Result |
 |---|---|
-| `POST /api/runs` | Returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. |
+| `POST /api/runs` | Returns the run with `201`. The same key and request return the same run ID and its current state. Changing the request with that key returns `409 idempotency_conflict`. Requests are compared after defaults are applied. A body that can't be decoded returns `400 invalid_request`. |
 | `GET /api/runs` | Lists newest runs first with `offset`, `limit`, and `next_offset`. |
 | `GET /api/runs/{run_id}` | Returns the state, attempt ID, requested CPU steps, last sequence, and committed artifact reference when available. |
 | `GET /api/runs/{run_id}/events?after=0&limit=50` | Returns events after the cursor in sequence order. Continue with `next_after`. The same cursor can resume polling when no newer events exist. |
@@ -34,8 +34,20 @@ The CPU executor accepts 1–200 steps and runs independently of the browser. It
 
 Restart with the same data directory to recover the ledger. Queued work starts automatically. The local CPU executor runs inside the controller, so a stopped process leaves its active attempt interrupted. An explicit retry preserves the run ID and event history while allocating a fresh attempt ID and fence. Workers from an older attempt and attempts cancelled during execution cannot publish.
 
-The coordinator serializes writes in SQLite. It verifies artifact bytes and ownership before committing the artifact event, artifact pointer, and success transition together. The operating system releases the coordinator lock if its process exits. The lock prevents another controller from reconciling still-live local work in the same directory.
+The coordinator serializes writes in SQLite. It verifies artifact bytes and ownership before committing the artifact event, artifact pointer, and success transition together. The operating system releases the coordinator lock if its process exits. The lock prevents another controller from reconciling still-live local work in the same directory. After taking the lock, startup removes partial artifact files left by a stopped process.
+
+## Executor failures
+
+The runner continues after any run or queue error.
+
+| Failure | Result |
+|---|---|
+| Another connection holds the database | The executor repeats the write under the same attempt until the database is free or the controller stops. Repeating a committed `advance`, `log`, or `finalize` call has no further effect. |
+| Storage is unavailable, such as a full disk | The run becomes `interrupted` with a retryable `runtime_error` once the ledger accepts the write. Fix storage, then retry the run. |
+| The artifact is corrupt, malformed, or belongs to another attempt | The run becomes `failed` with `artifact_invalid`. |
+| This version can't read a queued request | The run becomes `failed` with `config_invalid`, and the queue continues. |
+| Any other error | The run becomes `failed` with `runtime_error`. |
 
 The CPU test verifies the ledger and executor boundary. MF-006b will connect the Unsloth worker and handle worker reconciliation and checkpoint resume. MF-007c will consume the run list and event cursor in the browser. [Worker integration](https://github.com/AndrewKaranu/ModelForgeV2/issues/13) · [Run and model views](https://github.com/AndrewKaranu/ModelForgeV2/issues/14)
 
-Run `uv run --locked python -m unittest discover -s tests -v`. The job tests include a real Uvicorn process kill and restart, duplicate submissions and events, cancellation, a lost queue notification, stale finalization, and rollback after an injected success-write failure.
+Run `uv run --locked python -m unittest discover -s tests -v`. The job tests include a real Uvicorn process kill and restart, duplicate submissions and events, cancellation, a lost queue notification, stale finalization, and rollback after an injected success-write failure. They also cover unexpected runner errors, a held write lock, a lost finalization response, unavailable storage, and staging cleanup.

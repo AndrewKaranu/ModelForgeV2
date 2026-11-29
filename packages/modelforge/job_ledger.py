@@ -8,11 +8,12 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, NonNegativeInt
+from pydantic import AwareDatetime, Field, NonNegativeInt, ValidationError
 
 from .artifact_store import ArtifactStore
 from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
 from .training_contracts import (
+    ALLOWED_TRANSITIONS,
     PAYLOAD_STATES,
     TERMINAL_STATES,
     ArtifactReady,
@@ -77,6 +78,9 @@ class Attempt:
 _ACTIVE = frozenset({"validating", "running", "finalizing"})
 _INTERRUPTED = RunError(
     code="worker_disconnected", message="The local coordinator stopped during execution.", retryable=True,
+)
+_UNREADABLE = RunError(
+    code="config_invalid", message="This ModelForge version cannot read the run request.", retryable=False,
 )
 _CANCELLED = RunError(code="cancelled_by_user", message="The run was cancelled.", retryable=False)
 
@@ -178,7 +182,8 @@ class JobLedger:
         with self._write() as db:
             prior = db.execute("SELECT * FROM runs WHERE submit_key = ?", (key,)).fetchone()
             if prior is not None:
-                if prior["request_json"] != submitted:
+                # Compare parsed requests so a new field with a default still matches older submissions.
+                if CpuJobRequest.model_validate_json(prior["request_json"]) != request:
                     raise JobError("idempotency_conflict", "This key is already associated with a different run request.")
                 return self._run(prior)
             run_id, attempt_id, fence = uuid4().hex, uuid4().hex, uuid4().hex
@@ -213,24 +218,39 @@ class JobLedger:
 
     def claim_next(self) -> Attempt | None:
         with self._write() as db:
-            row = db.execute("SELECT * FROM runs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1").fetchone()
-            if row is None:
-                return None
-            self._append(db, row, self._transition(row, "validating"))
-            request = CpuJobRequest.model_validate_json(row["request_json"])
-            return Attempt(row["run_id"], row["attempt_id"], row["fence"], request.steps)
+            while row := db.execute(
+                "SELECT * FROM runs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1"
+            ).fetchone():
+                try:
+                    request = CpuJobRequest.model_validate_json(row["request_json"])
+                except ValidationError:
+                    # An unreadable request must not block the runs queued behind it.
+                    self._append(db, row, self._transition(row, "failed", _UNREADABLE))
+                    continue
+                self._append(db, row, self._transition(row, "validating"))
+                return Attempt(row["run_id"], row["attempt_id"], row["fence"], request.steps)
+            return None
+
+    @staticmethod
+    def _owns(row: sqlite3.Row, attempt: Attempt) -> bool:
+        return row["attempt_id"] == attempt.attempt_id and row["fence"] == attempt.fence
 
     def _active(self, db: sqlite3.Connection, attempt: Attempt) -> sqlite3.Row:
         row = self._row(db, attempt.run_id)
-        if row["attempt_id"] != attempt.attempt_id or row["fence"] != attempt.fence or row["state"] not in _ACTIVE:
+        if not self._owns(row, attempt) or row["state"] not in _ACTIVE:
             raise JobError("stale_attempt", "This execution attempt no longer owns the run.")
         return row
 
     def advance(self, attempt: Attempt, state: Literal["running", "finalizing"]) -> None:
+        """Enter a worker state. Repeating a committed call has no effect."""
         if state not in ("running", "finalizing"):
             raise JobError("invalid_transition", "Worker transitions may only start work or enter finalization.")
         with self._write() as db:
             row = self._active(db, attempt)
+            if row["state"] == state:
+                return
+            if state not in ALLOWED_TRANSITIONS[row["state"]]:
+                raise JobError("invalid_transition", f"The run cannot move from {row['state']} to {state}.")
             self._append(db, row, self._transition(row, state))
 
     def log(self, attempt: Attempt, key: str, payload: LogLine) -> RunEvent:
@@ -249,12 +269,21 @@ class JobLedger:
             return self._append(db, row, payload, key=key)
 
     def finalize(self, attempt: Attempt, ref: ArtifactRef) -> JobRun:
+        """Commit the artifact and success together. Repeating a committed call returns the run."""
         with self._write() as db:
+            row = self._row(db, attempt.run_id)
+            if self._owns(row, attempt) and row["state"] == "succeeded":
+                run = self._run(row)
+                if run.artifact == ref:
+                    return run
             row = self._active(db, attempt)
             if row["state"] not in PAYLOAD_STATES["artifact_ready"]:
                 raise JobError("invalid_transition", "The run must be finalizing to commit an artifact.")
             with self.artifacts.open(ref) as stream:
-                artifact = CpuJobArtifact.model_validate_json(stream.read())
+                try:
+                    artifact = CpuJobArtifact.model_validate_json(stream.read())
+                except ValidationError:
+                    raise JobError("artifact_invalid", "The artifact is not a valid CPU test result.") from None
             steps = CpuJobRequest.model_validate_json(row["request_json"]).steps
             if (artifact.run_id, artifact.attempt_id, artifact.steps) != (attempt.run_id, attempt.attempt_id, steps):
                 raise JobError("artifact_invalid", "The artifact does not belong to this run attempt.")
@@ -268,6 +297,12 @@ class JobLedger:
         with self._write() as db:
             row = self._active(db, attempt)
             self._append(db, row, self._transition(row, "failed", error))
+
+    def interrupt(self, attempt: Attempt, error: RunError) -> None:
+        """Stop an attempt that an explicit retry can replace."""
+        with self._write() as db:
+            row = self._active(db, attempt)
+            self._append(db, row, self._transition(row, "interrupted", error))
 
     def cancel(self, run_id: str) -> JobRun:
         with self._write() as db:

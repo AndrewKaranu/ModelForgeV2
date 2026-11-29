@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 
 from .artifact_store import ArtifactIntegrityError
 from .cpu_jobs import CpuJobCoordinator
@@ -49,6 +50,11 @@ class _JobRoute(APIRoute):
             except RequestValidationError:
                 error = RunApiError(code="invalid_request", message="Check the run request and try again.")
                 return JSONResponse(error.model_dump(), status_code=422)
+            except HTTPException as error:
+                if error.status_code != 400:
+                    raise
+                body = RunApiError(code="invalid_request", message="The run request could not be read.")
+                return JSONResponse(body.model_dump(), status_code=400)
             except JobError as error:
                 status = _ERRORS.get(error.code)
                 if status is None:
@@ -80,7 +86,7 @@ def _errors(*statuses: int) -> dict:
 job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
 
 
-@job_router.post("", status_code=201, responses=_errors(409), operation_id="submitRun")
+@job_router.post("", status_code=201, responses=_errors(400, 409), operation_id="submitRun")
 async def submit_run(request: CpuJobRequest, idempotency_key: SubmitKey, coordinator: Coordinator) -> JobRun:
     run = await run_in_threadpool(coordinator.ledger.submit, request, idempotency_key)
     coordinator.wake()
