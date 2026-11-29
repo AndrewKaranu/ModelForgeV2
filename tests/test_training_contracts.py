@@ -1,5 +1,7 @@
 import json
+import pickle
 import runpy
+from copy import deepcopy
 from itertools import product
 from pathlib import Path
 from unittest import TestCase
@@ -175,6 +177,47 @@ class ResolutionTests(TestCase):
             with self.subTest(arguments=arguments), self.assertRaises(ValidationError):
                 ResolvedSftConfig.model_validate_json(json.dumps(edited))
 
+    def test_template_arguments_are_read_only(self):
+        # Review finding: an in-place edit left config_sha256 stale, and can_resume still passed.
+        config = self.resolve_with_template_arguments({"date_string": "26 Jul 2024"})
+        empty = self.resolve_with_template_arguments({})
+        edits = {
+            "set": lambda d: d.__setitem__("date_string", "x"),
+            "delete": lambda d: d.__delitem__("date_string"),
+            "merge": lambda d: d.__ior__({"date_string": "x"}),
+            "update": lambda d: d.update(date_string="x"),
+            "setdefault": lambda d: d.setdefault("other", "x"),
+            "pop": lambda d: d.pop("date_string", None),
+            "popitem": lambda d: d.popitem(),
+            "clear": lambda d: d.clear(),
+        }
+        for name, change in edits.items():
+            for target in (config, empty):
+                arguments = target.recipe.chat_template_kwargs
+                with self.subTest(edit=name, arguments=arguments), self.assertRaises(TypeError):
+                    change(arguments)
+        for target in (config, empty):
+            self.assertEqual(target.fingerprint(), target.config_sha256)
+
+    def test_template_arguments_do_not_share_the_callers_dict(self):
+        recipe = ModelRecipe.model_validate_json(json.dumps(load("recipe-llama32-1b-qlora.json")))
+        arguments = {"date_string": "26 Jul 2024"}
+        recipe = ModelRecipe.model_validate({**dict(recipe), "chat_template_kwargs": arguments})
+        arguments["date_string"] = "27 Jul 2024"
+        self.assertEqual(recipe.chat_template_kwargs, {"date_string": "26 Jul 2024"})
+
+    def test_read_only_template_arguments_still_behave_like_a_dict(self):
+        recipe = self.resolve_with_template_arguments({"date_string": "26 Jul 2024", "flag": True}).recipe
+        arguments = recipe.chat_template_kwargs
+        self.assertEqual(dict(**arguments), {"date_string": "26 Jul 2024", "flag": True})
+        self.assertEqual(json.loads(json.dumps(arguments)), dict(arguments))
+        self.assertEqual(ModelRecipe.model_validate_json(recipe.model_dump_json()), recipe)
+        self.assertEqual(hash(recipe), hash(ModelRecipe.model_validate_json(recipe.model_dump_json())))
+        for copied in (deepcopy(recipe), recipe.model_copy(deep=True), pickle.loads(pickle.dumps(recipe))):
+            self.assertEqual(copied, recipe)
+            with self.assertRaises(TypeError):
+                copied.chat_template_kwargs["flag"] = False
+
     def test_template_arguments_are_named_scalars(self):
         raw = load("recipe-llama32-1b-qlora.json")
         for value in (None, [], ["a"], {}, {"nested": True}, float("nan"), float("inf")):
@@ -186,7 +229,9 @@ class ResolutionTests(TestCase):
 
     def test_template_arguments_cannot_replace_pinned_or_renderer_inputs(self):
         raw = load("recipe-llama32-1b-qlora.json")
-        self.assertLessEqual({"chat_template", "messages", "add_generation_prompt", "bos_token"}, RESERVED_TEMPLATE_ARGUMENTS)
+        # "self" is named here because a bound method's signature leaves it out.
+        self.assertLessEqual(
+            {"self", "chat_template", "messages", "add_generation_prompt", "bos_token"}, RESERVED_TEMPLATE_ARGUMENTS)
         for name in sorted(RESERVED_TEMPLATE_ARGUMENTS):
             with self.subTest(name=name), self.assertRaises(ValidationError) as raised:
                 ModelRecipe.model_validate_json(json.dumps({**raw, "chat_template_kwargs": {name: "x"}}))

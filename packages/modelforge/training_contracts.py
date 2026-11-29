@@ -175,7 +175,7 @@ class SftSettingsRequest(_Contract):
 # Names that the renderer sets itself, or that would replace a template, tokenizer, or
 # special token the recipe already pins. These match transformers' apply_chat_template.
 RESERVED_TEMPLATE_ARGUMENTS = frozenset({
-    "conversation", "conversations", "messages", "tools", "documents", "chat_template",
+    "self", "conversation", "conversations", "messages", "tools", "documents", "chat_template",
     "add_generation_prompt", "continue_final_message", "tokenize", "padding", "truncation",
     "max_length", "return_tensors", "return_dict", "return_assistant_tokens_mask", "tokenizer_kwargs",
     "bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token",
@@ -197,6 +197,30 @@ TemplateArgument = Annotated[
 TemplateValue = str | bool | int | FiniteFloat
 
 
+class FrozenDict(dict):
+    """A dict that cannot be edited. It still works as JSON, as **kwargs, and in comparisons.
+
+    Frozen models only block reassigning a field. A plain dict inside one could be edited
+    after its fingerprint was computed.
+    """
+
+    def _read_only(self, *args: Any, **kwargs: Any) -> Any:
+        raise TypeError("This mapping is read-only")
+
+    __setitem__ = __delitem__ = __ior__ = _read_only
+    clear = pop = popitem = setdefault = update = _read_only
+
+    def __hash__(self) -> int:  # type: ignore[override]
+        return hash(frozenset(self.items()))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Copying and unpickling normally fill a dict item by item, which is blocked here.
+        return type(self), (dict(self),)
+
+
+TemplateArguments = Annotated[dict[TemplateArgument, TemplateValue], AfterValidator(FrozenDict)]
+
+
 class ModelRecipe(_Contract):
     """A tested combination of model, tokenizer, template, runtime, and limits.
 
@@ -211,7 +235,7 @@ class ModelRecipe(_Contract):
     base_model: BaseModelRef
     tokenizer_revision: GitRevision
     chat_template_sha256: Sha256Digest
-    chat_template_kwargs: dict[TemplateArgument, TemplateValue] = Field(default_factory=dict)
+    chat_template_kwargs: TemplateArguments = Field(default_factory=FrozenDict)
     supports_system_role: bool
     supports_tools: bool
     supports_packing: bool

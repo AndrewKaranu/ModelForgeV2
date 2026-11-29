@@ -3,9 +3,13 @@
 import hashlib
 import importlib.util
 import json
+import sys
+import tempfile
 from itertools import count
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest import TestCase
+from unittest.mock import MagicMock, patch
 
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from modelforge.training_contracts import (
@@ -98,6 +102,202 @@ class TemplateRenderingTests(TestCase):
                 self.assertIn(b"26 Jul 2024", first)
                 # Without the arguments, this tokenizer's output changes on every render.
                 self.assertNotEqual(spike.render(tokenizer, row, {}), spike.render(tokenizer, row, {}))
+
+
+class PinnedRunTests(TestCase):
+    """Runs the real run_training with stand-ins for the GPU parts."""
+
+    def setUp(self):
+        self.spike = load_spike()
+        self.v1 = ResolvedSftConfig.model_validate_json((EVIDENCE / "resolved-config.json").read_text())
+        self.v2 = ModelRecipe.model_validate_json(
+            (RUNTIME / "recipes" / "llama-3.2-1b-instruct-qlora.json").read_text())
+        self.worker = ModelArtifactManifest.model_validate_json(
+            (EVIDENCE / "model-artifact.manifest.json").read_text()).runtime
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        self.evidence = self.out / "evidence"
+        self.evidence.mkdir()
+        self.built = []
+        self.train = MagicMock(return_value=SimpleNamespace(global_step=30, training_loss=0.1))
+        torch = MagicMock()
+        torch.cuda.is_bf16_supported.return_value = True
+        torch.cuda.max_memory_allocated.return_value = torch.cuda.max_memory_reserved.return_value = 2**20
+        for patcher in (
+            patch.dict(sys.modules, {"unsloth": ModuleType("unsloth"), "torch": torch}),
+            patch.multiple(
+                self.spike, OUT=self.out, EVIDENCE=self.evidence, build_trainer=self.build_trainer,
+                applied_settings=lambda *args: {"mismatches": {}}, runtime_fingerprint=lambda: self.worker,
+                make_recorder=lambda path: SimpleNamespace(rows=[]), print=lambda *args: None, create=True,
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def build_trainer(self, config, out_dir, recorder):
+        self.built.append(config)
+        model = MagicMock()
+        model.parameters.return_value = []
+        return SimpleNamespace(train=self.train), model, MagicMock(), {}
+
+    def use_recipe(self, recipe):
+        (self.out / "recipe.json").write_text(recipe.model_dump_json())
+
+    def add_checkpoint(self, step=20):
+        directory = self.out / "run_a" / f"checkpoint-{step}"
+        directory.mkdir(parents=True)
+        for file in CheckpointManifest.model_validate_json(
+                (EVIDENCE / "checkpoint-20.manifest.json").read_text()).files:
+            (directory / file.path).write_text("{}")
+        (directory / "trainer_state.json").write_text('{"epoch": 1.0}')
+
+    def add_v1_run(self):
+        """The MF-003a layout: one config in OUT, and the runtime in the evidence."""
+        self.add_checkpoint()
+        (self.out / "resolved-config.json").write_text((EVIDENCE / "resolved-config.json").read_text())
+        (self.evidence / "manifests.json").write_text((EVIDENCE / "manifests.json").read_text())
+
+    def resume(self):
+        self.spike.run_training("run_b", resume_from=("run_a", 20))
+
+    def assert_resume_refused(self, message):
+        self.built.clear()
+        self.train.reset_mock()
+        with self.assertRaisesRegex(SystemExit, message):
+            self.resume()
+        self.assertEqual(self.built, [])
+        self.train.assert_not_called()
+        self.assertFalse((self.out / "run_b").exists())
+
+    def test_resume_with_changed_arguments_stops_before_the_trainer_is_built(self):
+        self.add_v1_run()
+        self.use_recipe(self.v2)
+        self.assert_resume_refused("Cannot resume run_a/checkpoint-20")
+
+    def test_resume_on_another_runtime_is_refused(self):
+        self.add_v1_run()
+        self.use_recipe(self.v1.recipe)
+        self.worker = self.worker.model_copy(update={"packages": {**self.worker.packages, "torch": "9"}})
+        self.assert_resume_refused("Cannot resume run_a/checkpoint-20")
+
+    def test_resume_needs_the_config_and_runtime_the_run_used(self):
+        self.use_recipe(self.v2)
+        self.add_checkpoint()
+        self.assert_resume_refused("no saved config and runtime")
+        (self.out / "run_a" / "resolved-config.json").write_text(self.v1.model_dump_json())
+        self.assert_resume_refused("missing its saved config or runtime")
+
+    def test_v1_resume_keeps_its_fingerprint_and_original_date(self):
+        # can_resume passes here because v1's arguments are empty and not hashed. Rendering
+        # must still use the original date, or training would continue on different text.
+        self.add_v1_run()
+        self.use_recipe(self.v1.recipe)
+        self.resume()
+        self.assertEqual(self.built[0].config_sha256, self.v1.config_sha256)
+        self.assertEqual(self.built[0].recipe.chat_template_kwargs, {})
+        self.assertEqual(self.spike.template_arguments(self.built[0].recipe), {"date_string": "26 Jul 2024"})
+        self.train.assert_called_once_with(resume_from_checkpoint=str(self.out / "run_a" / "checkpoint-20"))
+
+    def test_each_run_keeps_its_own_config(self):
+        # A single shared config let a later run relabel an earlier run's checkpoints.
+        self.use_recipe(self.v2)
+        self.spike.run_training("run_a")
+        self.add_checkpoint()
+        pinned = self.built[0]
+        self.resume()
+        changed = self.v2.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        self.use_recipe(changed)
+        self.spike.run_training("run_c")
+        self.assertNotEqual(self.built[-1].config_sha256, pinned.config_sha256)
+        self.assertEqual(self.spike.pinned_run("run_a"), (pinned, self.worker))
+        self.assertEqual(self.spike.checkpoint_manifest("run_a", 20).config_sha256, pinned.config_sha256)
+        self.assertFalse((self.out / "resolved-config.json").exists())
+
+    def test_config_is_saved_before_training_starts(self):
+        self.use_recipe(self.v2)
+        self.train.side_effect = RuntimeError("crashed")
+        with self.assertRaisesRegex(RuntimeError, "crashed"):
+            self.spike.run_training("run_a")
+        self.assertEqual(self.spike.pinned_run("run_a")[0], self.built[0])
+
+    def test_outputs_are_never_overwritten(self):
+        self.add_v1_run()
+        self.use_recipe(self.v1.recipe)
+        (self.out / "run_b").mkdir()
+        with self.assertRaisesRegex(SystemExit, "never overwritten"):
+            self.resume()
+        self.assertEqual(self.built, [])
+
+    def test_only_the_exact_v1_recipe_gets_the_original_date(self):
+        arguments = self.spike.template_arguments
+        v1 = self.v1.recipe
+        self.assertEqual(arguments(v1), {"date_string": "26 Jul 2024"})
+        self.assertEqual(arguments(v1.model_copy(update={"status": "verified"})), arguments(v1))
+        self.assertEqual(arguments(self.v2), self.v2.chat_template_kwargs)
+        for change in (
+            {"recipe_id": "another-recipe"}, {"recipe_version": 2}, {"chat_template_sha256": "0" * 64},
+            {"tokenizer_revision": "0" * 40},
+            {"base_model": v1.base_model.model_copy(update={"revision": "0" * 40})},
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(arguments(v1.model_copy(update=change)), {})
+        explicit = v1.model_copy(update={"chat_template_kwargs": {"date_string": "27 Jul 2024"}})
+        self.assertEqual(arguments(explicit), {"date_string": "27 Jul 2024"})
+
+
+class TrainerDataTests(TestCase):
+    def test_trainer_renders_training_and_evaluation_rows_with_the_run_arguments(self):
+        # PinnedRunTests replaces build_trainer, so this runs the real one.
+        spike = load_spike()
+        config = ResolvedSftConfig.model_validate_json((EVIDENCE / "resolved-config.json").read_text())
+        encoded = []
+
+        def encode_split(tokenizer, name, max_len, template_kwargs):
+            encoded.append((name, template_kwargs))
+            return [], {}
+
+        libraries = {name: MagicMock() for name in ("unsloth", "datasets", "transformers")}
+        with patch.dict(sys.modules, libraries), patch.multiple(
+            spike, encode_split=encode_split, load_model=lambda config: (MagicMock(), MagicMock()),
+            sha256_text=lambda text: config.recipe.chat_template_sha256,
+        ):
+            spike.build_trainer(config, Path("unused"), None)
+        date = {"date_string": "26 Jul 2024"}
+        self.assertEqual(encoded, [("train", date), ("validation", date)])
+
+
+class ReloadTests(TestCase):
+    def test_v1_adapter_reloads_with_its_original_date(self):
+        # Review finding: the saved v1 config has no arguments, so reload used today's date.
+        spike = load_spike()
+        seen = []
+
+        def generate(model, tokenizer, row, template_kwargs):
+            seen.append(template_kwargs)
+            return row.messages[-1].content
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "evidence").mkdir()
+            (out / "run_a" / "adapter").mkdir(parents=True)
+            (out / "run_a" / "adapter" / "adapter_config.json").write_text("{}")
+            (out / "resolved-config.json").write_text((EVIDENCE / "resolved-config.json").read_text())
+            (out / "evidence" / "manifests.json").write_text((EVIDENCE / "manifests.json").read_text())
+            with patch.dict(sys.modules, {"unsloth": MagicMock(), "peft": MagicMock()}), patch.multiple(
+                spike, OUT=out, EVIDENCE=out / "evidence", generate=generate,
+                load_model=lambda config: (MagicMock(), ClockTokenizer()), print=lambda *args: None, create=True,
+            ):
+                spike.reload(None)
+            report = json.loads((out / "evidence" / "reload.json").read_text())
+
+        self.assertTrue(seen)
+        self.assertTrue(all(arguments == {"date_string": "26 Jul 2024"} for arguments in seen))
+        row = next(r for r in spike.load_rows("validation") if r.messages[-1].role == "assistant" and not r.tools)
+        last_user = max(i for i, m in enumerate(row.messages) if m.role == "user")
+        prompt = spike.render(
+            ClockTokenizer(), row, {"date_string": "26 Jul 2024"}, last_user + 1, generation_prompt=True)
+        self.assertEqual(report["verification"]["prompt_sha256"], spike.sha256_text(prompt))
 
 
 class SpikeFixtureTests(TestCase):
