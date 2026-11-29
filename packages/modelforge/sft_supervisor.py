@@ -14,6 +14,7 @@ process that can end an attempt without a handle on it. It can only signal its o
 it can't reach another process, even if an ID is reused.
 """
 
+import json
 import os
 import queue
 import select
@@ -23,18 +24,20 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from .checkpoint_store import CheckpointError, check_resume, checkpoint_id, matches
 from .dataset_contracts import ArtifactRef
 from .process_lock import gpu_lock_path, try_lock, wait_for_lock
 from .run_contracts import PreflightReport
 from .training_contracts import (
     ArtifactFile,
+    CheckpointManifest,
     LogLine,
     MetricPoint,
     ModelArtifactManifest,
@@ -47,6 +50,7 @@ from .training_contracts import (
 )
 from .worker_protocol import (
     ATTEMPT_LOCK,
+    CHECKPOINTS,
     CONFIG,
     HEARTBEAT,
     JOURNAL,
@@ -59,12 +63,15 @@ from .worker_protocol import (
     SPEC,
     STAGE_CHANNEL,
     STAGE_MESSAGE,
+    START_CHECKPOINT,
     START_SECONDS,
     STARTED,
     STOP,
     SUPERVISOR_LOCK,
     AttemptFailed,
     AttemptSpec,
+    CheckpointReported,
+    CheckpointWritten,
     Heartbeat,
     JournalBody,
     ModelSaved,
@@ -81,6 +88,7 @@ from .worker_protocol import (
     VerificationDone,
     WorkerMessage,
     measure_files,
+    open_worker_file,
     sync_directory,
     write_latest,
     write_new,
@@ -204,6 +212,8 @@ class Supervisor:
         self.outbox = folder / OUTBOX
         # Stages inherit these locks.
         self._locks = [attempt_lock]
+        # The latest step with a checkpoint, including the one this attempt starts from.
+        self._saved_step = spec.start_checkpoint.global_step if spec.start_checkpoint is not None else 0
         self._journal = Journal(folder, spec)
 
     def run(self) -> None:
@@ -223,7 +233,8 @@ class Supervisor:
 
     def _run(self) -> None:
         self._check_stop()
-        self.outbox.mkdir(mode=0o700)
+        (self.outbox / CHECKPOINTS).mkdir(mode=0o700, parents=True)
+        sync_directory(self.outbox)
         sync_directory(self.folder)
         if (gpu := try_lock(gpu_lock_path())) is None:
             outcome = PreflightOutcome(worker_issues=(_GPU_BUSY,))
@@ -234,7 +245,9 @@ class Supervisor:
 
         self._check_stop()
         self._journal.write(StateEntered(state="running"))
-        trained = self._stage("train", TrainingDone)
+        trained = self._stage(
+            "train", TrainingDone, lambda written: self._save_checkpoint(config, runtime, written.global_step),
+        )
         self._journal.write(StateEntered(state="finalizing"))
         saved = self._measure_model()
         verified = self._stage("verify", VerificationDone)
@@ -291,10 +304,52 @@ class Supervisor:
                     "Use the original worker, or start a new run."
                 ),
             ))
+        start = self.spec.start_checkpoint
+        if start is not None:
+            # The controller checked the stored files. Check this copy too, after preflight has
+            # measured this worker's runtime, and before saving any values.
+            try:
+                check_resume(start, config, runtime)
+            except CheckpointError as problem:
+                raise _Failed(problem.error) from None
+            if not matches(self.folder / START_CHECKPOINT, start.files):
+                raise _Failed(RunError(
+                    code="checkpoint_invalid", retryable=True,
+                    message="The worker's copy of the checkpoint is damaged. Retry the run to make a new copy.",
+                ))
         write_new(self.folder / CONFIG, config.model_dump_json().encode("utf-8"))
         write_new(self.folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
-        self._journal.write(ValuesPinned(config=config, runtime=runtime))
+        self._journal.write(ValuesPinned(
+            config=config, runtime=runtime, start_checkpoint_id=start.checkpoint_id if start is not None else None,
+        ))
         return config, runtime
+
+    def _save_checkpoint(self, config: ResolvedSftConfig, runtime: RuntimeFingerprint, step: int) -> None:
+        if step <= self._saved_step:
+            raise _crashed("The train process saved its checkpoints out of order.")
+        name = f"{CHECKPOINTS}/{step}"
+        try:
+            files = measure_files(self.outbox / name)
+            # Use the step that Trainer would resume from.
+            with open_worker_file(self.outbox, f"{name}/trainer_state.json") as stream:
+                state = json.load(stream)
+            if state["global_step"] != step:
+                raise ValueError("The trainer state is from another step")
+            manifest = CheckpointManifest(
+                schema_version=1, checkpoint_id=checkpoint_id(self.spec.attempt_id, step),
+                run_id=self.spec.run_id, attempt_id=self.spec.attempt_id, global_step=step,
+                epoch=state["epoch"], created_at=datetime.now(UTC), kind="resumable",
+                config_sha256=config.config_sha256, train_dataset=config.train_dataset, runtime=runtime,
+                files=files,
+            )
+        except (UnsafeFileError, FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError):
+            raise _Failed(RunError(
+                code="checkpoint_invalid", retryable=True,
+                message="Training saved a checkpoint that's incomplete or can't be read. Retry the run.",
+            )) from None
+        content = manifest.model_dump_json().encode("utf-8")
+        self._journal.write(CheckpointReported(manifest=self._save(f"{name}.manifest.json", content)))
+        self._saved_step = step
 
     def _measure_model(self) -> tuple[ArtifactFile, ...]:
         try:
@@ -326,7 +381,10 @@ class Supervisor:
         content = manifest.model_dump_json().encode("utf-8")
         self._journal.write(ModelSaved(manifest=self._save(MODEL_MANIFEST, content)))
 
-    def _stage[T](self, name: StageName, result_type: type[T]) -> T:
+    def _stage[T](
+        self, name: StageName, result_type: type[T],
+        save_checkpoint: Callable[[CheckpointWritten], None] | None = None,
+    ) -> T:
         """Run a stage, forward its progress, and return its result. Nothing it starts is trusted to exit."""
         self._check_stop()
         environment = dict(os.environ)
@@ -378,6 +436,8 @@ class Supervisor:
                     if result is not None:
                         raise _crashed(f"The {name} process sent two results.")
                     result = message
+                elif isinstance(message, CheckpointWritten) and save_checkpoint is not None and result is None:
+                    save_checkpoint(message)
                 elif isinstance(message, LogLine) or (name == "train" and isinstance(message, MetricPoint)):
                     self._journal.write(message)
                 else:

@@ -1,14 +1,14 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a is in review ([PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39)). Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b is ready for review. Training can't be started yet.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
 Milestone: First SFT experiment
 Dependencies: [MF-003a](mf-003a-unsloth-spike.md), [MF-006a](mf-006a-durable-jobs.md), and [MF-002d](mf-002c-training-contracts.md#chat-template-arguments), all merged
 Issue or PR: [#13](https://github.com/AndrewKaranu/ModelForgeV2/issues/13)
-Base commits: `c7995f4` for PR 1, `673a658` for PR 2, and `332b9e9` for PR 3a
-Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, and `mf-006b-pr3a-supervisor` for PR 3a, all in `.claude/worktrees/epic-napier-8ade35`
+Base commits: `c7995f4` for PR 1, `673a658` for PR 2, `332b9e9` for PR 3a, and `c7acb4b` for PR 3b
+Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, `mf-006b-pr3a-supervisor` for PR 3a, and `mf-006b-pr3b-checkpoints` for PR 3b, all in `.claude/worktrees/epic-napier-8ade35`
 
 ## Outcome
 
@@ -16,7 +16,7 @@ Unsloth training runs through the durable job system. It survives browser discon
 
 ## Approved decisions
 
-Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. PR 3 is now split into 3a and 3b. [PR 3a](#what-pr-3a-adds) adds everything listed for PR 3 except saving and resuming from checkpoints. PR 3b and PR 4 aren't implemented yet.
+Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. PR 3 is now split into 3a and 3b. [PR 3a](#what-pr-3a-adds) adds everything listed for PR 3 except checkpoints, and [PR 3b](#what-pr-3b-adds) adds those. PR 4 isn't implemented yet.
 
 - **Where it runs:** the controller and worker run together in WSL2, and the API stays on loopback. A small host class keeps the boundary open for remote workers. The Mac connects through an SSH tunnel.
 - **Processes (PR 3):** each attempt gets its own supervisor, which uses the locked runtime's Python. It runs `preflight`, `train`, and `verify` as separate processes. Workers write a numbered journal, and only the controller opens SQLite. File locks show whether processes are still running. Last contact is for display only and never changes the run state.
@@ -36,8 +36,8 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 |---|---|---|
 | 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
 | 2 | Rendering, masks, base lookup, and dataset and worker checks | Merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) |
-| 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | In review ([PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39)) |
-| 3b | Saving checkpoints, deleting old ones, and resuming from them | Needs Andrew's approval |
+| 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) |
+| 3b | Saving checkpoints, deleting old ones, and resuming from them | Ready for review |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
@@ -113,22 +113,52 @@ A stopped or cancelled attempt has 30 seconds to exit before the controller uses
 **Availability:** a normal install can't start training. Submitting or retrying a run returns `training_unavailable`. Its attempts can still be stopped and recovered, and their output can still be read. Training needs POSIX, so on Windows, run the controller in WSL2.
 
 **Limits**
-- An attempt that starts from a checkpoint is interrupted with `checkpoint_incompatible`. PR 3b adds resume. It never starts from step 0 instead.
 - Stages inherit the locks. But Python's `subprocess` closes inherited files by default, so a program started by a stage doesn't normally hold them. When the supervisor exits, the guard ends that program too, unless it left the process group. While the supervisor is running, a program left by one stage could overlap the next. After the supervisor exits, the locks could be free for a moment before the guard ends the program. PR 4's stages must wait for any programs they start.
 - If both the guard and supervisor are gone, a stage exits the next time it sends a message. If it's stuck and never sends one, nothing can end it safely. The controller waits without interrupting the run or starting another, so someone must end the stage manually. The same is true if the whole group, including the guard, is frozen while holding locks and the controller that launched it has stopped.
 - A journal grows until its attempt ends, and `worker.log` has no size limit.
 
-## What PR 3b must add
+## What PR 3b adds
 
-- Copy, checksum, and publish checkpoints under the fence, then delete old ones according to `keep_checkpoints`.
-- Check every checkpoint file, the saved config, and the runtime before resuming. The supervisor must check its own copy again before training.
-- Save the starting checkpoint and step in `attempt_pinned`. Then remove the `checkpoint_incompatible` check in `SftCoordinator._start`.
+`checkpoint_store.py` stores checkpoint files and has the checks for resuming. The rest of PR 3b extends the PR 3a modules. The database already had the tables it needs, so there's no migration or API change.
+
+**Saving**
+1. When Trainer has finished saving, the train stage copies the checkpoint to `outbox/checkpoints/STEP`, then sends `checkpoint_written`. It must not change that copy afterwards.
+2. The supervisor checksums every file and syncs them to disk. It reads the step and epoch from `trainer_state.json`, so the manifest has the step that Trainer would resume from. It builds the manifest from the attempt's saved config and runtime, then adds it to the journal. Steps must increase, and must be after the step the attempt started from.
+3. The controller checks the manifest's run, attempt, and ID before using the ID as a folder name. It copies the files to a hidden folder in `checkpoints`, and checks the exact file list and every checksum. After syncing the copy to disk, it renames the folder to `checkpoints/CHECKPOINT_ID`. The worker never has access to this copy. If a controller stopped after the rename, the next one uses the folder only if it passes the same checks.
+4. One transaction checks the fence, saved values, and step. It then saves the checkpoint, its event, and the journal position, and marks old checkpoints unavailable. The outbox copy is then deleted.
+
+Checkpoints that are incomplete or don't match their step stop the attempt with `checkpoint_invalid`. If the worker's copy is damaged before the controller saves it, the run is interrupted with `artifact_invalid`. If the controller's storage isn't available, training continues and the message is tried again. A failed copy is removed, so it doesn't use space that training needs.
+
+**Deleting:** each run keeps its newest `keep_checkpoints` checkpoints. "Newest" means saved last, even if an earlier attempt reached a later step. A checkpoint is always marked unavailable before its files are deleted. Its manifest and events are never deleted. Running attempts have their own copy of their starting checkpoint, so deleting the stored one doesn't affect them. The controller looks for files to delete after it saves a checkpoint or releases an attempt, at startup, and every five minutes. It deletes only:
+- checkpoints marked unavailable
+- files from a finished attempt that were never saved as a checkpoint, including partial copies
+
+It keeps files from attempts this database doesn't know, and folders with any other name. It never follows links. If the `checkpoints` folder itself is a link, nothing is saved or deleted there. Training continues, and its progress is saved once the folder is fixed. Use `MODELFORGE_DATA_DIR` to store data on another disk.
+
+**Resuming:** every check must pass before training starts. The run's saved config is used exactly, without reading the current recipes.
+
+| Where | What's checked |
+|---|---|
+| Controller, before launch | The recipe isn't refused. The checkpoint is available, and its manifest matches its run, attempt, step, and the exact config and runtime its attempt saved. The stored files have the exact file list and checksums, with no links. |
+| Supervisor, after preflight and before saving values | `can_resume()` passes with the final config and the runtime preflight measured. The attempt's own copy of the files passes the same file checks. |
+| Controller, when it saves the attempt's values | The worker used the attempt's starting checkpoint. Its manifest and `can_resume()` are checked again. |
+
+`attempt_pinned` then records the starting checkpoint and step. A damaged or missing checkpoint gives `checkpoint_invalid`, and a mismatch gives `checkpoint_incompatible`. Both interrupt the run, and nothing is used in its place. The next default retry uses the same checkpoint, so the user must fix the problem, choose another checkpoint, or start from the beginning. If only the worker's copy was damaged, retrying makes a new copy. A storage read error isn't treated as damage, and is tried again.
+
+**Limits**
+- The outbox grows while the controller is stopped. When it restarts, it copies every saved checkpoint in order, including any that `keep_checkpoints` then deletes.
+- Saving needs space for up to two extra copies of a checkpoint: one in the outbox, and one being copied. Trainer also keeps its own.
+- If the train stage exits before its message reaches the supervisor, that checkpoint isn't saved.
+- The resume checks don't cover `scaler.pt`, because the checkpoint contract doesn't require it. PR 4 must check whether fp16 runs need it.
 
 ## What PR 4 must add
 
 - **Preflight stage:** call `check_host()` before importing torch. The supervisor doesn't check the platform itself. Report every worker and dataset issue together in `PreflightOutcome`.
 - **Setup:** load the recipes, and pass a `TrainingSetup` to `build_local_app()`. The first item in its command must be the training runtime's Python.
 - **Stages:** send messages with `StageChannel`. Never put exception text in `StageFailed` or a `LogLine`. Save the adapter in `outbox/model`, with no training state.
+- **Inputs:** check the dataset copies against `AttemptSpec` before reading them. PR 3b checks only the checkpoint copy.
+- **Checkpoints:** set the base repository and revision in `adapter_config.json`. After Trainer finishes saving, copy the checkpoint to `outbox/checkpoints/STEP`, then send `CheckpointWritten`. Don't change the copy, or link it to Trainer's files. Don't report the starting step again, or any checkpoint after `TrainingDone`. Keep Trainer's own output in `outbox`, so it's deleted when the attempt is released.
+- **Resume:** if `AttemptSpec.start_checkpoint` is set, pass `inputs/checkpoint` to Trainer. Check that it starts at that step. The final loss must still be available when no steps are left. Find out whether fp16 saves `scaler.pt`, and if so, require it.
 
 PR 4 must add the training stage and model loader to `TRAINER_SOURCES`, so changes to either block resume.
 
@@ -275,6 +305,39 @@ There's one tradeoff. If the guard and supervisor are both gone and a stage is s
 - **`pgrep`:** the reviewer couldn't run three tests that used `pgrep` to find the guard. They now record its process ID. The recovery tests also pass without `pgrep` or `pkill`.
 - **CI failure:** the older `test_run_outlasts_a_held_write_lock` also failed on PR 37, with the same error. Its 0.05-second database wait was only meant for log writes, but it also affected status checks. If a status check couldn't read the database in time, it returned an error instead of the run's state. Only log writes now use the short wait. With no wait at all, the old test failed 17 of 25 runs. With no wait for log writes, the new test failed none of 25, or with its normal wait. I couldn't reproduce the failure with the old test's normal wait, so a slow CI machine is the likely cause, but this isn't proven. The app's code hasn't changed.
 
-**Results, on macOS:** all 318 Python tests pass. Five faults replace the two earlier checks on who leads the group. They remove each session check, change each one back to a group check, and change both back. The correct code passed first, and then all five faults were caught. I also reran four faults that rely on the changed guard tests, again after the correct code passed. All four were caught by the expected tests. The final list has 94 faults, and each has a valid result showing that it was caught. CI hasn't run on these fixes yet.
+**Results, on macOS:** all 318 Python tests pass. Five faults replace the two earlier checks on who leads the group. They remove each session check, change each one back to a group check, and change both back. The correct code passed first, and then all five faults were caught. I also reran four faults that rely on the changed guard tests, again after the correct code passed. All four were caught by the expected tests. The final list has 94 faults, and each has a valid result showing that it was caught. Both CI runs passed on `6202ceb`. PR 39 merged at that commit, and Andrew approved starting PR 3b.
 
-Next action: check the session fix. PR 3b needs Andrew's approval.
+## PR 3b acceptance evidence
+
+These tests use real supervisors and stand-in stages, which save small files instead of real checkpoints. They don't import torch or use a GPU, so they don't prove that Trainer can resume from these files, or that the results match.
+
+- **Saving:** each checkpoint has the exact files, step, epoch, config, and runtime. Stored copies are private and separate from the worker's files. Incomplete, linked, repeated, or out-of-order checkpoints stop the attempt, as do ones saved for a different step. If the worker's copy is damaged, it's never saved. If the disk is full, training continues, the failed copy is removed, and the checkpoint is saved later. The disk errors are simulated.
+- **Ownership:** old attempts and fences can't save checkpoints. Only the expected ID can become a folder name. A failed write to the database saves nothing, including changes to old checkpoints. If a run is cancelled during a copy, nothing is saved and the copy is deleted.
+- **Deleting:** each run keeps its newest checkpoints across attempts, and other runs aren't affected. Replaced files are deleted while training continues. Failed deletes are retried, and don't block other deletes or interrupt training. Cleanup keeps files from active attempts, files it can't match to this database, and anything reached through a link.
+- **Resuming:** a run can resume several times, including after its last step. Metrics continue from the saved step, and every attempt has the same config. Changing the recipes has no effect. Damage tests change, shorten, remove, add, and link files. They also replace or link the folder, and damage the manifest. Mismatch tests cover the run, attempt, step, checkpoint, dataset, config, checkpoint kind, saved runtime, measured runtime, and precision. Each case stops before training. Tests of damaged files and of the worker's checks confirm that the next default retry uses the same checkpoint. After file damage, an older checkpoint or step 0 works. Storage errors are retried instead of being treated as damage. A refused recipe never starts.
+- **Crashes:** the controller is killed at 12 points while saving and deleting checkpoints, and at 4 points while starting a resume. These include partway through a copy, and between the folder rename and the database commit. After each restart, there is one supervisor, no repeated or missing events, and only the expected files. After a worker group is killed, the run resumes from its last checkpoint.
+- **Real manifests:** the resume check accepts the three committed MF-003a checkpoint manifests with their own runtime. It refuses them if the trainer source changes. This doesn't check the files on the GPU PC.
+
+Commands run and observed results on macOS:
+- `uv run --locked python -m unittest discover -s tests`: all 358 tests passed in 320 seconds, 40 more than PR 3a. Most of the new time is spent starting real processes.
+- The 140 tests in `test_training_ledger`, `test_sft_jobs`, and `test_sft_checkpoints` also passed with SIGINT and SIGHUP ignored.
+- The fixtures, API schemas, and generated clients didn't change when regenerated. Dependencies, lockfiles, recipes, the spike, and MF-003a evidence didn't change either. No test processes were left running.
+
+**Deliberate faults:** I tested 82 faults in four separate copies. The checkpoint and ledger tests passed on the correct code in each copy first. 73 were caught and 9 were missed:
+- **Five were test gaps.** Two were important. Some cleanup errors could have interrupted a healthy run, and an unreadable `checkpoints` folder could have stopped new runs from starting. The code already handled both. I added tests, and all five faults are now caught.
+- **Two were in code that wasn't needed.** Other checks already covered it, so I removed it.
+- **Two don't change the result.** The stored copy is already complete before its outbox copy is deleted. Cleanup deletes the exact checkpoint ID, not the folder name it found.
+
+I reran the five faults from the test gaps, plus five related ones, on the final code. **One result wasn't valid:** removing the code above had turned that fault into a syntax error, so no test had checked it. I corrected the fault and reran it after the resume tests passed on the correct code. Two tests caught it, including the one for damaged files. I then compiled every fault, and no others had this problem. All 78 faults that change behavior are caught. Not all of them were rerun after the last changes.
+
+**Other problems found while building this**
+- If this version couldn't read a run's saved config, the attempt was retried forever. This was already in PR 3a. The run now fails with `config_invalid`.
+- Folders that only contain other folders weren't synced to disk before their files were reported. This was already in PR 3a. Every parent folder is now synced.
+- In the first version, one failed delete blocked the others, and a damaged worker copy told the user to choose another checkpoint. Tests now cover both fixes.
+
+Checks not run and why:
+- WSL2, Unsloth, real checkpoints, and the GPU. PR 4 and PR 5 cover these, and each GPU session needs Andrew's approval.
+- A full disk and power loss. The tests simulate disk errors and check that files are synced before a checkpoint folder appears.
+- GitHub Actions. It hasn't run on PR 3b yet.
+
+Next action: review PR 3b. PR 4 needs Andrew's approval.

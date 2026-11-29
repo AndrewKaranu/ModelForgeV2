@@ -27,7 +27,7 @@ from modelforge.dataset_store import DatasetStore
 from modelforge.job_ledger import JobError, JobLedger
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock
-from modelforge.run_contracts import RetryRunRequest, SftJobRequest
+from modelforge.run_contracts import SftJobRequest
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import SftConfigError, validate_run_events
 from modelforge.worker_protocol import write_new
@@ -368,23 +368,6 @@ class TrainingRunTests(TrainingTestCase):
                     self.assertEqual(self.outcome(run), ("failed", code))
                     self.assertFalse(self.folder(run).exists())
         self.assertEqual(self.stages(), [])
-
-    def test_an_attempt_that_needs_a_checkpoint_never_starts_at_step_0(self):
-        self.plan(train={"kill": True})
-        run = self.finish(self.submit())
-        with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
-            db.execute("""
-                INSERT INTO run_checkpoints (checkpoint_id, run_id, attempt_id, global_step, manifest_json, created_at)
-                VALUES ('step-2', ?, ?, 2, '{}', '2026-11-29T00:00:00+00:00')
-            """, (run.run_id, run.attempt_id))
-        before = len(self.stages())
-        self.ledger.retry(run.run_id)
-        run = self.finish(run)
-        self.assertEqual(self.outcome(run), ("interrupted", "checkpoint_incompatible"))
-        self.assertEqual(len(self.stages()), before)
-        self.plan()
-        self.ledger.retry(run.run_id, RetryRunRequest(start_from="beginning"))
-        self.assertEqual(self.finish(run).state, "succeeded")
 
 
 class OwnershipTests(TrainingTestCase):
@@ -1255,7 +1238,7 @@ class SubmissionTests(TrainingTestCase):
 
 
 @skipUnless(os.name == "posix", "training needs POSIX locks and process groups")
-class ControllerTests(TrainingTestCase):
+class ControllerTestCase(TrainingTestCase):
     """Real controller processes that can be killed at any point."""
 
     def setUp(self):
@@ -1311,6 +1294,8 @@ class ControllerTests(TrainingTestCase):
             return run if run["state"] in ENDED and not run["worker_active"] else None
         return self.wait(check, seconds=40)
 
+
+class ControllerTests(ControllerTestCase):
     def test_a_controller_killed_around_any_save_recovers_without_repeating_work(self):
         points = [f"{name}:{when}:1" for name in ("prepare", "mark_launched", "launch", "released")
                   for when in ("before", "after")]

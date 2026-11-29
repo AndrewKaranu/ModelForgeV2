@@ -22,6 +22,7 @@ from .process_lock import is_locked
 from .training_contracts import ArtifactFile
 from .worker_protocol import (
     ATTEMPT_LOCK,
+    CHECKPOINTS,
     HEARTBEAT,
     INPUTS,
     JOURNAL,
@@ -29,6 +30,7 @@ from .worker_protocol import (
     OUTBOX,
     OUTPUT,
     SPEC,
+    START_CHECKPOINT,
     STARTED,
     STOP,
     SUPERVISOR_LOCK,
@@ -36,8 +38,11 @@ from .worker_protocol import (
     Heartbeat,
     UnsafeFileError,
     WorkerMessage,
+    copy_new,
+    measure_files,
     open_worker_file,
     read_json_file,
+    remove_folder,
     sync_directory,
     write_new,
 )
@@ -101,6 +106,7 @@ class LocalAttemptHost:
 
     def prepare(
         self, spec: AttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
+        open_checkpoint: Callable[[ArtifactFile], BinaryIO],
     ) -> None:
         """Create the attempt's folder and copy its inputs. Repeating this has no effect."""
         folder = self._folder(spec.attempt_id)
@@ -111,16 +117,16 @@ class LocalAttemptHost:
         # A stopped controller can leave a partial draft. Nothing has used it.
         shutil.rmtree(draft, ignore_errors=True)
         draft.mkdir(mode=0o700)
+        # Copy instead of linking, so the worker can't change stored files.
         for file in (*spec.train, *spec.validation):
-            path = draft / file.path
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Copy instead of linking, so the worker can't change stored files.
-            with open_input(file.artifact) as source, path.open("xb") as target:
-                os.fchmod(target.fileno(), 0o600)
-                shutil.copyfileobj(source, target, length=1024 * 1024)
-                target.flush()
-                os.fsync(target.fileno())
-            sync_directory(path.parent)
+            with open_input(file.artifact) as source:
+                copy_new(source, draft / file.path)
+        if spec.start_checkpoint is not None:
+            for file in spec.start_checkpoint.files:
+                with open_checkpoint(file) as source:
+                    copy_new(source, draft / START_CHECKPOINT / file.path)
+        # Sync every copy to disk.
+        measure_files(draft)
         write_new(draft / SPEC, spec.model_dump_json().encode("utf-8"))
         os.rename(draft, folder)
         sync_directory(self.root)
@@ -240,6 +246,10 @@ class LocalAttemptHost:
     def open_output_file(self, attempt_id: str, file: ArtifactFile, folder: str = "") -> BinaryIO:
         """Open a file from the outbox. The caller checks its contents against its checksum."""
         return open_worker_file(self._folder(attempt_id), "/".join(filter(None, (OUTBOX, folder, file.path))))
+
+    def discard_checkpoint(self, attempt_id: str, step: int) -> None:
+        """Remove the outbox copy of a checkpoint that's been saved. `discard_files` also removes it."""
+        remove_folder(self._folder(attempt_id), f"{OUTBOX}/{CHECKPOINTS}/{step}")
 
     def read_output(self, attempt_id: str, offset: int, *, final: bool) -> OutputChunk:
         """Read raw terminal output by byte position, without splitting a character.
