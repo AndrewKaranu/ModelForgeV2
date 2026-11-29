@@ -305,4 +305,3 @@ def read_json_file(folder: Path, name: str) -> bytes | None:
             return stream.read()
     except UnsafeFileError:
         return None
-
