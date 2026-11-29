@@ -42,7 +42,9 @@ The controller only accepts requests for `localhost`, `127.0.0.1`, or `[::1]`, o
   ssh -N -L 9000:127.0.0.1:8000 user@host
   ```
 
-- **Vite:** There are no allowed origins to configure. In `apps/web/vite.config.ts`, `changeOrigin: false` forwards the browser's `Host` so the controller can compare it with `Origin`. If Vite rewrites `Host`, saving from the app fails and the controller can't refuse names such as `evil.localhost`. `cors: false` turns off Vite's default, which lets pages on any loopback port read proxied responses. Keep both settings. They work with any frontend port and any `MODELFORGE_API_ORIGIN`. A page on the Vite port must use its `/api` proxy, because the controller refuses its direct requests.
+- **Vite:** There are no allowed origins to configure. In `apps/web/vite.config.ts`, `changeOrigin: false` forwards the browser's `Host` so the controller can compare it with `Origin`. If Vite rewrites `Host`, saving from the app fails and the controller can't refuse names such as `evil.localhost`. `cors: false` turns off Vite's default, which lets pages on any loopback port read proxied responses. Keep both settings. They work with any frontend port and any `MODELFORGE_API_ORIGIN`. Also keep the middleware that stops other pages from [framing the app](architecture.md#framing-and-docs-pages). It covers the dev server and `vite preview`. A page on the Vite port must use its `/api` proxy, because the controller refuses its direct requests.
+
+FastAPI's `/docs` and `/redoc` pages are off. Use `/openapi.json` on the controller's port, not the Vite port, to see the running API's schema. The app can't be opened in a frame, which some editors use for built-in previews. Open it in its own browser tab.
 
 Command-line clients such as `curl` work without an `Origin` header. `invalid_host` means the address isn't one of the three allowed names. `cross_origin_request` means the request came from another site, port, or loopback name, or that a proxy changed `Host` or `Origin`.
 
@@ -57,7 +59,7 @@ npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 
-Run the browser tests after building the frontend. They cover dataset import and the local request checks, including the Vite proxy, changed ports, pages on other ports, and DNS rebinding. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
+Run the browser tests after building the frontend. They cover dataset import, the local request checks, and framing, including the Vite proxy, `vite preview`, changed ports, pages on other ports, and DNS rebinding. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
 
 ```sh
 npm --prefix apps/web exec -- playwright-core install --only-shell chromium

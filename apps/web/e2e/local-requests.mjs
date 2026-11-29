@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, preview as createVitePreview } from 'vite';
 import { controller, controllerPython, freePort, root, stop } from './support.mjs';
+
+const framePolicy = "frame-ancestors 'none'";
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -50,12 +52,23 @@ async function attack({ target, runId }) {
   return fetch(`${target}/api/runs`).then(() => 'read', () => 'blocked');
 }
 
+// Runs in an attacking page. Browsers also send "load" when they block a frame.
+function addFrame(src) {
+  return new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    frame.addEventListener('load', resolve, { once: true });
+    frame.src = src;
+    document.body.append(frame);
+  });
+}
+
 test('real browsers can use the app but not reach it from other pages', { timeout: 75000 }, async (t) => {
   const data = await mkdtemp(join(tmpdir(), 'modelforge-requests-browser-'));
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   let worker;
   let vite;
+  let vitePreview;
   let browser;
   const sockets = new Set();
   // Like an SSH tunnel, the relay changes the port and leaves the headers unchanged.
@@ -75,6 +88,7 @@ test('real browsers can use the app but not reach it from other pages', { timeou
   t.after(async () => {
     await browser?.close();
     await vite?.close();
+    await vitePreview?.close();
     sockets.forEach(socket => socket.destroy());
     relay.close();
     attacker.close();
@@ -92,10 +106,16 @@ test('real browsers can use the app but not reach it from other pages', { timeou
   process.env.MODELFORGE_API_ORIGIN = origin;
   vite = await createViteServer({ root: join(root, 'apps/web'), logLevel: 'error', server: { port: vitePort } });
   await vite.listen();
+  const previewPort = await freePort();
+  vitePreview = await createVitePreview({
+    root: join(root, 'apps/web'), logLevel: 'error', preview: { port: previewPort },
+  });
   browser = await chromium.launch({ args: ['--host-resolver-rules=MAP rebind.example 127.0.0.1'] });
 
   for (const host of ['127.0.0.1', 'localhost']) {
-    for (const [name, appPort] of [['built app', port], ['tunnel', relayPort], ['Vite proxy', vitePort]]) {
+    for (const [name, appPort] of [
+      ['built app', port], ['tunnel', relayPort], ['Vite proxy', vitePort], ['Vite preview', previewPort],
+    ]) {
       await t.test(`${name} works at ${host}`, async () => {
         const page = await browser.newPage();
         await page.goto(`http://${host}:${appPort}`);
@@ -104,6 +124,48 @@ test('real browsers can use the app but not reach it from other pages', { timeou
           uploaded: 202, submitted: 201, cancelled: 200, state: 'cancelled',
         });
         await page.close();
+      });
+    }
+  }
+
+  for (const [name, appPort] of [['built app', port], ['Vite app', vitePort], ['Vite preview', previewPort]]) {
+    const target = `http://127.0.0.1:${appPort}`;
+
+    await t.test(`the ${name} sends one frame policy, even with a 304`, async () => {
+      const response = await fetch(target);
+      assert.equal(response.status, 200);
+      const cached = await fetch(target, { headers: { 'If-None-Match': response.headers.get('etag') } });
+      assert.equal(cached.status, 304);
+      const api = await fetch(`${target}/api/health`);
+      assert.equal(api.status, 200);
+      const missing = await fetch(`${target}/api/runs/missing`);
+      assert.equal(missing.status, 404);
+      const refused = await fetch(`${target}/api/runs`, { headers: { Origin: 'http://evil.example' } });
+      assert.equal(refused.status, 403);
+      // Two headers would be joined with a comma here.
+      for (const sent of [response, cached, api, missing, refused]) {
+        assert.equal(sent.headers.get('content-security-policy'), framePolicy, `${sent.status} ${sent.url}`);
+      }
+    });
+
+    for (const host of ['127.0.0.1', 'rebind.example']) {
+      await t.test(`a page at ${host} on another port cannot frame the ${name}`, async () => {
+        // A new context has no cached pages.
+        const context = await browser.newContext();
+        // Keep one failure from using up the whole test's time limit.
+        context.setDefaultTimeout(5000);
+        const page = await context.newPage();
+        await page.goto(`http://${host}:${attackerPort}`);
+        const allowed = `http://127.0.0.1:${attackerPort}/`;
+        await page.evaluate(addFrame, allowed);
+        assert.equal(page.frames()[1].url(), allowed);
+
+        const blocked = page.waitForEvent('console', message => message.text().includes('frame-ancestors'));
+        const served = page.waitForResponse(`${target}/`);
+        await Promise.all([page.evaluate(addFrame, `${target}/`), blocked, served]);
+        assert.equal((await served).status(), 200);
+        assert.equal(page.frames()[2].url(), 'chrome-error://chromewebdata/');
+        await context.close();
       });
     }
   }
