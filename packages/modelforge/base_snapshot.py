@@ -35,9 +35,12 @@ def _hub_snapshot(**arguments) -> str:
 def _is_complete(folder: Path) -> bool:
     """Check the files needed for loading.
 
+    Building masks needs token positions, so the tokenizer must be a fast one, which is
+    stored in tokenizer.json. A tokenizer config can exist without it.
+
     Offline, Hugging Face can return a partial download if it has no saved file list to check.
     """
-    names = ["config.json", "tokenizer_config.json"]
+    names = ["config.json", "tokenizer.json", "tokenizer_config.json"]
     try:
         if (folder / _WEIGHTS_INDEX).is_file():
             shards = set(json.loads((folder / _WEIGHTS_INDEX).read_text(encoding="utf-8"))["weight_map"].values())

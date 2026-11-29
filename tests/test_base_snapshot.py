@@ -21,6 +21,7 @@ V1_RECIPE = ResolvedSftConfig.model_validate_json(
     (ROOT / "docs/tasks/evidence/mf-003a/resolved-config.json").read_text()).recipe
 PINNED = RECIPE.base_model.revision
 OTHER = "0" * 40
+FILES = ("config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors")
 
 
 class BaseSnapshotTests(TestCase):
@@ -29,7 +30,7 @@ class BaseSnapshotTests(TestCase):
         self.repository = self.cache / "models--unsloth--Llama-3.2-1B-Instruct-bnb-4bit"
         self.calls = []
 
-    def add(self, revision, files=("config.json", "tokenizer_config.json", "model.safetensors"), repository=None):
+    def add(self, revision, files=FILES, repository=None):
         folder = (repository or self.repository) / "snapshots" / revision
         folder.mkdir(parents=True)
         for name in files:
@@ -85,7 +86,7 @@ class BaseSnapshotTests(TestCase):
 
         # Hugging Face stores file contents separately and links to them.
         link.unlink()
-        pinned = self.add(PINNED, files=("config.json", "tokenizer_config.json"))
+        pinned = self.add(PINNED, files=FILES[:-1])
         blob = self.repository / "blobs" / "weights"
         (pinned / "model.safetensors").symlink_to(blob)
         self.assert_unavailable(self.returns(pinned), "incomplete")
@@ -94,15 +95,15 @@ class BaseSnapshotTests(TestCase):
         self.assertEqual(find_base_snapshot(RECIPE, download=self.returns(pinned)), pinned)
 
     def test_incomplete_downloads_are_refused(self):
-        complete = {"config.json", "tokenizer_config.json", "model.safetensors"}
-        for missing in complete:
+        # A tokenizer config without tokenizer.json looks complete, but can't be loaded.
+        for missing in FILES:
             with self.subTest(missing=missing), TemporaryDirectory() as root:
-                folder = self.add(PINNED, files=complete - {missing},
+                folder = self.add(PINNED, files=set(FILES) - {missing},
                                   repository=Path(root).resolve() / self.repository.name)
                 self.assert_unavailable(self.returns(folder), "incomplete")
 
     def test_every_indexed_weight_file_must_exist(self):
-        folder = self.add(PINNED, files=("config.json", "tokenizer_config.json", "a.safetensors"))
+        folder = self.add(PINNED, files=(*FILES[:-1], "a.safetensors"))
         index = folder / "model.safetensors.index.json"
         for content in (
             json.dumps({"weight_map": {"x": "a.safetensors", "y": "b.safetensors"}}),

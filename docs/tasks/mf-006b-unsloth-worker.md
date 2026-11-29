@@ -66,11 +66,15 @@ PR 1 doesn't include training, preflight checks, saving or loading checkpoints, 
 
 I checked these details in the locked packages' source code:
 - **Triton 3.8.0** uses `CC` if it's set, then `gcc`, then `clang`. The compiler check makes the same choice and uses the same flags and Python header folder. If `CC` is set but empty, Triton doesn't look for another compiler, so the check fails.
-- **huggingface_hub 1.33.0** can return an incomplete folder offline if its saved file list is missing. The lookup checks for the config, tokenizer config, and every weight file. It refuses a folder for another repository or revision, including one reached through a link. It sends no saved token, and doesn't download pickled weights or Python code. It doesn't compare file contents with separate checksums.
+- **huggingface_hub 1.33.0** can return an incomplete folder offline if its saved file list is missing. The lookup checks for the config, tokenizer config, `tokenizer.json`, and every weight file. Masks need token positions, which only fast tokenizers provide, and `tokenizer.json` holds the fast tokenizer. Repositories without that file aren't supported yet. It refuses a folder for another repository or revision, including one reached through a link. It sends no saved token, and doesn't download pickled weights or Python code. It doesn't compare file contents with separate checksums.
 - **transformers 5.17.0** can't render an empty conversation, so it can't build a mask for a row that starts with an assistant message. These rows are reported as `template_error`.
 - **torch 2.14.1** counts emulated bf16 as supported by default. Preflight accepts only hardware support, and uses fp16 otherwise. This doesn't change the RTX 3070 Ti, which supports bf16.
 
-The content check finds text, calls, and tool names that are missing from the rendered prompt. Assistant messages are checked within their own span, and everything else across the whole row. Text that's repeated elsewhere in the row can therefore hide a dropped user, system, or tool message. The check doesn't compare tool-call arguments, and can't prove that everything rendered correctly.
+To check for missing content, `encode_row()` first searches for message text, tool call names, and tool names. Matching text elsewhere can hide something that's missing, so it then removes each of these and renders the conversation again: each message's text, each call, and each tool. If nothing changes, the template was already leaving that part out, so the row is refused. If the render fails, the template needs that part, so this check doesn't refuse the row. With the pinned Llama template, this refuses every message that has both text and a tool call, whatever the text says.
+
+This doesn't compare tool-call arguments. It also can't prove that everything rendered correctly, or find every template that leaves out only part of a message. It adds one render for each non-empty message text, call, and tool, so preflight takes longer on long conversations.
+
+If the tokenizer can't encode or decode a row, it's reported as `span_mismatch`, without the row's text or the tokenizer's error. The other rows are still checked. This uses an existing reason, so the shared contract doesn't change.
 
 ## What PR 3 must add
 
@@ -148,4 +152,22 @@ Checks not run and why:
 - **Real model downloads:** tests use a stand-in for Hugging Face. G10 covers the real cache.
 - **Linux compiler checks:** these are skipped if the compiler or Python headers are missing. Check the GitHub Actions results.
 
-Next action: Codex reviews PR 2. PR 3 needs Andrew's approval.
+### First review of `2b38abf`
+
+The [review of PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) also checked the real pinned tokenizer. For all 112 rows, the prompt text, tokens, and loss labels matched the spike. I reproduced the problems below before fixing them. The first example uses the real template. For the base model, I confirmed that the lookup accepted an incomplete folder. The failure to load the tokenizer is the reviewer's result.
+
+| Finding (all P2) | Fix |
+|---|---|
+| Text dropped beside a tool call could match that call, so the row was accepted | Remove each text, call, and tool in turn, then render again. A Llama-only rule would have missed the same problem in other places: dropped calls, tools, and user, system, or tool messages, and other templates. |
+| A base model folder without `tokenizer.json` was accepted, but the tokenizer couldn't load | `tokenizer.json` is now required. |
+| A tokenizer error stopped the whole split, and could show row text | Encoding, position, and decoding errors are now reported for that row as `span_mismatch`, and the other rows are still checked. A template that doesn't return text is reported as `template_error`. |
+
+Results after the fixes, on macOS:
+- All 216 Python tests pass, 4 more than before the review. They also passed after merging the fixes with the latest `main`, including PR 38, in a throwaway clone. There were no conflicts.
+- With the real template and a stand-in tokenizer, all 112 rows still match the spike, and the prompt hash still matches MF-003a. Every review example I reproduced is now reported correctly.
+- The first pass missed 2 of 56 deliberate faults. One showed that no test covered text dropped from a message before the last one, so I added a case. The other was an unnecessary second trim, which I removed. All 56 are now caught, and every source file was restored.
+- I haven't checked the fixes with the real tokenizer or on a GPU. GitHub Actions hasn't run on them yet.
+
+One of the two CI runs on `2b38abf` failed in `test_run_outlasts_a_held_write_lock`. This is an MF-006a test that PR 2 doesn't change, and the other run passed. The test's short database wait also affects its status checks. On `673a658`, without PR 2, removing the wait caused the same error in 14 of 25 runs. All 25 runs passed with the test's normal wait, so the cause of the CI failure isn't proven. The test hasn't been changed.
+
+Next action: check the fixes. PR 3 needs Andrew's approval.

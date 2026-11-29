@@ -134,8 +134,9 @@ class TemplateArgumentTests(TestCase):
         encode_row(tokenizer, RECIPE, row)
         render_chat(tokenizer, RECIPE, row.messages[:1], add_generation_prompt=True)
         prepare_split(tokenizer, RECIPE, 1000, "validation", [row])
-        self.assertEqual(len(tokenizer.renders), 5 + 1 + 5)
-        self.assertEqual([arguments for *_, arguments in tokenizer.renders], [{"date_string": "26 Jul 2024"}] * 11)
+        # Each encoding has five renders for the masks, then one without each of the four messages' text.
+        self.assertEqual(len(tokenizer.renders), 9 + 1 + 9)
+        self.assertEqual([arguments for *_, arguments in tokenizer.renders], [{"date_string": "26 Jul 2024"}] * 19)
 
         other = RECIPE.model_copy(update={"recipe_id": "other", "chat_template_kwargs": {"enable_thinking": False}})
         tokenizer.renders.clear()
@@ -300,6 +301,71 @@ class MaskTests(TestCase):
             with self.subTest(case=number):
                 self.assert_reason(StandInTokenizer(template), row, "content_not_rendered")
 
+    def test_matching_text_elsewhere_cannot_hide_something_the_template_drops(self):
+        def rendering(*roles, calls=True, tools=True):
+            """Keep only these roles' text, and optionally drop all calls or tools."""
+            def template(messages, available, arguments):
+                return faithful([
+                    {**{k: v for k, v in m.items() if calls or k != "tool_calls"},
+                     "content": m["content"] if m["role"] in roles else "kept"} for m in messages
+                ], available if tools else None, arguments)
+            return template
+
+        def last_call_only(messages, tools, arguments):
+            return faithful([{**m, **({"tool_calls": m["tool_calls"][-1:]} if "tool_calls" in m else {})}
+                             for m in messages], tools, arguments)
+
+        everyone = ("system", "user", "assistant", "tool")
+        except_for = lambda role: rendering(*(name for name in everyone if name != role))
+        second = {**CALL, "id": "c2"}
+        cases = {
+            # Review finding: the Llama template drops this text, but the call has the same name.
+            "text matches the call": (llama_like, make_row(user(), assistant("lookup", CALL), tools=[TOOL])),
+            "text matches the call, before a result": (llama_like, make_row(
+                user(), assistant("lookup", CALL), tool("Found"), assistant("Done"), tools=[TOOL])),
+            "text matches an argument": (llama_like, make_row(user(), assistant("7", CALL), tools=[TOOL])),
+            "text matches the end marker": (except_for("assistant"), make_row(user(), assistant("end"))),
+            "call is named in the text": (
+                rendering(*everyone, calls=False), make_row(user(), assistant("Using lookup", CALL), tools=[TOOL])),
+            "identical calls": (last_call_only, make_row(user(), assistant(None, CALL, second), tools=[TOOL])),
+            "call is named in another call": (last_call_only, make_row(
+                user(), assistant(None, {**CALL, "name": "look"}, {**second, "name": "lookup"}), tools=[TOOL])),
+            "tool is named by the user": (
+                rendering(*everyone, tools=False), make_row(user("Use lookup"), assistant("Hi"), tools=[TOOL])),
+            "reply repeats the user": (except_for("user"), make_row(user("Hi"), assistant("Hi"))),
+            "reply repeats the system text": (
+                except_for("system"), make_row({"role": "system", "content": "Hi"}, user(), assistant("Hi"))),
+            "reply repeats the tool result": (
+                except_for("tool"), make_row(user(), assistant(None, CALL), tool("Hi"), assistant("Hi"), tools=[TOOL])),
+        }
+        for name, (template, row) in cases.items():
+            with self.subTest(name):
+                # Everything the simple search looks for is in the rendered text.
+                tokenizer = StandInTokenizer(template)
+                full = render_chat(tokenizer, RECIPE, row.messages, row.tools)
+                for message in row.messages:
+                    self.assertIn((message.content or "").strip(), full)
+                self.assert_reason(tokenizer, row, "content_not_rendered")
+                encode_row(StandInTokenizer(), RECIPE, row)
+
+    def test_a_template_that_needs_a_part_can_still_use_the_row(self):
+        def strict(messages, tools, arguments):
+            # Like templates that refuse empty messages, or results without a matching call.
+            calls = [call["id"] for m in messages for call in m.get("tool_calls", ())]
+            if not tools or any(not m["content"] and "tool_calls" not in m for m in messages) or any(
+                    m["role"] == "tool" and m["tool_call_id"] not in calls for m in messages):
+                raise ValueError(PRIVATE)
+            return faithful(messages, tools, arguments)
+
+        row = make_row(user(), assistant("Looking", CALL), tool("{}"), assistant("Done"), tools=[TOOL])
+        self.assertEqual(encode_row(StandInTokenizer(strict), RECIPE, row),
+                         encode_row(StandInTokenizer(), RECIPE, row))
+
+    def test_templates_must_return_text(self):
+        tokenizer = StandInTokenizer()
+        with patch.object(tokenizer, "apply_chat_template", return_value=[1, 2]):
+            self.assert_reason(tokenizer, make_row(user(), assistant("Hi")), "template_error")
+
     def test_trimmed_and_escaped_text_is_not_reported_as_dropped(self):
         def escaped(messages, tools, arguments):
             return "".join(f"<|{m['role']}|>{json.dumps(m['content'], ensure_ascii=False)}<|end|>" for m in messages)
@@ -312,6 +378,35 @@ class MaskTests(TestCase):
     def test_encoded_rows_hide_their_tokens_when_printed(self):
         encoded = encode_row(StandInTokenizer(), RECIPE, make_row(user(), assistant("Hi")))
         self.assertEqual(repr(encoded), "EncodedRow(row_id='row-1')")
+
+
+class FailingTokenizer(StandInTokenizer):
+    """Fails on private text the way a real tokenizer might, and quotes that text."""
+
+    def __init__(self, failure):
+        super().__init__()
+        self.failure = failure
+
+    def __call__(self, text, **options):
+        encoded = super().__call__(text, **options)
+        if PRIVATE in text:
+            if self.failure == "encode":
+                raise ValueError(f"Cannot encode {text}")
+            if self.failure == "no tokens":
+                del encoded["input_ids"]
+            elif self.failure == "no positions":
+                del encoded["offset_mapping"]
+            elif self.failure == "too few positions":
+                encoded["offset_mapping"].pop()
+            elif self.failure == "bad positions":
+                encoded["offset_mapping"][0] = None
+        return encoded
+
+    def decode(self, ids):
+        text = super().decode(ids)
+        if self.failure == "decode" and PRIVATE in text:
+            raise ValueError(f"Cannot decode {text}")
+        return text
 
 
 class RowPreflightTests(TestCase):
@@ -337,6 +432,24 @@ class RowPreflightTests(TestCase):
                     (split, "text-and-call", "content_not_rendered"), (split, "two-calls", "template_error"),
                     (split, "long", "too_long"), (split, "long", "no_supervised_tokens"),
                 ])
+
+    def test_tokenizer_failures_are_reported_and_later_rows_are_still_checked(self):
+        # Review finding: the first failure stopped the split and showed the row's text.
+        rows = [
+            make_row(user(), assistant(PRIVATE), row_id="bad-1"), make_row(user(), assistant("Hi"), row_id="good"),
+            make_row(user(), assistant(PRIVATE), row_id="bad-2"),
+        ]
+        for failure in ("encode", "decode", "no tokens", "no positions", "too few positions", "bad positions"):
+            with self.subTest(failure=failure):
+                tokenizer = FailingTokenizer(failure)
+                prepared = prepare_split(tokenizer, RECIPE, 1000, "train", rows)
+                self.assertEqual(self.reasons(prepared.issues), [
+                    ("train", "bad-1", "span_mismatch"), ("train", "bad-2", "span_mismatch")])
+                self.assertIn("The tokenizer can't", prepared.issues[0].message)
+                self.assertEqual([row.row_id for row in prepared.rows], ["good"])
+                with self.assertRaises(RenderError) as refused:
+                    encode_row(tokenizer, RECIPE, rows[0])
+                self.assertNotIn(PRIVATE, "".join(traceback.format_exception(refused.exception)))
 
     def test_rows_are_never_truncated_and_the_limit_is_inclusive(self):
         row = make_row(user(), assistant("One two three four five"))
