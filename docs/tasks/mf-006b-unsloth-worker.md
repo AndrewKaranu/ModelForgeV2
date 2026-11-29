@@ -1,14 +1,14 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 is ready for review. Training can't be started yet.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a is ready for review. Training can't be started yet.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
 Milestone: First SFT experiment
 Dependencies: [MF-003a](mf-003a-unsloth-spike.md), [MF-006a](mf-006a-durable-jobs.md), and [MF-002d](mf-002c-training-contracts.md#chat-template-arguments), all merged
 Issue or PR: [#13](https://github.com/AndrewKaranu/ModelForgeV2/issues/13)
-Base commits: `c7995f4` for PR 1 and `673a658` for PR 2
-Branches and worktree: `claude/epic-napier-8ade35` for PR 1 and `mf-006b-pr2-preflight` for PR 2, both in `.claude/worktrees/epic-napier-8ade35`
+Base commits: `c7995f4` for PR 1, `673a658` for PR 2, and `332b9e9` for PR 3a
+Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, and `mf-006b-pr3a-supervisor` for PR 3a, all in `.claude/worktrees/epic-napier-8ade35`
 
 ## Outcome
 
@@ -16,7 +16,7 @@ Unsloth training runs through the durable job system. It survives browser discon
 
 ## Approved decisions
 
-Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. Anything for PR 3 or later isn't implemented yet.
+Andrew approved this plan on November 29, 2026. Each item names the PRs that add it. PR 3 is now split into 3a and 3b. [PR 3a](#what-pr-3a-adds) adds everything listed for PR 3 except saving and resuming from checkpoints. PR 3b and PR 4 aren't implemented yet.
 
 - **Where it runs:** the controller and worker run together in WSL2, and the API stays on loopback. A small host class keeps the boundary open for remote workers. The Mac connects through an SSH tunnel.
 - **Processes (PR 3):** each attempt gets its own supervisor, which uses the locked runtime's Python. It runs `preflight`, `train`, and `verify` as separate processes. Workers write a numbered journal, and only the controller opens SQLite. File locks show whether processes are still running. Last contact is for display only and never changes the run state.
@@ -35,8 +35,9 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | PR | Scope | Status |
 |---|---|---|
 | 1 | Run contracts, SQLite migration, and read API | Merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35) |
-| 2 | Rendering, masks, base lookup, and dataset and worker checks | Ready for review |
-| 3 | Supervisor, journal, recovery, checkpoints, resume, and output reader | Not started |
+| 2 | Rendering, masks, base lookup, and dataset and worker checks | Merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37) |
+| 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Ready for review |
+| 3b | Saving checkpoints, deleting old ones, and resuming from them | Needs Andrew's approval |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Not started. Each GPU session needs Andrew's approval. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
@@ -76,14 +77,51 @@ This doesn't compare tool-call arguments. It also can't prove that everything re
 
 If the tokenizer can't encode or decode a row, it's reported as `span_mismatch`, without the row's text or the tokenizer's error. The other rows are still checked. This uses an existing reason, so the shared contract doesn't change.
 
-## What PR 3 must add
+## What PR 3a adds
 
-- If `CC` is set, pass it to the worker with the other allowed environment variables. Otherwise, the check and Triton could use a different compiler than the user chose.
-- Turn off Hugging Face telemetry before the worker imports its libraries.
-- Take the GPU lock, and report `gpu_busy` if another process holds it. Save the full preflight report and its event.
-- Require `preflight_completed` and `attempt_pinned` before a training run enters `running`. The event validator checks only when these events can appear, and `advance()` doesn't require them yet.
-- Give every attempt in a run the same `config_sha256`. The database stops a saved config from being replaced, but doesn't compare attempts.
-- Save each preflight report and artifact under its own run and attempt. PR 1 already checks this when reading them.
+| Module | Purpose |
+|---|---|
+| `sft_supervisor.py` | Runs one attempt. Each stage is a separate process. It's the only writer of the journal, and never opens SQLite. |
+| `worker_protocol.py` | Defines attempt files and messages between processes. Files are opened without following links. |
+| `process_lock.py` | Takes and checks the locks that show what's running, including the GPU lock. MF-004a must also hold the GPU lock. |
+| `local_attempt_host.py` | Prepares, starts, checks, stops, and reads attempts on this machine. A remote host would provide the same methods. |
+| `sft_jobs.py` | Checks training requests, saves results, and recovers attempts after a restart. |
+
+**Starting:** the controller copies the inputs, then saves `launched_at` before it starts the supervisor. A controller that restarts at any point can launch it again. The supervisor takes `supervisor.lock`, then `attempt.lock`, and creates `started.json`, which can only be created once. Launching an attempt again has no effect. If the supervisor never starts, the controller tries three times, then interrupts the run.
+
+**Process checks:** these decide whether an attempt has ended, so their order matters.
+1. The controller reads `started.json`, then checks `attempt.lock`, then `supervisor.lock`. A supervisor that starts during the checks can't look like it has exited.
+2. It reads the journal after these checks. If every process has exited, the journal is complete.
+3. Before releasing an attempt, it creates `stop` and checks again. Otherwise, a late supervisor could check for `stop` just before it was created, and keep running after its release. Any supervisor that starts later sees `stop`.
+
+If the supervisor exits before its stages, the controller kills the rest of the process group. It doesn't interrupt the run until they've all exited. It only kills a group while `attempt.lock` is held, because a group's ID can't be reused while it has members. A new run can't start until the last attempt is released, even if it was cancelled.
+
+**Journal:** each message, its events, and the new journal position are saved in one transaction. The first event's key includes the message's number and hash. This allows a repeated message, but refuses a reused number with different content. It doesn't need a database migration. A message's files are checked and copied to the artifact store first. If storage isn't available, training continues and the message is tried again. Damaged files and invalid messages stop the worker and interrupt the run. Event times are when the worker recorded them.
+
+**Saved values:** training can't start until preflight passes and the config and runtime are saved. Every attempt uses the run's first saved config. If a worker would use a different precision, that attempt is interrupted.
+
+**Model:** the supervisor checks that the model files are complete before verification, so the GPU isn't used for a model that can't be published. It also refuses them if they change during verification. The controller checks every file again, then saves the artifact and the `succeeded` state together. After release, the attempt's input and output folders are deleted. Its records and `worker.log` are kept.
+
+**Environment:** workers get only the variables listed in `local_attempt_host.py`. This includes `CC`, so Triton and preflight use the same compiler. Hugging Face telemetry is off, and its saved token isn't sent automatically. Proxy settings aren't passed, because they can contain passwords. Training and verification are offline.
+
+**Availability:** a normal install can't start training. Submitting or retrying a run returns `training_unavailable`. Its attempts can still be stopped and recovered, and their output can still be read. Training needs POSIX, so on Windows, run the controller in WSL2.
+
+**Limits**
+- An attempt that starts from a checkpoint is interrupted with `checkpoint_incompatible`. PR 3b adds resume. It never starts from step 0 instead.
+- Stages inherit the locks. But Python's `subprocess` closes inherited files by default, so a program started by a stage doesn't normally hold them. If one keeps running after its stage exits, the lock can't show it. PR 4's stages must wait for any programs they start.
+- A journal grows until its attempt ends, and `worker.log` has no size limit.
+
+## What PR 3b must add
+
+- Copy, checksum, and publish checkpoints under the fence, then delete old ones according to `keep_checkpoints`.
+- Check every checkpoint file, the saved config, and the runtime before resuming. The supervisor must check its own copy again before training.
+- Save the starting checkpoint and step in `attempt_pinned`. Then remove the `checkpoint_incompatible` check in `SftCoordinator._start`.
+
+## What PR 4 must add
+
+- **Preflight stage:** call `check_host()` before importing torch. The supervisor doesn't check the platform itself. Report every worker and dataset issue together in `PreflightOutcome`.
+- **Setup:** load the recipes, and pass a `TrainingSetup` to `build_local_app()`. The first item in its command must be the training runtime's Python.
+- **Stages:** send messages with `StageChannel`. Never put exception text in `StageFailed` or a `LogLine`. Save the adapter in `outbox/model`, with no training state.
 
 PR 4 must add the training stage and model loader to `TRAINER_SOURCES`, so changes to either block resume.
 
@@ -170,4 +208,31 @@ Results after the fixes, on macOS:
 
 One of the two CI runs on `2b38abf` failed in `test_run_outlasts_a_held_write_lock`. This is an MF-006a test that PR 2 doesn't change, and the other run passed. The test's short database wait also affects its status checks. On `673a658`, without PR 2, removing the wait caused the same error in 14 of 25 runs. All 25 runs passed with the test's normal wait, so the cause of the CI failure isn't proven. The test hasn't been changed.
 
-Next action: check the fixes. PR 3 needs Andrew's approval.
+PR 37 merged, and both CI runs on `3ae9a59` passed. Andrew approved starting PR 3.
+
+## PR 3a acceptance evidence
+
+Tests use real supervisor and stage processes. A stand-in program runs the stages without loading a model, so these results don't cover Unsloth, a GPU, or numerical results. Only tests can run the stand-in.
+
+- **Restarts:** a real controller was killed at 22 points, before and after the calls that claim, prepare, launch, save, and release an attempt. Each time, a new controller finished the same attempt. No stage ran twice, and no events were missing or repeated. Training also kept running after a controller was killed, another stopped normally, and a client disconnected. A new controller could start while the worker was still running, so the worker doesn't hold the controller's lock.
+- **Crashes:** tests kill the whole group, only the supervisor, or only a stage. If only the supervisor is killed, its leftover stage keeps the GPU lock until it stops. Another test finishes a run after its journal is read, and checks that the run isn't interrupted. A retry or a new run can't start while a process from the last attempt still holds its lock. Tests also cover late and repeated launches, a supervisor that can't start, and a child process left behind by a stage.
+- **Cancellation:** tests cancel a run while it's queued, at three points during launch, during each stage, and after its work finishes but before it's saved. Others use a stage that ignores SIGTERM, a frozen supervisor, and controllers killed at four points while stopping a run. Nothing is published after a run is cancelled.
+- **Old attempts:** every message type is refused if it has an old attempt ID or fence. So are attempts to launch, interrupt, or fail the run, or read its config.
+- **Journal:** tests cover incomplete, invalid, skipped, repeated, and changed messages, as well as full or busy storage and lost responses. If any write for a model message fails, none of it is saved, and it can be sent again.
+- **Files and GPU:** changed, missing, or linked model files, and changed or missing manifests, are never published. Separate data directories share one GPU lock, and the second attempt reports `gpu_busy`.
+- **Output and privacy:** output can be read during and after training, after a restart, and for older attempts. Tests cover split and invalid UTF-8, offsets past the end, links, named pipes, and IDs from other runs. Test secrets never reach the worker. Private text printed by a stage, or put in an invalid message, appears only in `worker.log` and the output route.
+
+Commands run and observed results on macOS:
+
+- `uv run --locked python -m unittest discover -s tests`: 294 tests passed, 76 of them new, in about 170 seconds. Before PR 3a, the 218 tests took about 16 seconds. The new tests take longer because they start real processes and wait for real timeouts.
+- **Deliberate faults:** the tests now catch all 65 faults. At first, they missed 10 of the first 64, and I added or changed tests for each one. None showed a bug in the app. For the 65th, I removed the `-P` option, and its test caught that the first time. The faults ran in separate copies, so the real source files weren't changed. Every copy was restored, and none of the test groups timed out. I recorded the test group that caught each fault, not the individual test.
+- **Problems fixed during development:** a supervisor that started late could keep running after its attempt was released. Incomplete models were verified before being refused. Without `-P`, Python could load a module from the attempt's folder instead of the real one.
+- The fixtures and both API schemas were regenerated without changes. The generated clients, database migration, recipes, lockfiles, spike, and MF-003a evidence weren't changed.
+
+Checks not run and why:
+- **Unsloth, the GPU, and numerical results:** PR 4 adds the real stages and the first GPU checks. No GPU session was run.
+- **Linux, WSL2, and stopping WSL2:** these tests ran only on macOS. GitHub Actions will run them on Linux. Process groups and locks can behave differently there, so check its results.
+- **A real full disk or power loss:** tests simulate storage errors, but don't cause real ones.
+- **Frontend checks:** PR 3a doesn't change the frontend. GitHub Actions will run them.
+
+Next action: Codex reviews PR 3a. PR 3b needs Andrew's approval.

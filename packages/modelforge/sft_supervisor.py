@@ -1,0 +1,388 @@
+"""Run one training attempt in its own processes, separately from the controller.
+
+The controller starts this in a new session with the locked runtime's Python. It doesn't
+import torch. Each stage is a separate process, so a crash can't take the supervisor with it,
+and verification loads the model cleanly.
+
+    python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...
+
+The supervisor runs each stage as `STAGE_COMMAND... STAGE ATTEMPT_FOLDER`. It's the only
+writer of the attempt's journal and never opens the run database.
+"""
+
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from .dataset_contracts import ArtifactRef
+from .process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
+from .run_contracts import PreflightReport
+from .training_contracts import (
+    ArtifactFile,
+    LogLine,
+    MetricPoint,
+    ModelArtifactManifest,
+    ResolvedSftConfig,
+    RunError,
+    RuntimeFingerprint,
+    WorkerIssue,
+    check_model_files,
+    finalize_precision,
+)
+from .worker_protocol import (
+    ATTEMPT_LOCK,
+    CONFIG,
+    HEARTBEAT,
+    JOURNAL,
+    MODEL,
+    MODEL_MANIFEST,
+    OUTBOX,
+    PREFLIGHT_REPORT,
+    RUNTIME,
+    SPEC,
+    STAGE_CHANNEL,
+    STAGE_MESSAGE,
+    STARTED,
+    STOP,
+    SUPERVISOR_LOCK,
+    AttemptFailed,
+    AttemptSpec,
+    Heartbeat,
+    JournalBody,
+    ModelSaved,
+    PreflightOutcome,
+    PreflightReported,
+    StageFailed,
+    StageMessage,
+    StageName,
+    StateEntered,
+    SupervisorStart,
+    TrainingDone,
+    UnsafeFileError,
+    ValuesPinned,
+    VerificationDone,
+    WorkerMessage,
+    measure_files,
+    sync_directory,
+    write_latest,
+    write_new,
+)
+
+
+_POLL_SECONDS = 0.2
+_HEARTBEAT_SECONDS = 5.0
+_LOCK_SECONDS = 10.0
+# After SIGTERM, how long a stage has to exit before SIGKILL.
+_STOP_SECONDS = 10.0
+# After a stage exits, how long to wait for its last messages if another process holds the pipe.
+_DRAIN_SECONDS = 10.0
+_GPU_BUSY = WorkerIssue(
+    code="gpu_busy", message="Another ModelForge job is using the GPU. Wait for it to finish, then retry.",
+)
+
+
+class _Stopped(Exception):
+    """The controller asked this attempt to stop."""
+
+
+class _Failed(Exception):
+    def __init__(self, error: RunError):
+        super().__init__(error.message)
+        self.error = error
+
+
+def _crashed(message: str) -> _Failed:
+    # Retryable, so any saved checkpoints can still be used.
+    return _Failed(RunError(code="runtime_error", message=message, retryable=True))
+
+
+class Journal:
+    """Append numbered messages. Each one is on disk before the supervisor continues."""
+
+    def __init__(self, folder: Path, spec: AttemptSpec):
+        self._spec = spec
+        self._number = 0
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW
+        self._stream = os.fdopen(os.open(folder / JOURNAL, flags, 0o600), "wb")
+        sync_directory(folder)
+
+    def write(self, body: JournalBody) -> None:
+        self._number += 1
+        message = WorkerMessage(
+            schema_version=1, attempt_id=self._spec.attempt_id, fence=self._spec.fence,
+            number=self._number, at=datetime.now(UTC), body=body,
+        )
+        self._stream.write(message.model_dump_json().encode("utf-8") + b"\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
+
+class Supervisor:
+    def __init__(self, folder: Path, spec: AttemptSpec, command: Sequence[str], attempt_lock: int):
+        self.folder, self.spec, self.command = folder, spec, tuple(command)
+        self.outbox = folder / OUTBOX
+        # Stages inherit these locks.
+        self._locks = [attempt_lock]
+        self._journal = Journal(folder, spec)
+
+    def run(self) -> None:
+        try:
+            self._run()
+        except _Stopped:
+            # A cancelled run ignores this. Otherwise, it can be retried.
+            self._journal.write(AttemptFailed(error=RunError(
+                code="worker_disconnected", message="The training worker was asked to stop.", retryable=True,
+            )))
+        except _Failed as failure:
+            self._journal.write(AttemptFailed(error=failure.error))
+        except Exception:
+            # This goes to the private worker log, never to the journal.
+            traceback.print_exc()
+            self._journal.write(AttemptFailed(error=_crashed("The training worker had an unexpected problem.").error))
+
+    def _run(self) -> None:
+        self._check_stop()
+        self.outbox.mkdir(mode=0o700)
+        sync_directory(self.folder)
+        if (gpu := try_lock(gpu_lock_path())) is None:
+            outcome = PreflightOutcome(worker_issues=(_GPU_BUSY,))
+        else:
+            self._locks.append(gpu)
+            outcome = self._stage("preflight", PreflightOutcome)
+        config, runtime = self._pin(outcome)
+
+        self._check_stop()
+        self._journal.write(StateEntered(state="running"))
+        trained = self._stage("train", TrainingDone)
+        self._journal.write(StateEntered(state="finalizing"))
+        saved = self._measure_model()
+        verified = self._stage("verify", VerificationDone)
+        if self._measure_model() != saved:
+            raise _Failed(RunError(
+                code="artifact_invalid", message="The model files changed during verification.", retryable=True,
+            ))
+        self._check_stop()
+        self._save_model(config, runtime, trained, verified, saved)
+
+    def _check_stop(self) -> None:
+        if os.path.lexists(self.folder / STOP):
+            raise _Stopped
+
+    def _save(self, name: str, content: bytes) -> ArtifactFile:
+        write_new(self.outbox / name, content)
+        return ArtifactFile(path=name, artifact=ArtifactRef.from_bytes(content))
+
+    def _pin(self, outcome: PreflightOutcome) -> tuple[ResolvedSftConfig, RuntimeFingerprint]:
+        """Report preflight. If it passed, save the final config and runtime before training."""
+        report = PreflightReport(
+            schema_version=1, run_id=self.spec.run_id, attempt_id=self.spec.attempt_id,
+            created_at=datetime.now(UTC), passed=outcome.passed,
+            worker_issues=outcome.worker_issues, dataset_issues=outcome.dataset_issues,
+        )
+        content = report.model_dump_json().encode("utf-8")
+        self._journal.write(PreflightReported(report=self._save(PREFLIGHT_REPORT, content)))
+        if outcome.dataset_issues:
+            # Retrying can't fix the dataset, even if the worker has problems too.
+            rows = len({(issue.row.split, issue.row.row_id) for issue in outcome.dataset_issues if issue.row})
+            found = f"{rows} {'row' if rows == 1 else 'rows'}" if rows else "The dataset"
+            raise _Failed(RunError(
+                code="dataset_incompatible", retryable=False,
+                message=f"{found} can't be used with this recipe. See the preflight report, then start a new run.",
+            ))
+        if outcome.worker_issues:
+            raise _Failed(RunError(
+                code="worker_incompatible", retryable=True,
+                message="The worker can't run this recipe. Fix the problems in the preflight report, then retry.",
+            ))
+
+        config, runtime = self.spec.config, outcome.runtime
+        assert runtime is not None and outcome.precision is not None
+        if config.precision is None:
+            config = finalize_precision(config, outcome.precision)
+        elif config.precision != outcome.precision:
+            raise _Failed(RunError(
+                code="worker_incompatible", retryable=True,
+                message=(
+                    f"This run uses {config.precision}, but the worker would use {outcome.precision}. "
+                    "Use the original worker, or start a new run."
+                ),
+            ))
+        write_new(self.folder / CONFIG, config.model_dump_json().encode("utf-8"))
+        write_new(self.folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
+        self._journal.write(ValuesPinned(config=config, runtime=runtime))
+        return config, runtime
+
+    def _measure_model(self) -> tuple[ArtifactFile, ...]:
+        try:
+            files = measure_files(self.outbox / MODEL)
+            # Check this before verification, which would use the GPU on a model that can't be published.
+            check_model_files(files)
+            return files
+        except (UnsafeFileError, FileNotFoundError, NotADirectoryError, ValueError):
+            raise _Failed(RunError(
+                code="artifact_invalid", message="Training didn't save a usable model.", retryable=True,
+            )) from None
+
+    def _save_model(
+        self, config: ResolvedSftConfig, runtime: RuntimeFingerprint, trained: TrainingDone,
+        verified: VerificationDone, files: tuple[ArtifactFile, ...],
+    ) -> None:
+        try:
+            manifest = ModelArtifactManifest(
+                schema_version=1, artifact_id=f"model_{self.spec.attempt_id}", kind="lora_adapter",
+                run_id=self.spec.run_id, attempt_id=self.spec.attempt_id, created_at=datetime.now(UTC),
+                resolved_config=config, runtime=runtime, metrics=trained.metrics,
+                verification=verified.verification, files=files,
+            )
+        except ValidationError:
+            raise _Failed(RunError(
+                code="artifact_invalid", message="The saved model is incomplete or has unexpected files.",
+                retryable=True,
+            )) from None
+        content = manifest.model_dump_json().encode("utf-8")
+        self._journal.write(ModelSaved(manifest=self._save(MODEL_MANIFEST, content)))
+
+    def _stage[T](self, name: StageName, result_type: type[T]) -> T:
+        """Run a stage, forward its progress, and return its result. Nothing it starts is trusted to exit."""
+        self._check_stop()
+        environment = dict(os.environ)
+        if name != "preflight":
+            # Only preflight may download anything.
+            environment["HF_HUB_OFFLINE"] = "1"
+        receive, send = os.pipe()
+        environment[STAGE_CHANNEL] = str(send)
+        try:
+            process = subprocess.Popen(
+                [*self.command, name, str(self.folder)], stdin=subprocess.DEVNULL, env=environment,
+                pass_fds=(send, *self._locks),
+            )
+        except OSError:
+            os.close(receive)
+            raise _crashed(f"The {name} process couldn't start.") from None
+        finally:
+            os.close(send)
+
+        lines: queue.Queue[bytes | None] = queue.Queue(maxsize=1000)
+
+        def read() -> None:
+            with os.fdopen(receive, "rb") as pipe:
+                for line in pipe:
+                    lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
+        result: T | None = None
+        failure: RunError | None = None
+        exited_at: float | None = None
+        try:
+            while True:
+                self._check_stop()
+                if exited_at is None and process.poll() is not None:
+                    exited_at = time.monotonic()
+                try:
+                    line = lines.get(timeout=_POLL_SECONDS)
+                except queue.Empty:
+                    if exited_at is not None and time.monotonic() - exited_at > _DRAIN_SECONDS:
+                        break
+                    continue
+                if line is None:
+                    break
+                message = self._parse(name, line)
+                if isinstance(message, StageFailed):
+                    failure = message.error
+                elif isinstance(message, result_type):
+                    if result is not None:
+                        raise _crashed(f"The {name} process sent two results.")
+                    result = message
+                elif isinstance(message, LogLine) or (name == "train" and isinstance(message, MetricPoint)):
+                    self._journal.write(message)
+                else:
+                    raise _crashed(f"The {name} process sent an unexpected message.")
+            while process.poll() is None:
+                self._check_stop()
+                time.sleep(_POLL_SECONDS)
+        finally:
+            _end_process(process)
+        if failure is not None:
+            raise _Failed(failure)
+        if process.returncode != 0 or result is None:
+            raise _crashed(f"The {name} process stopped unexpectedly. See the training output, then retry.")
+        return result
+
+    @staticmethod
+    def _parse(name: StageName, line: bytes) -> StageMessage:
+        try:
+            return STAGE_MESSAGE.validate_json(line)
+        except ValidationError:
+            raise _crashed(f"The {name} process sent a message that couldn't be read.") from None
+
+
+def _end_process(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=_STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def _send_heartbeats(folder: Path) -> None:
+    while True:
+        try:
+            write_latest(folder / HEARTBEAT, Heartbeat(at=datetime.now(UTC)).model_dump_json().encode("utf-8"))
+        except OSError:
+            # A full disk makes last contact look old, but the locks still show the process is running.
+            pass
+        time.sleep(_HEARTBEAT_SECONDS)
+
+
+def main(arguments: Sequence[str]) -> int:
+    if len(arguments) < 2:
+        print("Usage: python -m modelforge.sft_supervisor ATTEMPT_FOLDER STAGE_COMMAND...", file=sys.stderr)
+        return 2
+    if os.getpgrp() != os.getpid():
+        # The whole group may be killed, so it must contain only this attempt.
+        print("The supervisor must start in its own session.", file=sys.stderr)
+        return 2
+    os.umask(0o077)
+    folder, command = Path(arguments[0]), arguments[1:]
+    # Take the supervisor lock first. The controller checks the attempt lock first, so it can't
+    # mistake a starting supervisor for leftover processes.
+    supervisor_lock = wait_for_lock(folder / SUPERVISOR_LOCK, _LOCK_SECONDS)
+    if supervisor_lock is None:
+        return 3
+    attempt_lock = wait_for_lock(folder / ATTEMPT_LOCK, _LOCK_SECONDS)
+    if attempt_lock is None:
+        return 3
+    spec = AttemptSpec.model_validate_json((folder / SPEC).read_bytes())
+    if spec.attempt_id != folder.name:
+        print("The attempt folder doesn't match its spec.", file=sys.stderr)
+        return 2
+    try:
+        write_new(folder / STARTED, SupervisorStart(pid=os.getpid()).model_dump_json().encode("utf-8"))
+    except FileExistsError:
+        # The attempt was launched twice. Only the first launch may run.
+        return 0
+    threading.Thread(target=_send_heartbeats, args=(folder,), daemon=True).start()
+    Supervisor(folder, spec, command, attempt_lock).run()
+
+    # A stage may have left a process behind. It would still hold the attempt and GPU locks.
+    os.close(attempt_lock)
+    if is_locked(folder / ATTEMPT_LOCK):
+        os.killpg(0, signal.SIGKILL)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

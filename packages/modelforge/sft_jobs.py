@@ -1,0 +1,360 @@
+"""Start training attempts, save their results, and recover them after a controller restart.
+
+Training runs in its own processes and keeps going while the controller is stopped. File
+locks show what's running, and the journal shows what happened. Last contact is only shown
+to the user, and never changes a run or starts another worker.
+"""
+
+import asyncio
+import logging
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import BinaryIO
+
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .artifact_store import ArtifactIntegrityError
+from .chat_rendering import RecipeRefusedError, template_arguments
+from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
+from .dataset_store import DatasetStore
+from .job_ledger import JobError, JobLedger, TrainingAttempt
+from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, input_files
+from .run_contracts import JobRun, OutputPage, SftJobRequest
+from .sft_preflight import check_row_support
+from .training_contracts import (
+    ConfigIssue,
+    DatasetSplit,
+    DatasetVersionRef,
+    ModelArtifactManifest,
+    ModelRecipe,
+    ResolvedSftConfig,
+    RunError,
+    SftConfigError,
+    resolve_sft_request,
+)
+from .worker_protocol import MODEL, AttemptSpec, ModelSaved, PreflightReported, UnsafeFileError, WorkerMessage
+
+
+_LOGGER = logging.getLogger(__name__)
+_POLL_SECONDS = 0.5
+# How long an attempt has to stop before all of its processes are killed. The supervisor
+# itself gives a stage 10 seconds to exit.
+_KILL_SECONDS = 30.0
+_MAX_LAUNCHES = 3
+_ACTIVE = frozenset({"validating", "running", "finalizing"})
+
+_DISCONNECTED = RunError(
+    code="worker_disconnected", message="The training worker stopped before it finished.", retryable=True,
+)
+_INVALID_JOURNAL = RunError(
+    code="runtime_error", message="The training worker sent a message that couldn't be used.", retryable=True,
+)
+_DAMAGED = RunError(
+    code="artifact_invalid", message="A file from the training worker is missing or damaged.", retryable=True,
+)
+_NO_WORKER = RunError(
+    code="worker_incompatible", message="Training isn't set up on this controller. Set it up, then retry.",
+    retryable=True,
+)
+_NOT_STARTED = RunError(
+    code="worker_incompatible", retryable=True,
+    message="The training worker couldn't start. Check that the training runtime is installed, then retry.",
+)
+_NO_CHECKPOINTS = RunError(
+    code="checkpoint_incompatible", retryable=True,
+    message="This ModelForge version can't start from a checkpoint yet. Retry from the beginning.",
+)
+_DATASET_UNAVAILABLE = RunError(
+    code="dataset_unavailable", message="A dataset file this run needs is missing.", retryable=False,
+)
+_DATASET_DAMAGED = RunError(
+    code="dataset_checksum_mismatch", message="A dataset file this run needs is damaged.", retryable=False,
+)
+
+
+@dataclass(frozen=True)
+class TrainingSetup:
+    """What a controller needs to start training."""
+
+    # The training runtime's Python, then the command the supervisor uses to run each stage.
+    command: Sequence[str]
+    recipes: Mapping[str, ModelRecipe]
+
+
+class _InputError(Exception):
+    def __init__(self, error: RunError):
+        super().__init__(error.message)
+        self.error = error
+
+
+class SftCoordinator:
+    def __init__(
+        self, ledger: JobLedger, datasets: DatasetStore, host: LocalAttemptHost | None,
+        recipes: Mapping[str, ModelRecipe] | None = None,
+    ):
+        """Without a host or recipes, training can't start. Existing attempts need only the host."""
+        self.ledger, self.datasets, self.host = ledger, datasets, host
+        self.recipes = recipes or {}
+        self._wake = asyncio.Event()
+        self._stopping = False
+        self._launches: dict[str, int] = {}
+        self._stop_requested: dict[str, float] = {}
+        self._contacts: dict[str, datetime] = {}
+
+    @property
+    def available(self) -> bool:
+        return self.host is not None and self.host.command is not None and bool(self.recipes)
+
+    # ==================== Requests ====================
+
+    def _check_available(self) -> None:
+        if not self.available:
+            raise JobError("training_unavailable", "Training isn't available on this controller yet.")
+
+    def submit(self, request: SftJobRequest, key: str) -> JobRun:
+        """Resolve and check a request, then queue it with its exact config."""
+        # Repeating a submission must work even if recipes or datasets have changed since.
+        if (prior := self.ledger.find_submission(request, key)) is not None:
+            return prior
+        self._check_available()
+        config = resolve_sft_request(request.sft, self.recipes)
+        try:
+            template_arguments(config.recipe)
+        except RecipeRefusedError as error:
+            issue = ConfigIssue(code="unsupported_setting", message=str(error), field_path=("recipe",))
+            raise SftConfigError([issue]) from None
+        if issues := self._dataset_issues(config):
+            raise SftConfigError(issues)
+        return self.ledger.submit(request, key, config)
+
+    def check_retry(self, run_id: str) -> None:
+        """Don't queue a training run that nothing can start."""
+        if self.ledger.get(run_id).kind == "sft":
+            self._check_available()
+
+    def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
+        """Read an attempt's raw terminal output. It can include dataset text and local paths."""
+        # Check this first. If the attempt was already released, its output can't change.
+        released = self.ledger.attempt(run_id, attempt_id).released_at is not None
+        try:
+            if self.host is None:
+                raise UnsafeFileError
+            chunk = self.host.read_output(attempt_id, offset, final=released)
+        except UnsafeFileError:
+            raise JobError("output_not_found", "This attempt does not have any training output.") from None
+        return OutputPage(
+            run_id=run_id, attempt_id=attempt_id, offset=offset, next_offset=chunk.next_offset,
+            text=chunk.text, complete=released and chunk.at_end,
+        )
+
+    def _dataset_issues(self, config: ResolvedSftConfig) -> list[ConfigIssue]:
+        issues: list[ConfigIssue] = []
+        for split, dataset in _datasets(config):
+            if self.datasets.get_version_ref(dataset.dataset_id, dataset.version_id) != dataset.manifest:
+                issues.append(ConfigIssue(
+                    code="invalid_value", message="This dataset version isn't saved on this controller.",
+                    field_path=(f"{split}_dataset",),
+                ))
+                continue
+            for shard in self.datasets.read_manifest(dataset.manifest).shards:
+                with self.ledger.artifacts.open(shard.artifact) as stream:
+                    for line in stream:
+                        row = ConversationRow.model_validate_json(line)
+                        issues.extend(check_row_support(config.recipe, split, row))
+        return issues
+
+    # ==================== Coordination ====================
+
+    def start(self) -> asyncio.Task[None]:
+        self._wake = asyncio.Event()
+        self._stopping = False
+        return asyncio.create_task(self.run())
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        """Stop coordinating. Training keeps running, and the next controller reconnects to it."""
+        self._stopping = True
+        self.wake()
+
+    async def run(self) -> None:
+        while not self._stopping:
+            self._wake.clear()
+            claimed = False
+            try:
+                claimed = await run_in_threadpool(self.tick)
+            except Exception as error:
+                # Nothing restarts this loop, so it must outlive any single failure.
+                _LOGGER.warning("Could not check training runs (%s)", type(error).__name__)
+            if not claimed:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=_POLL_SECONDS)
+                except TimeoutError:
+                    pass
+
+    def tick(self) -> bool:
+        """Manage every attempt once, then claim a run if nothing else could be running."""
+        for attempt in self.ledger.training_attempts():
+            try:
+                self._manage(attempt)
+            except Exception as error:
+                # Storage may be unavailable. Training continues, and the next tick tries again.
+                _LOGGER.warning("Could not update a training attempt (%s)", type(error).__name__)
+        return self.available and self.ledger.claim_training()
+
+    def _manage(self, attempt: TrainingAttempt) -> None:
+        if self.host is None:
+            return
+        if not attempt.launched:
+            self._start(attempt)
+            return
+        # Check for processes before reading the journal. If they've all exited, it's complete.
+        state = self.host.probe(attempt.attempt_id)
+        problem = self._save_messages(attempt) if attempt.active else None
+        self._save_contact(attempt)
+        active = self._is_active(attempt)
+        if active and problem is None:
+            if state == "running":
+                return
+            if state == "not_started":
+                self._launch(attempt)
+                return
+            problem = _DISCONNECTED
+        self._finish(attempt, state, problem if active else None)
+
+    def _is_active(self, attempt: TrainingAttempt) -> bool:
+        run = self.ledger.get(attempt.run_id)
+        return run.attempt_id == attempt.attempt_id and run.state in _ACTIVE
+
+    def _finish(self, attempt: TrainingAttempt, state: ProcessState, error: RunError | None) -> None:
+        """Stop an attempt's processes. Once they've exited, interrupt the run if needed and release the attempt."""
+        attempt_id = attempt.attempt_id
+        self.host.request_stop(attempt_id)
+        requested = self._stop_requested.setdefault(attempt_id, time.monotonic())
+        if state == "orphaned" or time.monotonic() - requested > _KILL_SECONDS:
+            self.host.kill(attempt_id)
+        # A late process could have checked for the stop file just before it was written. Check
+        # again now that it exists. Any process that starts after this will see it.
+        if state not in ("exited", "not_started") or self.host.probe(attempt_id) != state:
+            return
+        if self.host.is_starting(attempt_id):
+            return
+        if error is not None:
+            self.ledger.interrupt(attempt, error)
+        self.ledger.mark_released(attempt_id)
+        self.host.discard_files(attempt_id)
+        for saved in (self._launches, self._stop_requested, self._contacts):
+            saved.pop(attempt_id, None)
+
+    # ==================== Starting ====================
+
+    def _start(self, attempt: TrainingAttempt) -> None:
+        try:
+            if not self.available:
+                raise _InputError(_NO_WORKER)
+            if attempt.start_checkpoint_id is not None:
+                raise _InputError(_NO_CHECKPOINTS)
+            self.host.prepare(self._spec(attempt), self._open_input)
+            self.ledger.mark_launched(attempt, self.host.worker_id)
+        except _InputError as problem:
+            record = self.ledger.interrupt if problem.error.retryable else self.ledger.fail
+            record(attempt, problem.error)
+            self.host.discard_files(attempt.attempt_id)
+        except JobError as problem:
+            if problem.code == "config_invalid":
+                self.ledger.fail(attempt, RunError(code="config_invalid", message=str(problem), retryable=False))
+            elif problem.code != "stale_attempt":
+                raise
+            # A run cancelled before launch has no processes to stop.
+            self.host.discard_files(attempt.attempt_id)
+        else:
+            self._launch(attempt)
+
+    def _launch(self, attempt: TrainingAttempt) -> None:
+        """Start the supervisor. A repeated launch is safe, but give up if it never starts."""
+        attempt_id = attempt.attempt_id
+        if self.host.is_starting(attempt_id):
+            return
+        launches = self._launches.get(attempt_id, 0)
+        if launches >= _MAX_LAUNCHES or self.host.command is None:
+            self._finish(attempt, "not_started", _NOT_STARTED if self.host.command else _NO_WORKER)
+            return
+        self._launches[attempt_id] = launches + 1
+        self.host.launch(attempt_id)
+
+    def _open_input(self, ref: ArtifactRef) -> BinaryIO:
+        try:
+            return self.ledger.artifacts.open(ref)
+        except FileNotFoundError:
+            raise _InputError(_DATASET_UNAVAILABLE) from None
+        except ArtifactIntegrityError:
+            raise _InputError(_DATASET_DAMAGED) from None
+
+    def _spec(self, attempt: TrainingAttempt) -> AttemptSpec:
+        config = self.ledger.training_config(attempt)
+        files = {}
+        for split, dataset in _datasets(config):
+            with self._open_input(dataset.manifest) as stream:
+                try:
+                    manifest = DatasetManifest.model_validate_json(stream.read())
+                except ValidationError:
+                    raise _InputError(_DATASET_DAMAGED) from None
+            files[split] = input_files(split, [shard.artifact for shard in manifest.shards])
+        return AttemptSpec(
+            schema_version=1, run_id=attempt.run_id, attempt_id=attempt.attempt_id, fence=attempt.fence,
+            config=config, train=files["train"], validation=files.get("validation", ()),
+        )
+
+    # ==================== Reading ====================
+
+    def _save_messages(self, attempt: TrainingAttempt) -> RunError | None:
+        """Save new journal messages. Returns an error if the attempt can't continue.
+
+        Storage errors aren't caught, so the same message is tried again on the next tick.
+        """
+        try:
+            for message in self.host.read_messages(attempt.attempt_id, attempt.journal_position):
+                self._collect(attempt, message)
+                self.ledger.apply(attempt, message)
+        except JournalError:
+            return _INVALID_JOURNAL
+        except (ArtifactIntegrityError, UnsafeFileError, ValidationError):
+            return _DAMAGED
+        except JobError as error:
+            if error.code == "stale_attempt":
+                # If the run was cancelled, the caller sees that it's no longer active. If it's
+                # still active, the message has the wrong attempt ID or fence.
+                return _INVALID_JOURNAL
+            return _DAMAGED if error.code == "artifact_invalid" else _INVALID_JOURNAL
+        return None
+
+    def _collect(self, attempt: TrainingAttempt, message: WorkerMessage) -> None:
+        """Copy a message's files into the artifact store and check them, before saving the message."""
+        match message.body:
+            case PreflightReported(report=report):
+                with self.host.open_output_file(attempt.attempt_id, report) as stream:
+                    self.ledger.artifacts.put(stream, expected=report.artifact)
+            case ModelSaved(manifest=saved):
+                with self.host.open_output_file(attempt.attempt_id, saved) as stream:
+                    self.ledger.artifacts.put(stream, expected=saved.artifact)
+                with self.ledger.artifacts.open(saved.artifact) as stream:
+                    manifest = ModelArtifactManifest.model_validate_json(stream.read())
+                for file in manifest.files:
+                    with self.host.open_output_file(attempt.attempt_id, file, MODEL) as stream:
+                        self.ledger.artifacts.put(stream, expected=file.artifact)
+
+    def _save_contact(self, attempt: TrainingAttempt) -> None:
+        contact = self.host.last_contact(attempt.attempt_id)
+        if contact is not None and contact != self._contacts.get(attempt.attempt_id):
+            self.ledger.record_contact(attempt.attempt_id, contact)
+            self._contacts[attempt.attempt_id] = contact
+
+
+def _datasets(config: ResolvedSftConfig) -> Iterator[tuple[DatasetSplit, DatasetVersionRef]]:
+    yield "train", config.train_dataset
+    if config.validation_dataset is not None:
+        yield "validation", config.validation_dataset

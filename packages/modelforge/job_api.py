@@ -27,8 +27,10 @@ from .run_contracts import (
     RunApiError,
     RunArtifact,
     RunRequest,
+    SftJobRequest,
 )
-from .training_contracts import schema_issue
+from .sft_jobs import SftCoordinator
+from .training_contracts import SftConfigError, schema_issue
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ _ERRORS = {
     "idempotency_conflict": 409, "run_not_interrupted": 409,
     "training_unavailable": 503,
 }
+_CHECK_SETTINGS = "Check the training settings and try again."
 # Where FastAPI reports errors inside SftJobRequest.sft: the body, the union tag, then the field.
 _SFT_FIELD = ("body", "sft", "sft")
 
@@ -51,7 +54,7 @@ def _invalid_request(error: RequestValidationError) -> RunApiError:
         for item in errors if tuple(item["loc"][:len(_SFT_FIELD)]) == _SFT_FIELD
     ]
     if issues and len(issues) == len(errors):
-        return RunApiError.from_issues("config_invalid", "Check the training settings and try again.", issues)
+        return RunApiError.from_issues("config_invalid", _CHECK_SETTINGS, issues)
     return RunApiError.from_issues("invalid_request", "Check the run request and try again.", issues)
 
 
@@ -74,6 +77,9 @@ class _JobRoute(APIRoute):
                     raise
                 body = RunApiError(code="invalid_request", message="The run request could not be read.")
                 return JSONResponse(body.model_dump(mode="json"), status_code=400)
+            except SftConfigError as error:
+                body = RunApiError.from_issues("config_invalid", _CHECK_SETTINGS, error.issues)
+                return JSONResponse(body.model_dump(mode="json"), status_code=422)
             except JobError as error:
                 status = _ERRORS.get(error.code)
                 if status is None:
@@ -92,7 +98,12 @@ def _coordinator(request: Request) -> CpuJobCoordinator:
     return request.app.state.job_coordinator
 
 
+def _training(request: Request) -> SftCoordinator:
+    return request.app.state.training
+
+
 Coordinator = Annotated[CpuJobCoordinator, Depends(_coordinator)]
+Training = Annotated[SftCoordinator, Depends(_training)]
 Cursor = Annotated[int, Query(ge=0, le=(1 << 63) - 1)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 SubmitKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^[!-~]+$")]
@@ -106,7 +117,13 @@ job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
 
 
 @job_router.post("", status_code=201, responses=_errors(400, 409), operation_id="submitRun")
-async def submit_run(request: RunRequest, idempotency_key: SubmitKey, coordinator: Coordinator) -> JobRun:
+async def submit_run(
+    request: RunRequest, idempotency_key: SubmitKey, coordinator: Coordinator, training: Training,
+) -> JobRun:
+    if isinstance(request, SftJobRequest):
+        run = await run_in_threadpool(training.submit, request, idempotency_key)
+        training.wake()
+        return run
     run = await run_in_threadpool(coordinator.ledger.submit, request, idempotency_key)
     coordinator.wake()
     return run
@@ -143,9 +160,9 @@ def get_run_attempt_preflight(run_id: str, attempt_id: str, coordinator: Coordin
     "/{run_id}/attempts/{attempt_id}/output", responses=_errors(404), operation_id="getRunAttemptOutput",
 )
 def get_run_attempt_output(
-    run_id: str, attempt_id: str, coordinator: Coordinator, offset: Cursor = 0,
+    run_id: str, attempt_id: str, training: Training, offset: Cursor = 0,
 ) -> OutputPage:
-    return coordinator.ledger.output(run_id, attempt_id, offset)
+    return training.output(run_id, attempt_id, offset)
 
 
 @job_router.get("/{run_id}/checkpoints", responses=_errors(404), operation_id="listRunCheckpoints")
@@ -156,14 +173,20 @@ def list_run_checkpoints(
 
 
 @job_router.post("/{run_id}/cancel", responses=_errors(404), operation_id="cancelRun")
-def cancel_run(run_id: str, coordinator: Coordinator) -> JobRun:
-    return coordinator.ledger.cancel(run_id)
+async def cancel_run(run_id: str, coordinator: Coordinator, training: Training) -> JobRun:
+    run = await run_in_threadpool(coordinator.ledger.cancel, run_id)
+    training.wake()
+    return run
 
 
 @job_router.post("/{run_id}/retry", responses=_errors(400, 404, 409), operation_id="retryRun")
-async def retry_run(run_id: str, coordinator: Coordinator, start: RetryRunRequest | None = None) -> JobRun:
+async def retry_run(
+    run_id: str, coordinator: Coordinator, training: Training, start: RetryRunRequest | None = None,
+) -> JobRun:
+    await run_in_threadpool(training.check_retry, run_id)
     run = await run_in_threadpool(coordinator.ledger.retry, run_id, start or RetryRunRequest())
     coordinator.wake()
+    training.wake()
     return run
 
 
