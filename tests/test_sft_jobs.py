@@ -1055,13 +1055,20 @@ class CleanupTests(TrainingTestCase):
         self.assertEqual(self.training.host.attempts_to_clean(), set())
 
     def test_failed_cleanup_is_retried_without_restarting(self):
-        with patch("modelforge.local_attempt_host.shutil.rmtree"):
+        remove = shutil.rmtree
+
+        def fail_inputs(path, *args, **kwargs):
+            if Path(path).name == "inputs":
+                raise PermissionError("unavailable")
+            return remove(path, *args, **kwargs)
+
+        with patch("modelforge.worker_protocol.shutil.rmtree", side_effect=fail_inputs):
             run = self.finish(self.submit())
             self.training._next_cleanup = 0
             self.training.tick()
-        self.assertEqual(self.large(run.attempt_id), LARGE)
+        self.assertEqual(self.large(run.attempt_id), ["inputs"])
         self.training.tick()
-        self.assertEqual(self.large(run.attempt_id), LARGE)
+        self.assertEqual(self.large(run.attempt_id), ["inputs"])
         self.training._next_cleanup = 0
         self.training.tick()
         self.assertEqual(self.large(run.attempt_id), [])

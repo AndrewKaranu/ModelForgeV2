@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from shutil import rmtree
 from tempfile import TemporaryDirectory
 from threading import Timer
 from unittest import TestCase, skipUnless
@@ -567,6 +568,23 @@ class HostTests(TestCase):
         self.host.discard_files("attempt")
         self.assertEqual((list(self.folder.iterdir()), self.host.attempts_to_clean()), ([], set()))
         self.assertTrue((outside / "kept").exists())
+
+    def test_cleanup_uses_verified_parent_directories_for_deletion(self):
+        draft = self.folder.with_name(".attempt")
+        draft.mkdir(parents=True)
+        for name in ("inputs", "outbox", "unsloth_compiled_cache"):
+            (self.folder / name).mkdir(parents=True)
+
+        def checked_remove(name, *, dir_fd=None, **kwargs):
+            self.assertIsNotNone(dir_fd)
+            parent = draft.parent if name == draft.name else self.folder
+            self.assertTrue(os.path.samestat(os.fstat(dir_fd), parent.stat()))
+            rmtree(name, dir_fd=dir_fd, **kwargs)
+
+        with patch("modelforge.worker_protocol.shutil.rmtree", side_effect=checked_remove):
+            self.host.discard_files("attempt")
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertFalse(draft.exists())
 
     def test_a_running_process_is_still_tracked_after_its_files_are_removed(self):
         self.prepare()
