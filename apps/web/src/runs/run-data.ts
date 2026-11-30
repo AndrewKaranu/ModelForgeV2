@@ -17,8 +17,8 @@ export const liveDelay = 2000;
 export const idleDelay = 10000;
 const requestTimeout = 10000;
 const pageSize = 100;
-/** Far more than could be added while a user confirms something. */
-const mostCheckedPages = 20;
+/** How long to keep loading new activity before a cancel or retry. */
+const checkTimeLimit = 10000;
 export const runsPerPage = 50;
 
 export type Problem = { offline: boolean; message: string };
@@ -46,13 +46,30 @@ function wasRefused({ response }: FailedRequest, code: string | null) {
   return response !== undefined && !response.ok && code !== null && refusals.has(code);
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => (
+  typeof value === 'object' && value !== null && !Array.isArray(value));
+/** These fields can be null, but they're never missing. */
+const isNullOr = (value: unknown, check: (value: Record<string, unknown>) => boolean) => (
+  value === null || (isObject(value) && check(value)));
+
+/** The parts of a request that the pages read. */
+function isRequest(request: Record<string, unknown>, kind: JobRun['kind']) {
+  if (request.kind !== kind) return false;
+  if (kind === 'cpu_test') return Number.isInteger(request.steps);
+  const { sft } = request;
+  return isObject(sft) && (sft.output_label === undefined || sft.output_label === null || typeof sft.output_label === 'string')
+    && (sft.settings === undefined || isObject(sft.settings));
+}
+
 /** Whether a response has everything needed to show a run and decide what happened to it. */
 function isRun(run: JobRun, runId: string) {
   return run?.run_id === runId && ['cpu_test', 'sft'].includes(run.kind) && isRunState(run.state) && typeof run.attempt_id === 'string' && run.attempt_id !== ''
     && Number.isInteger(run.attempt_number) && Number.isInteger(run.last_sequence)
     && typeof run.updated_at === 'string' && typeof run.worker_active === 'boolean'
-    // These can be null, but they're never missing.
-    && [run.request, run.error, run.worker, run.artifact].every(value => typeof value === 'object');
+    && typeof run.created_at === 'string' && isNullOr(run.request, request => isRequest(request, run.kind))
+    && isNullOr(run.error, error => typeof error.message === 'string')
+    && isNullOr(run.worker, worker => typeof worker.health === 'string' && typeof worker.last_contact_at === 'string')
+    && isNullOr(run.artifact, artifact => typeof artifact.sha256 === 'string');
 }
 
 async function loadRun(client: Client, runId: string, signal: AbortSignal) {
@@ -189,9 +206,12 @@ export type RunAction = {
 };
 
 export type RunWatcher = Polling & {
-  /** Pass the run exactly as it was shown when the user confirmed. Nothing is sent if it has changed since. */
-  cancel: (confirmed: JobRun) => void;
-  retry: (confirmed: JobRun, start: RetryRunRequest) => void;
+  /**
+   * Pass everything that was shown when the user confirmed, so that the run and its activity always
+   * belong together. Nothing is sent if the run has changed since.
+   */
+  cancel: (shown: RunSnapshot) => void;
+  retry: (shown: RunSnapshot, start: RetryRunRequest) => void;
 };
 
 export type RunArtifact = GetRunArtifactResponse;
@@ -268,7 +288,8 @@ const done: Reply = { message: null, uncertain: false, result: () => null };
 async function loadSince(client: Client, runId: string, last: RunEvent): Promise<RunEvent[] | null> {
   const fallback = 'This run’s activity could not be checked.';
   const found = [last];
-  for (let pages = 0; pages < mostCheckedPages; pages += 1) {
+  const deadline = Date.now() + checkTimeLimit;
+  while (Date.now() < deadline) {
     const previous = found[found.length - 1];
     const page = await request(new AbortController().signal, fallback, signal => listRunEvents({
       client, signal, path: { run_id: runId }, query: { after: previous.sequence - 1, limit: pageSize },
@@ -276,12 +297,24 @@ async function loadSince(client: Client, runId: string, last: RunEvent): Promise
     if (!Array.isArray(page.events) || typeof page.has_more !== 'boolean') break;
     const [first, ...next] = page.events;
     if (JSON.stringify(first) !== JSON.stringify(previous)) return null;
-    if (next.some((event, index) => event.run_id !== runId || event.sequence !== previous.sequence + index + 1)) break;
+    if (next.some((event, index) => !isNextEvent(event, runId, previous.sequence + index + 1))) break;
     found.push(...next);
     if (!page.has_more) return found.slice(1);
     if (!next.length) break;
+    if (Date.now() >= deadline) {
+      throw new RequestFailed({
+        offline: false,
+        message: 'This run’s activity took too long to check. Wait for the page to catch up, then confirm again.',
+      });
+    }
   }
   throw new RequestFailed({ offline: false, message: fallback });
+}
+
+/** A state change must have a known state, because the run's current state is worked out from these. */
+function isNextEvent(event: RunEvent, runId: string, sequence: number) {
+  return event?.run_id === runId && event.sequence === sequence && isObject(event.payload)
+    && (event.payload.type !== 'state_changed' || isRunState(event.payload.to_state));
 }
 
 /**
@@ -290,16 +323,16 @@ async function loadSince(client: Client, runId: string, last: RunEvent): Promise
  *
  * A restored history can look like ordinary progress, so separate copies of the run can't rule one
  * out. Finish with the events, which show both the history and any change since the run was loaded.
- * `last` must be the confirmed run's own last event, because an older one could also be in a
- * different history. Only the API can prevent a change after this.
+ * The activity must be up to date and end with the confirmed run's own last event, because an
+ * older one could also be in a different history. Only the API can prevent a change after this.
  */
 async function checkFirst(
-  client: Client, confirmed: JobRun, last: RunEvent | undefined, name: string,
-  check: (run: JobRun) => Reply | null,
+  client: Client, confirmed: JobRun, shown: RunSnapshot, name: string, check: (run: JobRun) => Reply | null,
 ): Promise<Reply | null> {
+  const last = shown.events.at(-1);
   const changed = notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
   try {
-    if (last?.sequence !== confirmed.last_sequence) {
+    if (shown.outdated.events || last?.sequence !== confirmed.last_sequence) {
       return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
     }
     const run = await loadRun(client, confirmed.run_id, new AbortController().signal);
@@ -309,18 +342,22 @@ async function checkFirst(
     }
     // The events were loaded after the run, so they can't end before it unless the history was replaced.
     if (run.last_sequence > confirmed.last_sequence + since.length) return changed;
-    const states = since.flatMap(({ payload }) => (payload.type === 'state_changed' ? [payload.to_state] : []));
-    return check({
-      ...confirmed, state: states.at(-1) ?? confirmed.state, last_sequence: confirmed.last_sequence + since.length,
-    });
+    let { state } = confirmed;
+    for (const { payload, sequence } of since) {
+      // The loaded run must agree with the events that came before it.
+      if (sequence === run.last_sequence + 1 && state !== run.state) return changed;
+      if (payload.type === 'state_changed') state = payload.to_state;
+    }
+    if (run.last_sequence === confirmed.last_sequence + since.length && state !== run.state) return changed;
+    return check({ ...confirmed, state, last_sequence: confirmed.last_sequence + since.length });
   } catch (error) {
     return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
   }
 }
 
-async function sendCancel(client: Client, confirmed: JobRun, last: RunEvent | undefined): Promise<Reply> {
+async function sendCancel(client: Client, confirmed: JobRun, shown: RunSnapshot): Promise<Reply> {
   const { run_id } = confirmed;
-  const problem = await checkFirst(client, confirmed, last, 'cancel request', run => (
+  const problem = await checkFirst(client, confirmed, shown, 'cancel request', run => (
     // Training can continue while the user decides, but cancelling must still do what they were told.
     run.state === 'cancelled' ? done : !canCancel(run) ? notDone(alreadyEnded(run))
       : cancelEffect(run) === cancelEffect(confirmed) ? null
@@ -346,10 +383,10 @@ async function sendCancel(client: Client, confirmed: JobRun, last: RunEvent | un
 }
 
 async function sendRetry(
-  client: Client, confirmed: JobRun, last: RunEvent | undefined, start: RetryRunRequest,
+  client: Client, confirmed: JobRun, shown: RunSnapshot, start: RetryRunRequest,
 ): Promise<Reply> {
   const { run_id, attempt_id: attemptId } = confirmed;
-  const problem = await checkFirst(client, confirmed, last, 'retry', run => (
+  const problem = await checkFirst(client, confirmed, shown, 'retry', run => (
     // Any new event means that the run was retried or cancelled.
     run.last_sequence === confirmed.last_sequence ? null
       : notDone('This run has changed, so the retry wasn’t sent. Check its current state first.')));
@@ -371,7 +408,7 @@ async function sendRetry(
     return {
       message: replyLost, uncertain: true,
       result: run => (run.attempt_id !== attemptId
-        ? `The reply to your retry was lost. The run is now on attempt ${run.attempt_number}, which your retry or another page could have started. Check where it started before you continue. If your retry didn’t start it, the original request could still arrive and start another attempt.`
+        ? `The reply to your retry was lost. When last checked, the run was on attempt ${run.attempt_number}, which your retry or another page could have started. Check where it started before you continue. If your retry didn’t start it, the original request could still arrive and start another attempt.`
         : `The reply to your retry was lost. When last checked, the run’s state was ${stateName(run)} and no new attempt had started, but the request could still arrive. If you retry again, both requests could start an attempt.`),
     };
   }
@@ -664,13 +701,13 @@ export function watchRun(
       stopped = true;
       polling.stop();
     },
-    cancel: confirmed => {
-      const last = snapshot.events.at(-1);
-      void act('cancel', () => sendCancel(client, confirmed, last));
+    cancel: shown => {
+      const { run } = shown;
+      if (run) void act('cancel', () => sendCancel(client, run, shown));
     },
-    retry: (confirmed, start) => {
-      const last = snapshot.events.at(-1);
-      void act('retry', () => sendRetry(client, confirmed, last, start));
+    retry: (shown, start) => {
+      const { run } = shown;
+      if (run) void act('retry', () => sendRetry(client, run, shown, start));
     },
   };
 }

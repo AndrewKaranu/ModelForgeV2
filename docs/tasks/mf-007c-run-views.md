@@ -145,15 +145,15 @@ The API already had routes for cancel, retry and training output, so PR 3 only c
 
 ### Cancel and retry
 
-Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, or that action isn't allowed any more.
+Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Once it's sent, its second button says **Close** instead of **Keep run**, because closing the panel doesn't stop the request. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, or that action isn't allowed any more.
 
 [`run-data.ts`](../../apps/web/src/runs/run-data.ts) sends the requests, because it already knows when each copy of the run was requested:
 
 - **One at a time:** unfinished requests are tracked for each run, separately from the page. If the run goes missing for a while, or the user leaves and comes back within the app, nothing else can be sent until the first request has finished. Leaving the page doesn't stop a confirmed request. Reloading the app, or opening it in another tab, starts with no unfinished requests.
-- **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state, and a closed page can't finish a request. The page never changes the run's state by itself. Every copy of a run must have all the fields these decisions use, with a known state. Anything less is a loading problem.
+- **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state, and a closed page can't finish a request. The page never changes the run's state by itself. Every copy of a run must have all the fields that these decisions and the pages use, including nested ones, with a known state. Anything less is a loading problem.
 - **Already ended:** the API also returns success for a run that has already succeeded or failed. The page says that the run wasn't cancelled.
 - **Refused or unknown:** only the controller's own error codes that prove nothing changed count as refused. Any other failure, such as a lost or partial reply, an unknown error or a storage error, means that the change may have been saved. The page says so, then loads the run. It describes what the run shows, but never says that the request worked, failed or is safe to repeat, or why a run ended. A retry reply only counts if it's the next attempt of the same run. These warnings also stay on the page while another request is pending. This stays until the run ends, because the API would apply a late request to whichever attempt is current by then. Like unfinished requests, it doesn't depend on the page. It stays if the user leaves and comes back within the app, the run goes missing for a while, or a later request is refused. **It never sends a request again by itself**, and it refuses redirects, because a browser repeats the request after some of them.
-- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the confirmed run's own last event must also be exactly the same. An older event could also be in a different history, so nothing is sent while activity is still loading, or if the event can't be checked. The page loads the run, then finishes with one request for that event and everything after it. The controller reads the events in one database query, and saves every change of state or attempt with an event. This shows whether the history was replaced and what has changed since, and ordinary progress doesn't stop a cancel. If it takes several pages, each one starts with the previous page's last event, so they're one history. If the events end before the loaded run does, the history was replaced. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
+- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the confirmed run's own last event must also be exactly the same. The run and its activity always come from what was shown together when the user confirmed, never from a newer copy. An older event could also be in a different history, so nothing is sent while activity is still loading or out of date, or if the event can't be checked. The page loads the run, then finishes with one request for that event and everything after it. The controller reads the events in one database query, and saves every change of state or attempt with an event. This shows whether the history was replaced and what has changed since, and ordinary progress doesn't stop a cancel. If it takes several pages, each one starts with the previous page's last event, so they're one history. If the events end before the loaded run does, or don't agree with its state, the history was replaced. Every state change must have a known state. New pages can keep loading for about 10 seconds. If that isn't enough, nothing is sent, and the page asks the user to wait for it to catch up and confirm again. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
 
 ### Where a retry starts
 
@@ -340,10 +340,10 @@ I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none 
 |---|---|
 | Python suite | 436 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 105 pass |
+| Node tests | 112 pass |
 | Browser tests (Chromium) | 42 pass. No workers were left running. |
 | Schema exports and client generation | Both schemas and all 32 client files are identical |
-| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, 8 of 8 after the third, and 19 of 19 after the fourth |
+| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, 8 of 8 after the third, 19 of 19 after the fourth, and 20 of 20 after the fifth |
 | **Back** in Chrome | The restored page shows no output and requests none |
 
 Client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
@@ -383,6 +383,8 @@ I reran the held-key fault, the test gap and the faults for the changed comparis
 **After the third review's fixes**, I ran eight faults for the changed checks. All eight were caught by the expected tests.
 
 **After the fourth review's fixes**, I ran 19 faults for the changed code, and all were caught by the expected tests. Some replaced earlier faults. After that run, I only added a test that the page shows the warning.
+
+**After the fifth review's fixes**, I ran 19 Node faults and 2 browser faults. 17 were caught. Two were test gaps, so I added tests. One timed out, even alone, because rejecting every `null` stops most tests from finishing. I ran only the test that should catch it, and it did. The last one made no visible difference: a run with a null `sft` gives the same loading error with or without that check, but TypeScript needs the check. I didn't count that fault, which leaves 20, and all are caught. The old test for leaving the page passed even when the page kept requesting output. The new test fails.
 
 ### Checks by hand
 
@@ -475,5 +477,18 @@ I found and fixed two related problems. A later request that was refused replace
 | P2: a run without `kind` was accepted, and so was a retry reply for the wrong attempt number. | Check every required field, and that the reply is the next attempt. |
 | P3: after a lost cancel reply, the page said that the run "had already ended" without knowing that. | Only say what the run showed. |
 | P3: output with an invalid `complete` value stopped loading. | Check `complete` and the byte offset before using the page. |
+
+
+**Fifth review, of `706c3ee`:** this one was complete, and its verdict was "changes needed". CI had passed on that commit. Codex rated most of the findings as unlikely, including both P1s. I reproduced the six problems in the app, and checked the problem in the test with a fault.
+
+| Finding | Fix |
+|---|---|
+| P1: a click on an old panel could use activity from a newer, restored history. | Use the run and activity that were shown together, and refuse activity that's out of date. |
+| P1: a state change without a valid state was ignored, so a cancel was sent to a run that had been interrupted. | Require valid states, and compare them with the loaded run. |
+| P2: about 2,000 new events blocked a cancel, such as after returning to an old tab. | Use a time limit instead of a page limit. |
+| P2: a run with an incomplete request could crash the page. | Check the nested fields that the pages use. |
+| P2: after confirming a cancel, **Keep run** only closed the panel. | Change it to **Close** once the request is sent. |
+| P3: a lost-retry warning could give an old attempt as the current one. | Say "when last checked". |
+| P3: the test for leaving the page couldn't count more than one output request. | Count every request that the page sends. |
 
 A new review needs to check these fixes.

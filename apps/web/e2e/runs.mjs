@@ -656,6 +656,9 @@ test('cancelling needs confirmation, and keyboard users never lose their place',
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   await page.getByText('Cancelling the run…').waitFor();
+  // The request has been sent, so closing the panel can't keep the run.
+  assert.equal(await page.getByRole('button', { name: 'Keep run' }).count(), 0);
+  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).waitFor();
   assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
   assert.equal(await focused(), 'Yes, cancel run');
   // Nothing is shown as cancelled until the controller says so.
@@ -695,7 +698,7 @@ test('a retry whose reply is lost starts one attempt, and an old page can’t st
   await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
   await page.getByRole('heading', { name: 'Retry this run' }).waitFor({ state: 'detached' });
   // It doesn't claim to know who started attempt 2.
-  await page.locator('.run-controls [role=alert]').getByText(/^The reply to your retry was lost\. The run is now on attempt 2/).waitFor();
+  await page.locator('.run-controls [role=alert]').getByText(/^The reply to your retry was lost\. When last checked, the run was on attempt 2/).waitFor();
   assert.equal(sent, 1);
 
   // Another tab still shows attempt 1, but attempt 2 has been interrupted too.
@@ -850,12 +853,15 @@ test('leaving the page removes the output before the browser can keep a copy of 
   const { origin, open, errors } = await start(t);
   const page = await open();
   const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  // Count the page's own requests, so that none can be missed.
   let requests = 0;
+  page.on('request', request => { if (request.url().includes('/output')) requests += 1; });
   await page.route('**/output*', route => {
-    requests += 1;
     const { attempt_id, run_id } = saved.run;
-    return route.fulfill({ json: { run_id, attempt_id, offset: 0, next_offset: 8, text: privateText, complete: false } });
-  }, { times: 1 });
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset') ?? 0);
+    const next_offset = Buffer.byteLength(privateText);
+    return route.fulfill({ json: { run_id, attempt_id, offset, next_offset, text: offset ? '' : privateText, complete: false } });
+  });
   await page.goto(`${origin}/#/runs/${saved.run.run_id}/output`);
   const show = page.getByRole('button', { name: 'Show training output' });
   await show.click();

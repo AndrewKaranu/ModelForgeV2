@@ -65,8 +65,8 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
       <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} heading={heading} />
       <RunControls
         run={run} snapshot={snapshot} heading={heading}
-        onCancel={confirmed => polling.current?.cancel(confirmed)}
-        onRetry={(confirmed, start) => polling.current?.retry(confirmed, start)}
+        onCancel={() => polling.current?.cancel(snapshot)}
+        onRetry={start => polling.current?.retry(snapshot, start)}
       />
       {earlier && (
         <p className="notice">

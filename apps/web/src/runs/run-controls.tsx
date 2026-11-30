@@ -21,7 +21,7 @@ function ignoreHeldKey(event: KeyboardEvent) {
 /** Cancel or retry the run. Both need a second step, and neither is ever sent automatically. */
 export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   run: JobRun; snapshot: RunSnapshot; heading: RefObject<HTMLHeadingElement | null>;
-  onCancel: (confirmed: JobRun) => void; onRetry: (confirmed: JobRun, start: RetryRunRequest) => void;
+  onCancel: () => void; onRetry: (start: RetryRunRequest) => void;
 }) {
   const [opened, setOpened] = useState<Opened | null>(null);
   const openers = useRef<Partial<Record<Kind, HTMLButtonElement | null>>>({});
@@ -68,12 +68,12 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
         {opener('cancel', 'Cancel run', 'button-secondary')}
       </div>
       {open === 'cancel' && (
-        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(() => onCancel(run))} onClose={close} />
+        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(onCancel)} onClose={close} />
       )}
       {open === 'retry' && (
         <RetryPanel
           run={run} snapshot={snapshot} busy={busy} onClose={close}
-          onConfirm={start => send(() => onRetry(run, start))}
+          onConfirm={start => send(() => onRetry(start))}
         />
       )}
       {/* These are next to the button that was pressed, so they're visible on a small screen. */}
@@ -112,7 +112,8 @@ function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose,
           aria-describedby={blocked ? `${id}-blocked` : undefined}
           onClick={() => { if (!busy && blocked === null) onConfirm(); }}
         >{confirm}</button>
-        <button className="button button-secondary" onClick={onClose}>{keep}</button>
+        {/* Once it's sent, closing the panel doesn't stop it. */}
+        <button className="button button-secondary" onClick={onClose}>{busy ? 'Close' : keep}</button>
       </div>
     </section>
   );
