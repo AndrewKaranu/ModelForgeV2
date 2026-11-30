@@ -1,0 +1,106 @@
+{
+ "attempts": [
+  {
+   "attempt_id": "27fcdaea5297414284bb5639e40e5c8a",
+   "created_at": "2026-11-30T01:40:01.091999Z",
+   "launched_at": "2026-11-30T01:40:01.859960Z",
+   "number": 1,
+   "released_at": "2026-11-30T01:40:08.005392Z",
+   "resolved_config": null,
+   "run_id": "0add841fc2584b33af4bdb29e8548dba",
+   "runtime": null,
+   "start_checkpoint_id": null,
+   "worker": {
+    "health": "disconnected",
+    "last_contact_at": "2026-11-30T01:40:07.013925Z",
+    "worker_id": "local"
+   }
+  }
+ ],
+ "checkpoint_manifests": {},
+ "checkpoints": [],
+ "preflight-1": {
+  "attempt_id": "27fcdaea5297414284bb5639e40e5c8a",
+  "created_at": "2026-11-30T01:40:07.459228Z",
+  "dataset_issues": [],
+  "passed": false,
+  "run_id": "0add841fc2584b33af4bdb29e8548dba",
+  "schema_version": 1,
+  "worker_issues": [
+   {
+    "code": "python_headers_missing",
+    "message": "Python.h is missing or can't be used. In runtimes/unsloth, delete .venv and run `uv sync --locked` to recreate it with uv's Python, which includes the file."
+   }
+  ]
+ },
+ "run": {
+  "artifact": null,
+  "attempt_id": "27fcdaea5297414284bb5639e40e5c8a",
+  "attempt_number": 1,
+  "created_at": "2026-11-30T01:40:01.091999Z",
+  "error": {
+   "code": "worker_incompatible",
+   "message": "The worker can't run this recipe. Fix the problems in the preflight report, then retry.",
+   "retryable": true
+  },
+  "kind": "sft",
+  "last_sequence": 4,
+  "request": {
+   "kind": "sft",
+   "sft": {
+    "acknowledge_unverified_recipe": false,
+    "method": "sft_lora",
+    "output_label": null,
+    "recipe": {
+     "recipe_id": "llama-3.2-1b-instruct-qlora",
+     "recipe_version": 2
+    },
+    "schema_version": 1,
+    "settings": {
+     "epochs": null,
+     "eval_every_steps": null,
+     "gradient_accumulation_steps": null,
+     "keep_checkpoints": null,
+     "learning_rate": null,
+     "lora_alpha": null,
+     "lora_dropout": null,
+     "lora_r": null,
+     "loss_target": null,
+     "max_seq_length": null,
+     "max_steps": null,
+     "packing": null,
+     "per_device_batch_size": null,
+     "quantization": null,
+     "save_every_steps": null,
+     "seed": null,
+     "warmup_steps": null
+    },
+    "train_dataset": {
+     "dataset_id": "ce59b42f0d6143888a6b9c0b5626603d",
+     "manifest": {
+      "sha256": "f276c1a031ec7832f0f6d809e47e84dd9c752e5a0873c7317d1598eb5b377dcd",
+      "size_bytes": 681
+     },
+     "version_id": "1fbc1e025a6245a1be054beb62823400"
+    },
+    "validation_dataset": {
+     "dataset_id": "962f680baabe44208e156d591c44f831",
+     "manifest": {
+      "sha256": "3059441601bffe90ac0117381cef7b048f0b2a67ceab123e4b3df008c20dacd8",
+      "size_bytes": 689
+     },
+     "version_id": "0e82a01bdcba4b4b8bdc08dedd479037"
+    }
+   }
+  },
+  "run_id": "0add841fc2584b33af4bdb29e8548dba",
+  "state": "interrupted",
+  "updated_at": "2026-11-30T01:40:07.981380Z",
+  "worker": {
+   "health": "disconnected",
+   "last_contact_at": "2026-11-30T01:40:07.013925Z",
+   "worker_id": "local"
+  },
+  "worker_active": false
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "changed_files": [],
+ "check": "g2",
+ "commit": "e8a82decff27715ff5ae806d1dcf985b781d2407",
+ "conditions": {
+  "several calls: refused by row ID": true,
+  "text with a call: refused by row ID": true,
+  "the 129-token run's rows have 71 and 88 tokens": true,
+  "the longest batch is 251 tokens, and the old padding would make it 256": true,
+  "the tool result is still a JSON-encoded string": true,
+  "the tool-result prompt has 223 tokens": true,
+  "train: every row is accepted": true,
+  "train: text, tokens, and labels match the spike": true,
+  "train: token counts match MF-003a": true,
+  "validation: every row is accepted": true,
+  "validation: text, tokens, and labels match the spike": true,
+  "validation: token counts match MF-003a": true,
+  "version 1 is refused": true
+ },
+ "details": {},
+ "error": null,
+ "passed": true,
+ "rehearsal": false,
+ "scripts": {
+  "change_manifest.py": "5e291912fff1c3d80e1d84ae61eefea49d1d0f0dcbe9139812f04788df1c287f",
+  "collect.py": "2880a7f2bcc234e5443663d72c40dcfc2d280adbea7020cb157ffcee17dc1c78",
+  "folder_manifest.py": "5a08bbcab40e5645de75a67fada817a3accae7e8d1ebd77781900dcf4ad4f9d7",
+  "model_checks.py": "526b39625be4481458fd91cd2770f1773dbc4facbfe70a5cf185a8bd04db4718",
+  "session.py": "b2cd6c8afd801cca04dd21d1f2d3f8018f41618c804b8a8d0ffb8f48f33a6cee"
+ }
+}

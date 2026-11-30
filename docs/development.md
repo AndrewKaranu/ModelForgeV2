@@ -33,7 +33,7 @@ Open `http://127.0.0.1:8000`. For PowerShell, set `$env:MODELFORGE_WEB_DIST = 'a
 
 ### Train with Unsloth
 
-Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller in WSL2. [The first GPU session](tasks/mf-006b-unsloth-worker.md#first-gpu-session-results-562df1f) tested the runtime install and training in WSL2. It started the controller with the environment's Python instead of `uv run`.
+Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller in WSL2. [The GPU sessions](tasks/mf-006b-unsloth-worker.md#pr-5-gpu-session-results-e8a82de) tested the runtime install, training, and recovery in WSL2, and opened the app from a Windows browser and through an SSH tunnel. They started the controller with the environment's Python instead of `uv run`.
 
 1. Install the training runtime. It has its own environment, so this doesn't change the main one.
 

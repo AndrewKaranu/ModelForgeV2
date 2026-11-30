@@ -1,0 +1,5 @@
+{
+ "controller_python": "3.12.16",
+ "kernel": "6.6.87.2-microsoft-standard-WSL2",
+ "system": "Linux"
+}
