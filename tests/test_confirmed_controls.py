@@ -295,6 +295,16 @@ class ConfirmedLedgerTests(TestCase):
             seen = {"expected_attempt_id": retried.attempt_id, "expected_event": event}
             self.refused(run.run_id, self.ledger.cancel, CancelRunRequest(**seen))
 
+    def test_an_earlier_attempt_in_the_same_state_is_refused(self):
+        # Both attempts were interrupted, so cancelling either would do the same thing.
+        run_id, attempt = self.started("both-interrupted")
+        self.ledger.interrupt(attempt, LOST)
+        earlier = confirmed(self.ledger, run_id)["expected_event"]
+        retried = retry(self.ledger, run_id)
+        self.ledger.interrupt(self.ledger.claim_next(), LOST)
+        seen = {"expected_attempt_id": retried.attempt_id, "expected_event": earlier}
+        self.refused(run_id, self.ledger.cancel, CancelRunRequest(**seen))
+
     def test_cancel_allows_newer_events_only_while_it_would_do_the_same_thing(self):
         run = self.ledger.submit(REQUEST, "progress")
         queued = CancelRunRequest(**confirmed(self.ledger, run.run_id))
@@ -304,6 +314,10 @@ class ConfirmedLedgerTests(TestCase):
         self.ledger.advance(attempt, "running")
         self.ledger.log(attempt, "step", LogLine(type="log", stream="system", text="Step 1"))
         running = CancelRunRequest(**confirmed(self.ledger, run.run_id))
+        # Cancelling a queued attempt would have been different, even though its last change was from validating.
+        self.refused(run.run_id, self.ledger.cancel, queued)
+        # Most newer events don't change the state.
+        self.ledger.log(attempt, "later", LogLine(type="log", stream="system", text="Step 2"))
         with closing(sqlite3.connect(self.ledger.database_path)) as db, closing(sqlite3.connect(":memory:")) as backup:
             db.backup(backup)
             # Each change is from the same point.

@@ -58,6 +58,10 @@ A missing or invalid field returns `422 invalid_request`. A body that can't be r
 
 This replaced requests without a body. Nothing else used them, because the web app couldn't cancel or retry runs yet.
 
+Andrew approved this change on 2026-11-30, after reviews of [MF-007c PR 3](mf-007c-run-views.md) showed that the web app can't safely check this by itself. The attempt check started as `acc2333`, written by Grok 4.7 through Cursor. Claude Code added the event check and fixed cancel's missing `400` response in the schema. Responses for successful requests, stored data and migrations don't change.
+
+The tests restore a real database backup with the same attempt, state and event number but a different event, and both requests are refused. Deliberate faults in the new checks were run in parallel on this code together with MF-007c PR 3. The first run caught 12 of 15. The other three were test gaps, not bugs: an earlier attempt's event when both attempts were interrupted, a cancel confirmed while queued but sent after training started, and newer events that don't change the state. With tests for each, all three were caught. I didn't rerun the other 12, because only tests had changed. Nothing has run on a GPU.
+
 The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
 
 The CPU executor accepts 1–200 steps and runs independently of the browser. It waits briefly between steps, writes deduplicated progress logs, and publishes a deterministic checksum as a `cpu_test` artifact. The [run API schema](../../contracts/runs.openapi.json), [generated client](../../apps/web/src/api/generated/runs), and [example responses](../../contracts/fixtures/runs) define the contract. After changing it, regenerate the schema and client. CI checks that both are up to date:
