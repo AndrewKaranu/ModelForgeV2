@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JobRun } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { emptyRun, watchRun } from './run-data';
 import type { RunSnapshot } from './run-data';
+import { CheckpointsTab, ModelTab, SettingsTab } from './detail-tabs';
+import { memory } from './details';
+import { formatValue, LossChart } from './loss-chart';
+import { latest, metricPath } from './metrics';
 import { activity, attemptState, nextStep, progress, runName, runPath, runsPath, stages, stateStatus, workerStatus } from './run-ui';
-import type { Activity, StageStatus } from './run-ui';
+import type { Activity, RunTab, StageStatus } from './run-ui';
 import { RunNotFound } from './runs';
 import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
 
@@ -14,7 +18,9 @@ const activityPage = 100;
 const longText = 160;
 
 /** Use the run's ID as this component's key, so another run never starts with this one's data. */
-export function RunPage({ client, runId }: { client: Client; runId: string }) {
+const tabNames: Record<RunTab, string> = { overview: 'Overview', settings: 'Settings', checkpoints: 'Checkpoints', model: 'Model' };
+
+export function RunPage({ client, runId, tab }: { client: Client; runId: string; tab: RunTab }) {
   const [snapshot, setSnapshot] = useState(emptyRun);
   // Null follows the current attempt, so it moves to a new one after a retry.
   const [chosen, setChosen] = useState<string | null>(null);
@@ -45,6 +51,9 @@ export function RunPage({ client, runId }: { client: Client; runId: string }) {
 
   const earlier = snapshot.attempts.find(attempt => attempt.attempt_id === chosen && chosen !== run.attempt_id) ?? null;
   const attemptId = earlier?.attempt_id ?? run.attempt_id;
+  const attempt = snapshot.attempts.find(item => item.attempt_id === attemptId);
+  // CPU test runs don't save checkpoints, and their result isn't a model.
+  const tabs = run.kind === 'sft' ? runTabsFor.sft : runTabsFor.cpu;
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
@@ -61,11 +70,71 @@ export function RunPage({ client, runId }: { client: Client; runId: string }) {
           <AttemptList snapshot={snapshot} run={run} attemptId={attemptId} onChoose={setChosen} />
         </div>
         <div className="run-main">
-          <nav className="run-tabs" aria-label="Run details"><a href={runPath(runId)} aria-current="page">Overview</a></nav>
-          <ActivityList key={earlier?.attempt_id ?? 'all'} snapshot={snapshot} run={run} earlier={earlier?.attempt_id ?? null} />
+          <nav className="run-tabs" aria-label="Run details">
+            {tabs.map(name => (
+              <a key={name} href={runPath(runId, name)} aria-current={name === tab ? 'page' : undefined}>
+                {name === 'model' && run.kind === 'cpu_test' ? 'Result' : tabNames[name]}
+              </a>
+            ))}
+          </nav>
+          {tab === 'overview' && (
+            <>
+              {run.kind === 'sft' && <Measurements snapshot={snapshot} attemptId={attemptId} />}
+              <ActivityList key={earlier?.attempt_id ?? 'all'} snapshot={snapshot} run={run} earlier={earlier?.attempt_id ?? null} />
+            </>
+          )}
+          {tab === 'settings' && (
+            <SettingsTab run={run} snapshot={snapshot} attemptId={attemptId} number={earlier?.number ?? run.attempt_number} attempt={attempt} />
+          )}
+          {tab === 'checkpoints' && <CheckpointsTab run={run} snapshot={snapshot} />}
+          {tab === 'model' && <ModelTab run={run} snapshot={snapshot} />}
         </div>
       </div>
     </>
+  );
+}
+
+const runTabsFor = {
+  sft: ['overview', 'settings', 'checkpoints', 'model'],
+  cpu: ['overview', 'settings', 'model'],
+} satisfies Record<string, RunTab[]>;
+
+/** The loss chart and latest values, along the path that led to the chosen attempt. */
+function Measurements({ snapshot, attemptId }: { snapshot: RunSnapshot; attemptId: string }) {
+  const { events, attempts, outdated } = snapshot;
+  const path = useMemo(() => metricPath(events, attempts, attemptId), [events, attempts, attemptId]);
+  const numbers = new Map(attempts.map(attempt => [attempt.attempt_id, attempt.number]));
+  const values = latest(path.points);
+  const shown = numbers.get(attemptId);
+  const tiles: [string, string | null, number | null][] = [
+    ['Training loss', values.loss && formatValue(values.loss.value), values.loss?.step ?? null],
+    ['Evaluation loss', values.evalLoss && formatValue(values.evalLoss.value), values.evalLoss?.step ?? null],
+    ['Learning rate', values.learningRate && formatValue(values.learningRate.value), values.learningRate?.step ?? null],
+    ['Peak GPU memory', values.peakVramMib && memory(values.peakVramMib.value), values.peakVramMib?.step ?? null],
+  ];
+  return (
+    <section className="panel measurements" aria-labelledby="measurements-heading">
+      <div className="section-heading">
+        <div>
+          <h2 id="measurements-heading">Training</h2>
+          <p>{shown === undefined ? 'Loading attempts…' : path.segments.length > 1
+            ? `The steps that led to attempt ${shown}, including the earlier attempts it continued`
+            : `Attempt ${shown}`}</p>
+        </div>
+      </div>
+      {(outdated.events || outdated.attempts) && <p className="notice">These measurements may be out of date.</p>}
+      {path.problem && <p className="notice">{path.problem}</p>}
+      {path.points.length ? (
+        <>
+          <dl className="stat-tiles">
+            {tiles.map(([name, value, step]) => (
+              <div key={name}><dt>{name}</dt><dd>{value ?? '—'}</dd>{step !== null && <small>Step {step}</small>}</div>
+            ))}
+          </dl>
+          <LossChart path={path} numbers={numbers} />
+        </>
+      ) : <p className="rows-empty">No measurements yet.</p>}
+    </section>
   );
 }
 

@@ -30,9 +30,12 @@ function App() {
     return () => window.removeEventListener('hashchange', navigate);
   }, []);
 
+  const runRoute = parseRunRoute(route);
+  // Changing a run's tab keeps the page where it is. Opening another page or run starts at the top.
+  const page = runRoute?.page === 'run' ? `run:${runRoute.runId}` : route;
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, [route]);
+  }, [page]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,7 +65,6 @@ function App() {
     };
   }, []);
 
-  const runRoute = parseRunRoute(route);
   const version = parseVersionPath(route);
   const importing = route === importPath;
   return (
@@ -84,7 +86,7 @@ function App() {
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} runId={runRoute.runId} />
+          {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} runId={runRoute.runId} tab={runRoute.tab} />
             : runRoute?.page === 'list' ? <Runs client={runClient} />
             : runRoute ? <RunNotFound message="This page doesn’t exist." />
             : importing ? <ImportDataset client={client} />

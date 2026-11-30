@@ -2,27 +2,32 @@ import type { JobRun, RunAttempt, RunEvent } from '../api/generated/runs';
 
 export type RunState = JobRun['state'];
 export type Tone = 'good' | 'active' | 'warning' | 'bad' | 'neutral';
-export type RunRoute = { page: 'list' } | { page: 'run'; runId: string } | { page: 'not-found' };
+export const runTabs = ['overview', 'settings', 'checkpoints', 'model'] as const;
+export type RunTab = typeof runTabs[number];
+export type RunRoute = { page: 'list' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
 
 // ==================== Routes ====================
 
 export const runsPath = '#/runs';
 
-export function runPath(runId: string) {
-  return `${runsPath}/${encodeURIComponent(runId)}`;
+/** Overview has no tab name, so a run's own link opens it. */
+export function runPath(runId: string, tab: RunTab = 'overview') {
+  return `${runsPath}/${encodeURIComponent(runId)}${tab === 'overview' ? '' : `/${tab}`}`;
 }
 
-/** Null for pages that aren't about runs. Anything unknown under #/runs is "not found", never another run. */
+const isTab = (name: string): name is Exclude<RunTab, 'overview'> => name !== 'overview' && runTabs.some(tab => tab === name);
+
+/** Null for pages that aren't about runs. Anything unknown under #/runs is "not found", never another run or tab. */
 export function parseRunRoute(hash: string): RunRoute | null {
   if (hash === runsPath || hash === `${runsPath}/`) return { page: 'list' };
   if (!hash.startsWith(`${runsPath}/`)) return null;
-  const parts = hash.slice(runsPath.length + 1).split('/');
+  const [id, tab, ...rest] = hash.slice(runsPath.length + 1).split('/');
   // "new" is reserved for starting a run.
-  if (parts.length !== 1 || !parts[0] || parts[0] === 'new') return { page: 'not-found' };
+  if (!id || id === 'new' || rest.length || (tab !== undefined && !isTab(tab))) return { page: 'not-found' };
   try {
-    const runId = decodeURIComponent(parts[0]);
+    const runId = decodeURIComponent(id);
     // Browsers remove these from request paths, so they would request something else.
-    return runId === '.' || runId === '..' ? { page: 'not-found' } : { page: 'run', runId };
+    return runId === '.' || runId === '..' ? { page: 'not-found' } : { page: 'run', runId, tab: tab ?? 'overview' };
   } catch {
     return { page: 'not-found' };
   }

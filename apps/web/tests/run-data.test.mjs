@@ -17,7 +17,7 @@ class Controller {
   mostActive = 0;
 
   constructor(data = {}) {
-    Object.assign(this, { runs: [], run: null, events: [], attempts: [], checkpoints: [] }, data);
+    Object.assign(this, { runs: [], run: null, events: [], attempts: [], checkpoints: [], reports: {}, artifact: null }, data);
   }
 
   /** Replace responses to matching requests. `times` is how many to replace. */
@@ -51,6 +51,11 @@ class Controller {
     const limit = Math.min(Number(url.searchParams.get('limit') ?? 50), this.pageSize);
     if (url.pathname === '/api/runs') return this.page('runs', this.runs, url, limit);
     if (!this.run) return failure(404, 'run_not_found')();
+    const [, , , , , attemptId, report] = url.pathname.split('/');
+    if (report === 'preflight') {
+      return this.reports[attemptId] ? Response.json(this.reports[attemptId]) : failure(404, 'preflight_not_found')();
+    }
+    if (part === 'artifact') return this.artifact && this.run.artifact ? Response.json(this.artifact) : failure(404, 'artifact_not_found')();
     if (part === 'attempts') return this.page('attempts', this.attempts, url, limit);
     if (part === 'checkpoints') return this.page('checkpoints', this.checkpoints, url, limit);
     if (part === null) return Response.json(this.run);
@@ -74,15 +79,20 @@ function gpuController(label, last) {
   const saved = gpuRun(label);
   const controller = new Controller({
     run: saved.run, events: saved.events, attempts: saved.attempts.toReversed(), checkpoints: saved.checkpoints,
+    reports: saved.reports, artifact: saved.model,
   });
   const upTo = sequence => {
     controller.events = saved.events.slice(0, sequence);
     const changes = controller.events.filter(event => event.payload.type === 'state_changed');
     const state = changes.at(-1).payload.to_state;
+    const attempt = saved.attempts.find(attempt => attempt.attempt_id === changes.at(-1).attempt_id);
     const live = !['succeeded', 'failed', 'cancelled', 'interrupted'].includes(state);
     controller.run = {
-      ...saved.run, state, last_sequence: sequence, attempt_id: changes.at(-1).attempt_id, worker_active: live,
+      ...saved.run, state, last_sequence: sequence, attempt_id: attempt.attempt_id, attempt_number: attempt.number,
+      worker_active: live,
       error: changes.at(-1).payload.error ?? null,
+      // The model is saved with the run once its event has been added.
+      artifact: controller.events.findLast(event => event.payload.type === 'artifact_ready')?.payload.manifest ?? null,
     };
   };
   upTo(last ?? saved.events.length);
@@ -288,20 +298,24 @@ test('an old page of events is replaced in the same refresh', async t => {
   for (const update of watcher.updates) assert.deepEqual(sequences(update.events), range(1, update.events.length));
 });
 
-test('if the history gets shorter, all of it is replaced at once', async t => {
-  const { watchRun } = await setup(t);
-  const { controller, saved, upTo } = gpuController('g5');
-  controller.pageSize = 10;
-  const watcher = watchRun(controller);
-  assertComplete(await watcher.idle(), saved);
-  // For example, the controller's data was restored from an older backup.
-  upTo(30);
-  controller.events = controller.events.map(event => ({ ...event, at: '2020-01-01T00:00:00Z' }));
-  const start = watcher.updates.length;
-  const after = await watcher.next();
-  assert.deepEqual(after.events, controller.events);
-  for (const update of watcher.updates.slice(start)) assert([saved.events.length, 30].includes(update.events.length));
-});
+for (const [name, last] of [['back to an earlier attempt', 30], ['within the same attempt', -20]]) {
+  test(`if the history gets shorter, all of it is replaced at once (${name})`, async t => {
+    const { watchRun } = await setup(t);
+    const { controller, saved, upTo } = gpuController('g5');
+    controller.pageSize = 10;
+    const watcher = watchRun(controller);
+    assertComplete(await watcher.idle(), saved);
+    // For example, the controller's data was restored from an older backup.
+    const kept = last > 0 ? last : saved.events.length + last;
+    upTo(kept);
+    assert.equal(controller.run.attempt_number === saved.run.attempt_number, last < 0);
+    controller.events = controller.events.map(event => ({ ...event, at: '2020-01-01T00:00:00Z' }));
+    const start = watcher.updates.length;
+    const after = await watcher.next();
+    assert.deepEqual(after.events, controller.events);
+    for (const update of watcher.updates.slice(start)) assert([saved.events.length, kept].includes(update.events.length));
+  });
+}
 
 /** Replace every event after `shared`, as if the data was restored from a backup and the run then continued. */
 function restore(controller, shared, attemptId) {
@@ -309,10 +323,22 @@ function restore(controller, shared, attemptId) {
     : { ...event, at: '2030-01-01T00:00:00Z', attempt_id: attemptId ?? event.attempt_id }));
 }
 
+/** Give attempt `number` a new ID everywhere, with its own report and model, as a restored history would. */
+function replaceAttempt(controller, number, attemptId) {
+  const old = controller.attempts.find(attempt => attempt.number === number).attempt_id;
+  controller.attempts = controller.attempts.map(attempt => (attempt.number === number ? { ...attempt, attempt_id: attemptId } : attempt));
+  if (controller.reports[old]) controller.reports = { ...controller.reports, [attemptId]: { ...controller.reports[old], attempt_id: attemptId } };
+  if (controller.artifact?.attempt_id === old) {
+    controller.artifact = { ...controller.artifact, attempt_id: attemptId };
+    controller.run = { ...controller.run, artifact: { ...controller.run.artifact, sha256: `restored-${attemptId}` } };
+  }
+}
+
 const isPartOf = (events, history) => JSON.stringify(events) === JSON.stringify(history.slice(0, events.length));
 
 const replacedRuns = {
-  'another attempt': ({ run }) => ({ ...run, attempt_id: 'restored' }),
+  // A higher attempt number would be an ordinary retry, if the history had grown.
+  'another attempt': ({ run }) => ({ ...run, attempt_id: 'restored', attempt_number: run.attempt_number + 1 }),
   'another state': ({ run }) => ({ ...run, state: 'finalizing' }),
   'another update time': ({ run }) => ({ ...run, updated_at: '2030-01-01T00:00:00Z' }),
 };
@@ -325,20 +351,20 @@ for (const [name, change] of Object.entries(replacedRuns)) {
     const retry = saved.events.findIndex(event => event.payload.from_state === 'interrupted');
     controller.run = change(controller);
     restore(controller, retry, controller.run.attempt_id);
-    controller.attempts = controller.attempts.map(attempt => (
-      attempt.number === 2 ? { ...attempt, attempt_id: controller.run.attempt_id } : attempt));
+    replaceAttempt(controller, 2, controller.run.attempt_id);
     const start = watcher.updates.length;
 
     // Nothing else loads at first. Everything from the old history stays, and is marked as out of date.
-    controller.replace(/events|attempts|checkpoints/, offline, 3);
+    controller.replace(/events|attempts\?|checkpoints|preflight|artifact/, offline, 5);
     const during = await watcher.next();
-    assert.deepEqual(during.events, saved.events);
-    assert.deepEqual(Object.keys(during.outdated).sort(), ['attempts', 'checkpoints', 'events']);
+    assert.deepEqual([during.events, during.reports, during.artifact], [saved.events, saved.reports, saved.model]);
+    assert.deepEqual(Object.keys(during.outdated).sort(), ['artifact', 'attempts', 'checkpoints', 'events', 'reports']);
     assert.equal(watcher.delays.at(-1), 2000);
 
     const after = await watcher.next();
     assertComplete(after, controller);
     assert.equal(after.attempts.at(-1).attempt_id, controller.run.attempt_id);
+    assert.deepEqual([after.reports[controller.run.attempt_id], after.artifact], [controller.reports[controller.run.attempt_id], controller.artifact]);
     // The old activity is never shown as current beside the new run, not even at first.
     for (const update of watcher.updates.slice(start)) {
       if (!isPartOf(update.events, controller.events)) assert(update.outdated.events);
@@ -359,6 +385,26 @@ test('a replaced history with more events is never added to the old one', async 
   for (const { events } of watcher.updates) assert(isPartOf(events, old) || isPartOf(events, controller.events));
   // The old activity is marked as out of date while the new copy loads.
   assert(watcher.updates.some(({ events, outdated }) => events.length === 60 && outdated.events && outdated.attempts));
+});
+
+test('a replacement attempt with more events marks old activity stale immediately', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g5', 60);
+  const watcher = watchRun(controller);
+  const before = await watcher.idle();
+  upTo(saved.events.length);
+  const retry = saved.events.findIndex(event => event.payload.from_state === 'interrupted');
+  controller.run = { ...controller.run, attempt_id: 'restored' };
+  restore(controller, retry, controller.run.attempt_id);
+  replaceAttempt(controller, controller.run.attempt_number, controller.run.attempt_id);
+  assert.equal(controller.run.attempt_number, before.run.attempt_number);
+  const start = watcher.updates.length;
+
+  assertComplete(await watcher.next(), controller);
+  const first = watcher.updates[start];
+  assert.equal(first.run.attempt_id, 'restored');
+  assert.deepEqual(first.events, before.events);
+  assert.deepEqual(Object.keys(first.outdated).sort(), ['artifact', 'attempts', 'checkpoints', 'events', 'reports']);
 });
 
 test('a history that changes between pages is never mixed', async t => {
@@ -396,7 +442,7 @@ for (const part of ['attempts', 'checkpoints']) {
   test(`${part} that fail to load are tried again, even if there are no new events`, async t => {
     const { watchRun } = await setup(t);
     const { controller, saved } = gpuController('g8');
-    const pattern = new RegExp(`/${part}`);
+    const pattern = new RegExp(`/${part}\\?`);
     controller.replace(pattern, failure(503, 'run_storage_unavailable', 'Run storage is unavailable.'));
     controller.replace(pattern, offline);
     controller.replace(pattern, () => new Response('', { status: 200 }));
@@ -431,7 +477,7 @@ test('attempts and checkpoints load again after a retry, a checkpoint, or a work
     change();
     controller.requests = [];
     await watcher.next();
-    return [controller.count(/attempts/), controller.count(/checkpoints/)];
+    return [controller.count(/attempts\?/), controller.count(/checkpoints/)];
   };
   // This event is only a metric.
   assert.equal(saved.events[checkpoint - 1].payload.type, 'metric');
@@ -441,6 +487,83 @@ test('attempts and checkpoints load again after a retry, a checkpoint, or a work
   assert.deepEqual(await reloads(() => {}), [0, 0]);
   // Nothing is added to the history when a worker's exit is confirmed.
   assert.deepEqual(await reloads(() => { controller.run = { ...controller.run, worker_active: false }; }), [1, 1]);
+});
+
+test('reports and the model load once, as each one is saved', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g5');
+  const [first, second] = saved.attempts;
+  const ready = type => saved.events.findLastIndex(event => event.payload.type === type) + 1;
+  // The first attempt has finished its checks, but the second hasn't started them.
+  upTo(saved.events.findIndex(event => event.attempt_id === second.attempt_id));
+  const watcher = watchRun(controller);
+  const early = await watcher.idle();
+  assert.deepEqual([Object.keys(early.reports), early.artifact, early.outdated], [[first.attempt_id], null, {}]);
+
+  upTo(ready('preflight_completed'));
+  controller.requests = [];
+  const checked = await watcher.next();
+  assert.deepEqual(checked.reports, saved.reports);
+  assert.deepEqual(controller.requests.filter(name => name.includes('preflight')), [`/api/runs/${saved.run.run_id}/attempts/${second.attempt_id}/preflight`]);
+  upTo(ready('artifact_ready'));
+  assert.deepEqual((await watcher.next()).artifact, saved.model);
+  upTo(saved.events.length);
+  controller.requests = [];
+  assertComplete(await watcher.next(), saved);
+  await watcher.next();
+  assert.equal(controller.count(/preflight|artifact/), 0);
+});
+
+test('reports and the model that fail to load are tried again, even without new events', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved } = gpuController('g8');
+  controller.replace(/preflight/, failure(503, 'run_storage_unavailable', 'Run storage is unavailable.'));
+  controller.replace(/artifact/, offline);
+  const watcher = watchRun(controller);
+  const first = await watcher.idle();
+  assert.deepEqual(first.outdated, {
+    reports: { offline: false, message: 'Run storage is unavailable.' },
+    artifact: { offline: true, message: 'Could not reach the local controller. Start it or wait for it to reconnect, then retry.' },
+  });
+  assert.deepEqual([first.reports, first.artifact, first.events.length], [{}, null, saved.events.length]);
+  assert.equal(watcher.delays.at(-1), 2000);
+  const recovered = await watcher.next();
+  assert.deepEqual([recovered.reports, recovered.artifact, recovered.outdated], [saved.reports, saved.model, {}]);
+});
+
+test('a report or model from another run or attempt is never shown', async t => {
+  const { watchRun } = await setup(t);
+  for (const [name, change] of Object.entries({
+    'report from another attempt': controller => {
+      const [id] = Object.keys(controller.reports);
+      controller.reports = { ...controller.reports, [id]: { ...controller.reports[id], attempt_id: 'other' } };
+    },
+    'report from another run': controller => {
+      controller.reports = Object.fromEntries(Object.entries(controller.reports).map(([id, report]) => [id, { ...report, run_id: 'other' }]));
+    },
+    'model from another run': controller => { controller.artifact = { ...controller.artifact, run_id: 'other' }; },
+    'model from an earlier attempt': controller => { controller.artifact = { ...controller.artifact, attempt_id: controller.attempts.at(-1).attempt_id }; },
+    'missing model': controller => { controller.artifact = null; },
+  })) {
+    const { controller } = gpuController('g8');
+    change(controller);
+    const snapshot = await watchRun(controller).idle();
+    const part = name.startsWith('report') ? 'reports' : 'artifact';
+    assert(snapshot.outdated[part], name);
+    if (part === 'artifact') assert.equal(snapshot.artifact, null, name);
+    else assert(Object.values(snapshot.reports).every(report => report.run_id === controller.run.run_id && report.attempt_id !== 'other'), name);
+  }
+});
+
+test('the model is removed if the run no longer has one', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g3');
+  const watcher = watchRun(controller);
+  assert.deepEqual((await watcher.idle()).artifact, saved.model);
+  // For example, older data was restored.
+  upTo(saved.events.findIndex(event => event.payload.type === 'artifact_ready'));
+  const after = await watcher.next();
+  assert.deepEqual([after.artifact, after.outdated], [null, {}]);
 });
 
 test('a missing run is never shown as current, and loads fully if it comes back', async t => {
@@ -546,7 +669,7 @@ test('refreshes never overlap, and waking during one causes exactly one more', a
 
 test('a late response from another run is never shown', async t => {
   const { watchRun } = await setup(t);
-  for (const pattern of [/runs\/[^/]+$/, /events/, /attempts/, /checkpoints/]) {
+  for (const pattern of [/runs\/[^/]+$/, /events/, /attempts\?/, /checkpoints/, /preflight/, /artifact/]) {
     const { controller } = gpuController('g3');
     const held = Promise.withResolvers();
     const started = Promise.withResolvers();
