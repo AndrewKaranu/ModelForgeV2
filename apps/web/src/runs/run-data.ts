@@ -168,7 +168,6 @@ export function watchRun(
   let checkpointsDue = true;
   let reloadEvents = false;
   // Reports and artifacts never change once saved, so each one is loaded once.
-  let loadedReports = new Set<string>();
   let loadedArtifact: string | null = null;
 
   async function refresh(signal: AbortSignal) {
@@ -186,7 +185,6 @@ export function watchRun(
     const startReload = (): Partial<RunSnapshot> => {
       const problem = { offline: false, message: 'This run’s history changed. Loading it again.' };
       reloadEvents = attemptsDue = checkpointsDue = true;
-      loadedReports = new Set();
       loadedArtifact = null;
       return { outdated: { events: problem, attempts: problem, checkpoints: problem, reports: problem, artifact: problem } };
     };
@@ -239,7 +237,8 @@ export function watchRun(
           await readEvents(undefined, last, page => events.push(...page));
           reloadEvents = false;
           attemptsDue = checkpointsDue = true;
-          publish({ events });
+          // Reports from the old history may have different outcomes, even for the same attempt ID.
+          publish({ events, reports: {} });
         }
         publish({ eventsLoaded: true, ...setOutdated('events') });
       } catch (error) {
@@ -286,23 +285,22 @@ export function watchRun(
     async function loadReports() {
       const fallback = 'Some check results could not be loaded.';
       const due = new Set(snapshot.events.flatMap(event => (
-        event.payload.type === 'preflight_completed' && !loadedReports.has(event.attempt_id) ? [event.attempt_id] : [])));
-      try {
-        for (const attemptId of due) {
+        event.payload.type === 'preflight_completed' && !Object.hasOwn(snapshot.reports, event.attempt_id)
+          ? [event.attempt_id] : [])));
+      let problem: Problem | undefined;
+      for (const attemptId of due) {
+        try {
           const report = await request(signal, fallback, signal => (
             getRunAttemptPreflight({ client, signal, path: { run_id: runId, attempt_id: attemptId } })
           ));
           if (report.run_id !== runId || report.attempt_id !== attemptId) throw new WrongHistory();
-          // Show each report as it loads, so a later failure can't lose it.
           publish({ reports: { ...snapshot.reports, [attemptId]: report } });
-          if (signal.aborted) return;
-          loadedReports.add(attemptId);
+        } catch (error) {
+          problem ??= problemFrom(error, fallback);
         }
-        // Every report is loaded, including when a restored history has none to load.
-        if (snapshot.outdated.reports) publish(setOutdated('reports'));
-      } catch (error) {
-        publish(setOutdated('reports', problemFrom(error, fallback)));
+        if (signal.aborted) return;
       }
+      if (problem || snapshot.outdated.reports) publish(setOutdated('reports', problem));
     }
 
     async function loadArtifact(run: JobRun) {
@@ -337,7 +335,6 @@ export function watchRun(
         // back, load all of it again.
         attemptsDue = checkpointsDue = true;
         reloadEvents = false;
-        loadedReports = new Set();
         loadedArtifact = null;
         publish({ ...emptyRun, missing: true });
       } else {
@@ -357,7 +354,7 @@ export function watchRun(
     await loadEvents(run.last_sequence);
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();
-    if (!signal.aborted) await loadReports();
+    if (!reloadEvents && !signal.aborted) await loadReports();
     if (!signal.aborted) await loadArtifact(run);
   }
 
