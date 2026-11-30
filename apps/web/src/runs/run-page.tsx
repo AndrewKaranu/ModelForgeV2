@@ -1,0 +1,218 @@
+import { useEffect, useRef, useState } from 'react';
+import type { JobRun } from '../api/generated/runs';
+import type { Client } from '../api/generated/runs/client';
+import { wakeOnReturn } from '../polling';
+import type { Polling } from '../polling';
+import { emptyRun, watchRun } from './run-data';
+import type { RunSnapshot } from './run-data';
+import { activity, attemptState, nextStep, progress, runName, runPath, runsPath, stages, stateStatus, workerStatus } from './run-ui';
+import type { Activity, StageStatus } from './run-ui';
+import { RunNotFound } from './runs';
+import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
+
+const activityPage = 100;
+const longText = 160;
+
+/** Use the run's ID as this component's key, so another run never starts with this one's data. */
+export function RunPage({ client, runId }: { client: Client; runId: string }) {
+  const [snapshot, setSnapshot] = useState(emptyRun);
+  // Null follows the current attempt, so it moves to a new one after a retry.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const polling = useRef<Polling | null>(null);
+
+  useEffect(() => {
+    const current = watchRun(client, runId, setSnapshot);
+    polling.current = current;
+    const stopListening = wakeOnReturn(current);
+    return () => {
+      stopListening();
+      current.stop();
+    };
+  }, [client, runId]);
+
+  const { run, missing, problem, loadedAt } = snapshot;
+  if (missing) return <RunNotFound message="This controller doesn’t have this run." />;
+  if (!run || loadedAt === null) {
+    return (
+      <>
+        <a className="back-link" href={runsPath}>← Runs</a>
+        <div className="page-heading"><div><h1>Run</h1><p><code>{runId}</code></p></div></div>
+        {problem ? <LoadProblem problem={problem} onRetry={() => polling.current?.wake()} />
+          : <p className="list-status" role="status">Loading run…</p>}
+      </>
+    );
+  }
+
+  const earlier = snapshot.attempts.find(attempt => attempt.attempt_id === chosen && chosen !== run.attempt_id) ?? null;
+  const attemptId = earlier?.attempt_id ?? run.attempt_id;
+  return (
+    <>
+      <a className="back-link" href={runsPath}>← Runs</a>
+      <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} />
+      {earlier && (
+        <p className="notice">
+          Showing attempt {earlier.number}. The run is on attempt {run.attempt_number}.
+          <button className="text-button" onClick={() => setChosen(null)}>Show the current attempt</button>
+        </p>
+      )}
+      <div className="run-layout">
+        <div className="run-side">
+          <StageList snapshot={snapshot} run={run} attemptId={attemptId} number={earlier?.number ?? run.attempt_number} />
+          <AttemptList snapshot={snapshot} run={run} attemptId={attemptId} onChoose={setChosen} />
+        </div>
+        <div className="run-main">
+          <nav className="run-tabs" aria-label="Run details"><a href={runPath(runId)} aria-current="page">Overview</a></nav>
+          <ActivityList key={earlier?.attempt_id ?? 'all'} snapshot={snapshot} run={run} earlier={earlier?.attempt_id ?? null} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RunHeader({ run, snapshot, loadedAt }: { run: JobRun; snapshot: RunSnapshot; loadedAt: number }) {
+  const { problem } = snapshot;
+  const state = stateStatus(run.state, run.kind);
+  const worker = workerStatus(run);
+  const steps = progress(run, snapshot.events, snapshot.attempts);
+  const next = nextStep(run);
+  return (
+    <>
+      <div className="page-heading run-heading">
+        <div><h1>{runName(run)}</h1><p><code>{run.run_id}</code></p></div>
+      </div>
+      {/* Screen readers hear changes to these, but not every step. */}
+      <p className="visually-hidden" role="status">
+        {state.label}. {worker && `${worker.label}. `}{problem && (problem.offline ? 'Can’t reach the controller.' : problem.message)}
+      </p>
+      {problem && <OutdatedNotice problem={problem} loadedAt={loadedAt} />}
+      <dl className="panel run-summary">
+        <div>
+          <dt>{run.kind === 'sft' ? 'Training' : 'Test'}</dt>
+          <dd><Badge {...state} /> <span>Attempt {run.attempt_number}{steps && ` · ${steps}`}</span></dd>
+        </div>
+        {worker && (
+          <div>
+            <dt>{problem ? 'Last known worker status' : 'Worker'}</dt>
+            <dd>
+              <span className={`run-worker tone-${worker.tone}`}><i aria-hidden="true" />{worker.label}</span>
+              {worker.lastContact && <small>Last contact <Time at={worker.lastContact} /></small>}
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt>Last loaded</dt>
+          <dd><Time at={loadedAt} /></dd>
+        </div>
+      </dl>
+      {(run.error || next) && (
+        <section className={`panel run-outcome tone-${state.tone}`} aria-label={`Why the run is ${state.label.toLowerCase()}`}>
+          {run.error && <p>{run.error.message}</p>}
+          {next && <p><strong>{next}</strong></p>}
+        </section>
+      )}
+    </>
+  );
+}
+
+const stageStatuses: Record<StageStatus, { icon: string; label: string }> = {
+  complete: { icon: '✓', label: 'finished' },
+  current: { icon: '◐', label: 'in progress' },
+  stopped: { icon: '!', label: 'stopped here' },
+  pending: { icon: '○', label: 'not finished' },
+};
+
+function StageList({ run, snapshot, attemptId, number }: {
+  run: JobRun; snapshot: RunSnapshot; attemptId: string; number: number;
+}) {
+  return (
+    <section className="panel side-panel" aria-labelledby="stages-heading">
+      <h2 id="stages-heading">Stages <small>Attempt {number}</small></h2>
+      <ol className="stages">
+        {stages(run, snapshot.events, attemptId).map(stage => (
+          <li key={stage.state} className={`stage-${stage.status}`} aria-current={stage.status === 'current' ? 'step' : undefined}>
+            <span className="stage-icon" aria-hidden="true">{stageStatuses[stage.status].icon}</span>
+            {stage.label}
+            <span className="visually-hidden">, {stageStatuses[stage.status].label}</span>
+            {stage.status === 'stopped' && <small aria-hidden="true">Stopped here</small>}
+          </li>
+        ))}
+      </ol>
+      {!snapshot.eventsLoaded && !snapshot.outdated.events && <p className="side-note">Loading history…</p>}
+    </section>
+  );
+}
+
+function AttemptList({ run, snapshot, attemptId, onChoose }: {
+  run: JobRun; snapshot: RunSnapshot; attemptId: string; onChoose: (attemptId: string | null) => void;
+}) {
+  const { attempts, attemptsLoaded, events, eventsLoaded, outdated } = snapshot;
+  return (
+    <section className="panel side-panel" aria-labelledby="attempts-heading">
+      <h2 id="attempts-heading">Attempts</h2>
+      <ul className="attempts">
+        {[...attempts].reverse().map(attempt => {
+          const current = attempt.attempt_id === run.attempt_id;
+          const state = attemptState(run, events, attempt.attempt_id);
+          return (
+            <li key={attempt.attempt_id}>
+              <button aria-pressed={attempt.attempt_id === attemptId} onClick={() => onChoose(current ? null : attempt.attempt_id)}>
+                <span>Attempt {attempt.number}{current && ' (current)'}</span>
+                <small>{state ? stateStatus(state, run.kind).label : eventsLoaded ? 'Unknown' : 'Loading…'}</small>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {outdated.attempts ? <p className="side-note">{outdated.attempts.message} This list may be out of date.</p>
+        : !attempts.length && <p className="side-note">{attemptsLoaded ? 'No attempts found.' : 'Loading attempts…'}</p>}
+    </section>
+  );
+}
+
+function ActivityList({ run, snapshot, earlier }: { run: JobRun; snapshot: RunSnapshot; earlier: string | null }) {
+  const [shown, setShown] = useState(activityPage);
+  const { attempts, events, eventsLoaded, outdated } = snapshot;
+  const items = activity(events, run.kind, earlier);
+  const numbers = new Map(attempts.map(attempt => [attempt.attempt_id, attempt.number]));
+  return (
+    <section className="panel activity-panel" aria-labelledby="activity-heading">
+      <div className="section-heading">
+        <div>
+          <h2 id="activity-heading">Activity</h2>
+          <p>{earlier ? `Attempt ${numbers.get(earlier)}` : 'All attempts'}, newest first</p>
+        </div>
+      </div>
+      {outdated.events && <p className="notice">{outdated.events.message} This list may be out of date.</p>}
+      <ol className="activity" aria-label="Activity, newest first">
+        {items.slice(0, shown).map(item => (
+          <ActivityItem key={item.sequence} item={item} attempt={attempts.length > 1 ? numbers.get(item.attemptId) : undefined} />
+        ))}
+      </ol>
+      {!items.length && eventsLoaded && <p className="rows-empty">No activity yet.</p>}
+      {!eventsLoaded && !outdated.events && <p className="list-status" role="status">Loading activity…</p>}
+      {items.length > shown && (
+        <button className="button button-secondary load-more" onClick={() => setShown(shown + activityPage)}>
+          Show older activity
+        </button>
+      )}
+    </section>
+  );
+}
+
+function ActivityItem({ item, attempt }: { item: Activity; attempt: number | undefined }) {
+  return (
+    <li className={`tone-${item.tone}`}>
+      <i aria-hidden="true" />
+      <div>
+        {item.title.length > longText ? (
+          <details>
+            <summary>{item.title.slice(0, longText)}…</summary>
+            <p>{item.title}</p>
+          </details>
+        ) : <p className="activity-title">{item.title}</p>}
+        {item.details.map((detail, index) => <p key={index}>{detail}</p>)}
+        <small><Time at={item.at} />{attempt !== undefined && ` · Attempt ${attempt}`}</small>
+      </div>
+    </li>
+  );
+}
