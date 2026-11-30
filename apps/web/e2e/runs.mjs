@@ -907,7 +907,7 @@ test('closing the panel during a cancel doesn’t lose the keyboard’s place', 
 
 test('a press only confirms what the button said and allowed when the press started', { timeout: 60000 }, async t => {
   const { origin, open, errors } = await start(t);
-  for (const way of ['Space', 'mouse']) {
+  for (const way of ['Space', 'mouse', 'Space with Shift', 'Space with Enter', 'mouse with another pointer']) {
     const page = await open();
     const { saved } = await serveSaved(page, 'g8', interruptedG8);
     let posts = 0;
@@ -924,19 +924,27 @@ test('a press only confirms what the button said and allowed when the press star
     await page.getByRole('button', { name: 'Retry run' }).click();
     const loading = page.getByRole('button', { name: 'Start attempt 2', exact: true });
     assert.equal(await loading.getAttribute('aria-disabled'), 'true');
-    if (way === 'Space') {
+    if (way.startsWith('Space')) {
       await loading.focus();
       await page.keyboard.down('Space');
+      // Pressing another key doesn't end this press.
+      if (way !== 'Space') await page.keyboard.press(way.slice('Space with '.length));
+      await delay(50);
     } else {
       const box = await loading.boundingBox();
       await page.mouse.move(box.x + 10, box.y + box.height / 2);
       await page.mouse.down();
+      // Neither does another pointer.
+      if (way !== 'mouse') {
+        await page.locator('body').dispatchEvent('pointerup', { pointerId: 99, pointerType: 'touch' });
+        await page.locator('body').dispatchEvent('pointercancel', { pointerId: 99, pointerType: 'touch' });
+      }
     }
     // The button becomes available, and says something else, during the press.
     held.resolve();
     const ready = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
     await ready.waitFor();
-    if (way === 'Space') await page.keyboard.up('Space');
+    if (way.startsWith('Space')) await page.keyboard.up('Space');
     else {
       // The panel has grown, so follow the button.
       const box = await ready.boundingBox();
@@ -946,7 +954,7 @@ test('a press only confirms what the button said and allowed when the press star
     await delay(500);
     assert.equal(posts, 0, way);
     // A new press works, and so does a click without one, as from a screen reader.
-    if (way === 'Space') await ready.press('Space');
+    if (way.startsWith('Space')) await ready.press('Space');
     else await ready.evaluate(button => button.click());
     await page.getByText('Refused.', { exact: true }).waitFor();
     assert.equal(posts, 1, way);
@@ -987,12 +995,34 @@ test('a press only confirms the checkpoint that was chosen when it started, even
   await page.mouse.up();
   await page.getByText('Refused.', { exact: true }).waitFor();
   assert.deepEqual(posts, ['same-step']);
+
+  for (const way of ['a click without a pointer ID', 'a key pressed again as soon as it’s released']) {
+    await page.getByRole('button', { name: 'Retry run' }).click();
+    await confirm.waitFor();
+    const click = await confirm.evaluateHandle((button, isPointer) => {
+      if (isPointer) {
+        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 5, pointerType: 'touch' }));
+        // Some browsers send this instead of a PointerEvent.
+        return () => button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      }
+      for (const type of ['keydown', 'keyup', 'keydown']) {
+        button.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: ' ', code: 'Space' }));
+      }
+      return () => button.click();
+    }, way.includes('pointer'));
+    await delay(50);
+    await page.getByRole('radio').nth(1).check();
+    await click.evaluate(send => send());
+    await delay(300);
+    assert.deepEqual(posts, ['same-step'], way);
+    await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).click();
+  }
   assert.deepEqual(errors, []);
 });
 
 test('a press that’s abandoned never stops the next click, such as from a screen reader', { timeout: 60000 }, async t => {
   const { origin, open, errors } = await start(t);
-  for (const way of ['mouse', 'cancelled touch', 'Space']) {
+  for (const way of ['mouse', 'mouse, then a click with a pointer type', 'cancelled touch', 'Space']) {
     const page = await open();
     const { saved } = await serveSaved(page, 'g8', interruptedG8);
     const posts = [];
@@ -1004,15 +1034,15 @@ test('a press that’s abandoned never stops the next click, such as from a scre
     await page.getByRole('button', { name: 'Retry run' }).click();
     const confirm = page.getByRole('button', { name: /^Start attempt 2 from/ });
     await confirm.waitFor();
-    if (way === 'mouse') {
+    if (way.startsWith('mouse')) {
       const box = await confirm.boundingBox();
       await page.mouse.move(box.x + 10, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(1, 1);
       await page.mouse.up();
     } else if (way === 'cancelled touch') {
-      await confirm.dispatchEvent('pointerdown', { pointerType: 'touch' });
-      await confirm.dispatchEvent('pointercancel', { pointerType: 'touch' });
+      await confirm.dispatchEvent('pointerdown', { pointerId: 9, pointerType: 'touch' });
+      await confirm.dispatchEvent('pointercancel', { pointerId: 9, pointerType: 'touch' });
     } else {
       await confirm.focus();
       await page.keyboard.down('Space');
@@ -1022,8 +1052,10 @@ test('a press that’s abandoned never stops the next click, such as from a scre
     await delay(100);
     assert.deepEqual(posts, [], way);
     await page.getByRole('radio', { name: /^The beginning/ }).check();
-    await confirm.evaluate(button => button.click());
-    await page.getByText('Refused.', { exact: true }).waitFor();
+    await confirm.evaluate((button, pointer) => button.dispatchEvent(new PointerEvent('click', {
+      bubbles: true, cancelable: true, ...pointer,
+    })), way === 'mouse' || way === 'Space' ? {} : { detail: 1, pointerType: 'mouse' });
+    await page.getByText('Refused.', { exact: true }).waitFor({ timeout: 5000 });
     assert.deepEqual(posts, ['beginning'], way);
     await page.close();
   }

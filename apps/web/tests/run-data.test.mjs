@@ -379,6 +379,10 @@ for (const [name, change] of Object.entries(replacedRuns)) {
     controller.run = change(controller);
     restore(controller, retry, controller.run.attempt_id);
     replaceAttempt(controller, 2, controller.run.attempt_id);
+    // Its last state change always has the run's state.
+    const last = controller.events.findLastIndex(event => event.payload.type === 'state_changed');
+    const { payload } = controller.events[last];
+    controller.events = controller.events.with(last, { ...controller.events[last], payload: { ...payload, to_state: controller.run.state } });
     const start = watcher.updates.length;
 
     // Nothing else loads at first. Everything from the old history stays, and is marked as out of date.
@@ -1322,6 +1326,8 @@ test('a run from before a restored backup is only paired with activity that says
   assert.deepEqual([mixed.run.state, mixed.events.length, mixed.confirmable], ['running', 20, null]);
   // It's loaded again soon. Then they agree.
   assert.equal(watcher.delays.at(-1), 2000);
+  // Until then, the activity says that it may be out of date, and a retry can't be chosen.
+  assert.deepEqual([Boolean(mixed.outdated.events), mixed.detailsReady], [true, false]);
   const { run, events, confirmable } = await watcher.next();
   assert.deepEqual([run.state, confirmable], ['interrupted', { run, event: events.at(-1) }]);
 
@@ -1369,6 +1375,47 @@ test('a run from before a restored backup is only paired with activity that says
   // Event 15 is in both histories, so cancelling still does what that page said. Event 17 from the old one is refused.
   assert.equal(controller.refuse('cancel', expected(old)), null);
   assert.equal(controller.refuse('cancel', expected({ event: gpuRun('g8').events[16] })), 'run_changed');
+});
+
+test('activity that doesn’t agree with its run is loaded again, even if the run stays the same', async t => {
+  const { watchRun } = await setup(t);
+  const { controller } = interrupted();
+  // One answer is from another history, and then the first one is put back.
+  controller.replace(/events/, async respond => {
+    const page = await respond().json();
+    const last = page.events.at(-1);
+    const error = { ...last.payload.error, message: 'Another error.' };
+    return Response.json({ ...page, events: page.events.with(-1, { ...last, payload: { ...last.payload, error } }) });
+  });
+  const watcher = watchRun(controller);
+  assert.equal((await watcher.idle()).confirmable, null);
+  const { confirmable, outdated, detailsReady } = await watcher.next();
+  assert.deepEqual([confirmable?.event, outdated, detailsReady], [controller.events.at(-1), {}, true]);
+});
+
+test('after leaving and coming back, the new page checks a request as soon as its reply arrives', async t => {
+  const { client, watchRun } = await setup(t);
+  const { controller } = interrupted();
+  const shared = client(controller);
+  const runId = controller.run.run_id;
+  const first = watchRun(controller, runId, shared);
+  await first.idle();
+  const held = Promise.withResolvers();
+  controller.replace(/retry$/, async respond => {
+    await held.promise;
+    return respond();
+  });
+  first.polling.retry(shown(first), fromStart);
+  await until(() => controller.count(/^POST/) === 1);
+  first.polling.stop();
+  const second = watchRun(controller, runId, shared);
+  assert.equal((await second.idle()).action.status, 'sending');
+  // Without waiting the usual 10 seconds.
+  assert.equal(second.delays.at(-1), 10000);
+  second.expect();
+  held.resolve();
+  await until(() => second.updates.at(-1).run.attempt_number === 2);
+  assert.equal((await second.idle()).action, null);
 });
 
 test('while new activity loads, the last pair that agreed can still be used', async t => {
@@ -1650,6 +1697,7 @@ test('after a lost retry reply, an ended run is never said to have another attem
     const { run, action } = await watcher.idle();
     assert.equal(run.state, 'cancelled');
     assert.equal(action.message, `The reply to your retry was lost. When last checked, the run had ended on attempt ${saved ? 2 : 1}. Its state is “Cancelled”.`);
+    assert.equal(action.uncertain, true);
   }
 });
 
@@ -1667,6 +1715,7 @@ test('after a lost cancel reply, an ended run is reported without saying why or 
   const { run, action } = await watcher.idle();
   assert.equal(run.state, 'succeeded');
   assert.equal(action.message, 'The reply to your cancel request was lost. When last checked, the run had ended. Its state is “Succeeded”.');
+  assert.equal(action.uncertain, true);
 });
 
 test('a retry reply only counts if it’s the next attempt of this run', async t => {

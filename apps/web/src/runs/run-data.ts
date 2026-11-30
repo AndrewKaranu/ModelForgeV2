@@ -265,7 +265,11 @@ type Pending = { kind: RunAction['kind']; answered: { reply: Reply; after: numbe
 const pendingRequests = new WeakMap<Client, Map<string, Pending>>();
 
 /** What to say about a finished request, and the attempt and state that it's about. */
-type Result = { kind: RunAction['kind']; message: string; attemptId: string; state: JobRun['state'] };
+type Result = {
+  kind: RunAction['kind']; message: string; attemptId: string; state: JobRun['state'];
+  /** The reply was lost, but the run has ended, so the request can't change it. */
+  uncertain: boolean;
+};
 
 /**
  * A request whose reply was lost. Its message is about the run request called `number`. Once the
@@ -278,6 +282,9 @@ type Lost = {
 
 /** Like unfinished requests, lost ones don't depend on the page. */
 const lostRequests = new WeakMap<Client, Map<string, Lost[]>>();
+
+/** Tells each open page for a run that a request has been answered. */
+const openPages = new WeakMap<Client, Map<string, Set<() => void>>>();
 
 /** Counts every request for a run, so requests from different pages can be put in order. */
 let runRequests = 0;
@@ -374,7 +381,8 @@ export function watchRun(
   let loadedArtifact: string | null = null;
   const pending = forClient(pendingRequests, client);
   const lost = forClient(lostRequests, client);
-  /** The last request's result, if it's certain. Refusing one request doesn't settle an earlier lost one. */
+  const pages = forClient(openPages, client);
+  /** The last request's result, if that request can't change anything else. Refusing it doesn't settle an earlier lost one. */
   let certain: Result | null = null;
   let stopped = false;
 
@@ -385,7 +393,7 @@ export function watchRun(
       const results = certain ? [certain, ...unknown] : unknown;
       return results.length ? {
         kind: results[0].kind, status: 'finished', message: results.map(result => result.message).join(' '),
-        warning: null, uncertain: unknown.length > 0,
+        warning: null, uncertain: unknown.length > 0 || Boolean(certain?.uncertain),
       } : null;
     }
     const { kind, answered } = current;
@@ -409,8 +417,13 @@ export function watchRun(
     showAction();
     const reply = await send();
     current.answered = { reply, after: runRequests };
+    // The user may have left this page and come back to a new one.
+    for (const update of pages.get(runId) ?? []) update();
+  }
+
+  function answered() {
     showAction();
-    if (!stopped) polling.wake();
+    polling.wake();
   }
 
   /** Finish a request, and update or remove old results, using a newly loaded run. `number` is when it was requested. */
@@ -438,10 +451,12 @@ export function watchRun(
           kind, message, number, result, couldApply, attemptId: run.attempt_id, settled: !couldApply(run),
         }]);
       } else if (message !== null) {
-        certain = { kind, message, attemptId: run.attempt_id, state: run.state };
+        certain = { kind, message, attemptId: run.attempt_id, state: run.state, uncertain: couldApply !== null };
       } else {
         // It worked, so an earlier request of the same kind no longer matters.
-        lost.set(runId, remaining.filter(item => item.kind !== kind));
+        const others = remaining.filter(item => item.kind !== kind);
+        if (others.length) lost.set(runId, others);
+        else lost.delete(runId);
       }
       // A refused retry can mean that a checkpoint was removed without any new events.
       attemptsDue = checkpointsDue = true;
@@ -639,9 +654,12 @@ export function watchRun(
       ...(previous && wasReplaced(previous, run) ? startReload() : {}),
     });
     await loadEvents(run.last_sequence);
-    // If they don't agree, they're loaded again soon. If some activity didn't load, keep the last
-    // pair that did. The controller checks that it's still right.
-    if (!reloadEvents && !snapshot.outdated.events) publish({ confirmable: confirmable(run, snapshot.events) });
+    // If they don't agree, one is from another history, so load all of it again. If some activity
+    // didn't load, keep the last pair that agreed. The controller checks that it's still right.
+    if (!reloadEvents && !snapshot.outdated.events) {
+      const pair = confirmable(run, snapshot.events);
+      publish(pair ? { confirmable: pair } : startReload());
+    }
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();
     const ready = !reloadEvents && !attemptsDue && !checkpointsDue && snapshot.events.length === run.last_sequence;
@@ -655,10 +673,13 @@ export function watchRun(
     const unfinished = !snapshot.run || snapshot.problem || !snapshot.confirmable || Object.keys(snapshot.outdated).length;
     return unfinished || (snapshot.run && isLive(snapshot.run)) ? liveDelay : idleDelay;
   }, wait);
+  pages.set(runId, (pages.get(runId) ?? new Set()).add(answered));
   return {
     ...polling,
     stop: () => {
       stopped = true;
+      pages.get(runId)?.delete(answered);
+      if (!pages.get(runId)?.size) pages.delete(runId);
       polling.stop();
     },
     cancel: shown => void act('cancel', () => sendCancel(client, shown)),

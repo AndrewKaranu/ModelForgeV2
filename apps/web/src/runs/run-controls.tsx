@@ -122,27 +122,61 @@ function Opener({ onButton, heading, className, expanded, disabled, onClick, chi
   );
 }
 
+/** What a confirm button would have done when a press started. Null means nothing. */
+type Press = { offer: string | null };
+
 /**
- * What a confirm button would have done when each kind of press started. Undefined means that
- * there's no press. A press that never becomes a click must not affect a later click.
+ * Remember each key and pointer that's pressing a button. They're separate, so one that ends never
+ * affects another that's still held. A press that never becomes a click must not affect a later one.
  */
-function usePresses() {
-  const presses = useRef<{ pointer?: string | null; key?: string | null }>({});
+function usePresses(button: RefObject<HTMLButtonElement | null>) {
+  // Keys are listed by their code, which doesn't change if Shift or Alt is also held.
+  const keys = useRef(new Map<string, Press>());
+  const pointers = useRef(new Map<number, Press>());
   useEffect(() => {
-    // A cancelled pointer never clicks, and neither does one that's released somewhere else. Every
-    // other click with a pointer starts its own press first.
-    const cancelled = () => { presses.current.pointer = undefined; };
-    // Releasing Space clicks straight after this event, so wait until that's done. This also hears
-    // the release if focus has moved.
-    const released = () => setTimeout(() => { presses.current.key = undefined; });
-    window.addEventListener('pointercancel', cancelled, true);
-    window.addEventListener('keyup', released, true);
-    return () => {
-      window.removeEventListener('pointercancel', cancelled, true);
-      window.removeEventListener('keyup', released, true);
+    // Releasing Space clicks straight after this event, so wait until that's done. By then, the same
+    // key could have started another press. This also hears the release if focus has moved.
+    const keyUp = ({ code }: globalThis.KeyboardEvent) => {
+      const press = keys.current.get(code);
+      setTimeout(() => { if (keys.current.get(code) === press) keys.current.delete(code); });
     };
-  }, []);
-  return presses;
+    // Neither of these clicks the button.
+    const cancelled = ({ pointerId }: PointerEvent) => { pointers.current.delete(pointerId); };
+    const pointerUp = (event: PointerEvent) => {
+      if (!button.current?.contains(event.target as Node)) cancelled(event);
+    };
+    window.addEventListener('keyup', keyUp, true);
+    window.addEventListener('pointercancel', cancelled, true);
+    window.addEventListener('pointerup', pointerUp, true);
+    return () => {
+      window.removeEventListener('keyup', keyUp, true);
+      window.removeEventListener('pointercancel', cancelled, true);
+      window.removeEventListener('pointerup', pointerUp, true);
+    };
+  }, [button]);
+
+  return {
+    keyDown: (code: string, offer: string | null) => { keys.current.set(code, { offer }); },
+    pointerDown: (id: number, offer: string | null) => {
+      // Keep the latest one last.
+      pointers.current.delete(id);
+      pointers.current.set(id, { offer });
+    },
+    /** Whether a click can confirm this. A screen reader click usually has no press. */
+    allows: ({ detail, nativeEvent }: MouseEvent, offer: string) => {
+      const { pointerId, pointerType } = nativeEvent as Partial<PointerEvent>;
+      if (!detail && !pointerType) {
+        // This doesn't say which key it came from, so it must match every key that's held.
+        return [...keys.current.values()].every(press => press.offer === offer);
+      }
+      // Some browsers don't say which pointer clicked, so use the latest one.
+      const id = pointerId !== undefined && pointers.current.has(pointerId) ? pointerId : [...pointers.current.keys()].at(-1);
+      if (id === undefined) return true;
+      const press = pointers.current.get(id);
+      pointers.current.delete(id);
+      return press?.offer === offer;
+    },
+  };
 }
 
 /**
@@ -158,16 +192,12 @@ function Panel({ title, confirm, choice, style, busy, blocked, keep, onConfirm, 
   useEffect(() => heading.current?.focus(), []);
   // What this button would do now. Null means nothing.
   const offer = busy || blocked !== null ? null : choice;
-  const presses = usePresses();
-  const click = ({ detail, nativeEvent }: MouseEvent) => {
-    // A keyboard or screen reader click has no pointer. A screen reader click usually has no press
-    // either, so an abandoned pointer press must not stop it.
-    const pointer = detail > 0 || Boolean((nativeEvent as PointerEvent).pointerType);
-    const kind = pointer ? 'pointer' : 'key';
-    const started = presses.current[kind];
-    presses.current[kind] = undefined;
-    // It can change during a press, which must not confirm something new.
-    if (offer !== null && (started === undefined || started === offer)) onConfirm();
+  const button = useRef<HTMLButtonElement>(null);
+  const presses = usePresses(button);
+  const click = (event: MouseEvent) => {
+    // It can change during a press, which must not confirm something new. Always check the press,
+    // so that a click on an unavailable button also ends it.
+    if (presses.allows(event, offer ?? '') && offer !== null) onConfirm();
   };
   return (
     <section
@@ -180,10 +210,10 @@ function Panel({ title, confirm, choice, style, busy, blocked, keep, onConfirm, 
       <div className="run-controls-buttons">
         {/* A disabled button would lose keyboard focus, so this one stays focusable and does nothing. */}
         <button
-          className={`button ${style}`} aria-disabled={busy || blocked !== null}
+          ref={button} className={`button ${style}`} aria-disabled={busy || blocked !== null}
           aria-describedby={blocked ? `${id}-blocked` : undefined}
-          onPointerDown={() => { presses.current.pointer = offer; }}
-          onKeyDown={event => { if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) presses.current.key = offer; }}
+          onPointerDown={event => presses.pointerDown(event.pointerId, offer)}
+          onKeyDown={event => { if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) presses.keyDown(event.code, offer); }}
           onClick={click}
         >{confirm}</button>
         {/* Once it's sent, closing the panel doesn't stop it. */}
