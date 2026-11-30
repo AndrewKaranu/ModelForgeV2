@@ -24,6 +24,7 @@ from .training_contracts import ArtifactFile
 from .worker_protocol import (
     ATTEMPT_LOCK,
     CHECKPOINTS,
+    COMPILED_CACHE,
     HEARTBEAT,
     INPUTS,
     JOURNAL,
@@ -60,6 +61,8 @@ _ENVIRONMENT = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CC", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
     "HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 )
+# Nothing needs these once an attempt is released.
+_LARGE_FOLDERS = (INPUTS, OUTBOX, COMPILED_CACHE)
 _MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 64 * 1024
 
@@ -294,7 +297,7 @@ class LocalAttemptHost:
         if folder.is_symlink() or self.root.is_symlink():
             # Its contents are somewhere else, so they aren't this attempt's files.
             return
-        for leftover in (folder / INPUTS, folder / OUTBOX, self._draft(attempt_id)):
+        for leftover in (*(folder / name for name in _LARGE_FOLDERS), self._draft(attempt_id)):
             shutil.rmtree(leftover, ignore_errors=True)
 
     def attempts_to_clean(self) -> set[str]:
@@ -309,7 +312,7 @@ class LocalAttemptHost:
                 continue
             if entry.name.startswith("."):
                 found.add(entry.name[1:])
-            elif any(os.path.lexists(Path(entry.path) / name) for name in (INPUTS, OUTBOX)):
+            elif any(os.path.lexists(Path(entry.path) / name) for name in _LARGE_FOLDERS):
                 found.add(entry.name)
         return found
 
