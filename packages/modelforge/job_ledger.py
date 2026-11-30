@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -78,13 +78,32 @@ class JobError(Exception):
 # These are fixed, so a refusal never repeats anything from the request.
 ATTEMPT_CHANGED = "This run is on another attempt, so the request was not applied."
 RUN_CHANGED = "This run has changed, so the request was not applied."
-
-_WORKING: frozenset[RunState] = frozenset({"validating", "running", "finalizing"})
+TRAINING_UNAVAILABLE = "Training isn't available on this controller yet."
 
 
 def _same_cancel(before: str, after: str) -> bool:
     """Whether cancelling does the same thing in both states."""
-    return before == after or (before in _WORKING and after in _WORKING)
+    return before == after or (before in _ACTIVE and after in _ACTIVE)
+
+
+def _same_json(saved: Any, sent: Any) -> bool:
+    """Whether a client sent back this JSON, even if JavaScript rewrote its numbers.
+
+    JavaScript writes 1.0 as 1, and rounds the digits of larger whole numbers: 1.2345678901234567e17
+    becomes 123456789012345660. Reading either one as a float gives the saved value back.
+    """
+    if isinstance(saved, dict):
+        return isinstance(sent, dict) and saved.keys() == sent.keys() and all(
+            _same_json(value, sent[key]) for key, value in saved.items())
+    if isinstance(saved, list):
+        return isinstance(sent, list) and len(saved) == len(sent) and all(map(_same_json, saved, sent))
+    if isinstance(saved, float) and type(sent) is int:
+        try:
+            return saved == float(sent)
+        except OverflowError:
+            return False
+    # In Python, True == 1.
+    return type(saved) is type(sent) and saved == sent
 
 
 @dataclass(frozen=True)
@@ -264,7 +283,7 @@ class JobLedger:
             if (prior := self._submitted(db, request, key)) is not None:
                 return prior
             if not isinstance(request, CpuJobRequest) and config is None:
-                raise JobError("training_unavailable", "Training isn't available on this controller yet.")
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
             # A run can't be saved without its current attempt, so the attempt goes first.
             db.execute("""
@@ -468,7 +487,9 @@ class JobLedger:
             if saved is not None:
                 event = RunEvent.model_validate_json(saved["event_json"])
                 # An earlier attempt's event can't show the current attempt.
-                if event.attempt_id == row["attempt_id"] and event.model_dump(mode="json") == shown.expected_event:
+                if event.attempt_id == row["attempt_id"] and _same_json(
+                    event.model_dump(mode="json"), shown.expected_event,
+                ):
                     return sequence
         raise JobError("run_changed", RUN_CHANGED)
 
@@ -534,10 +555,13 @@ class JobLedger:
             raise JobError("checkpoint_not_found", message)
         return wanted
 
-    def retry(self, run_id: str, start: RetryRunRequest) -> JobRun:
+    def retry(self, run_id: str, start: RetryRunRequest, *, training_available: bool = True) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
             sequence = self._require_shown(db, row, start)
+            # Don't queue a training run that nothing can start.
+            if row["kind"] == "sft" and not training_available:
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             if row["state"] != "interrupted":
                 raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
             if sequence != row["last_sequence"]:

@@ -46,8 +46,10 @@ Both requests need a JSON body with:
 The controller checks both in the same transaction as the change. If either check fails, nothing changes and no worker is told to do anything. The messages are fixed, so they never repeat anything from the request.
 
 1. **Attempt:** if the run is on another attempt, it returns `409 attempt_changed`. This comes before every other check except whether the run exists, so a late or repeated request can't affect a newer attempt.
-2. **History:** the whole event must match the saved one, and it must be from the current attempt. If not, it returns `409 run_changed`. A sequence number isn't enough, because a restored backup can use the same number for a different event. Saved events never change, so if this one matches, the events before it do too. Numbers are compared by value, because a browser writes `1.0` as `1`.
+2. **History:** the whole event must match the saved one, and it must be from the current attempt. If not, it returns `409 run_changed`. A sequence number isn't enough, because a restored backup can use the same number for a different event. Saved events never change, so if this one matches, the events before it do too. Numbers are compared by value, because a browser writes `1.0` as `1` and rounds the digits of very large whole numbers.
 3. **What happened since:** a cancel allows newer events if it would still do the same thing: stop a queued attempt, stop active work, or give up an interrupted run. A retry needs the run's latest event. Otherwise, it returns `409 run_changed`.
+
+After the first two checks, retrying a training run returns `503 training_unavailable` if training isn't set up. This is also in the same transaction.
 
 A missing or invalid field returns `422 invalid_request`. A body that can't be read returns `400 invalid_request`.
 

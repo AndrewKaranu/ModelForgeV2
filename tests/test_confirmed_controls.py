@@ -361,6 +361,29 @@ class ConfirmedLedgerTests(TestCase):
         self.assertEqual(self.ledger.cancel(run.run_id, CancelRunRequest(**json.loads(text))).state, "cancelled")
 
 
+    def test_large_numbers_and_types_still_compare_correctly_after_a_browser_rewrites_them(self):
+        # JavaScript writes whole numbers below 1e21 with all their digits, but they're rounded.
+        for saved, sent in (
+            (1.2345678901234567e17, "123456789012345660"), (9.999999843067494e16, "99999998430674940"),
+            (1e20, "100000000000000000000"), (-0.0, "0"),
+        ):
+            with self.subTest(saved=saved):
+                run = self.submit(f"large-{saved}", state="running")
+                point = MetricPoint(type="metric", step=1, epoch=1.0, loss=saved)
+                with self.ledger._write() as db:
+                    self.ledger._append(db, self.ledger._row(db, run.run_id), point)
+                seen = confirmed(self.ledger, run.run_id)
+                payload = seen["expected_event"]["payload"]
+                for wrong in (True, "1", None, [], 10**400, float("inf"), saved * 2 + 1):
+                    body = {**seen, "expected_event": {**seen["expected_event"], "payload": {**payload, "loss": wrong}}}
+                    self.refused(run.run_id, self.ledger.cancel, CancelRunRequest(**body))
+                # Only whole numbers that were saved as integers can be compared with integers exactly.
+                body = {**seen, "expected_event": {**seen["expected_event"], "payload": {**payload, "step": True}}}
+                self.refused(run.run_id, self.ledger.cancel, CancelRunRequest(**body))
+                payload["loss"] = json.loads(sent)
+                self.assertEqual(self.ledger.cancel(run.run_id, CancelRunRequest(**seen)).state, "cancelled")
+
+
 class ConfirmedApiTests(TestCase):
     def setUp(self):
         self.root = self.enterContext(TemporaryDirectory())
@@ -482,6 +505,34 @@ class ConfirmedApiTests(TestCase):
             missing = client.post(f"{RUNS}/missing/retry", json=confirmed(ledger, run.run_id))
             self.assertEqual((missing.status_code, missing.json()["code"]), (404, "run_not_found"))
             self.assertEqual(self.record(client, run.run_id), before)
+
+    def test_the_wrong_event_is_refused_even_if_training_is_unavailable(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        with TestClient(app) as client, patch.object(ledger, "claim_next", return_value=None):
+            run = ledger.submit(REQUEST, "wrong-event")
+            with closing(sqlite3.connect(ledger.database_path)) as db, db:
+                db.execute("UPDATE runs SET kind = 'sft', state = 'interrupted' WHERE run_id = ?", (run.run_id,))
+            before = self.record(client, run.run_id)
+            response = client.post(
+                f"{RUNS}/{run.run_id}/retry", json={**SEEN, "expected_attempt_id": run.attempt_id})
+            self.assertEqual((response.status_code, response.json()["code"]), (409, "run_changed"))
+            self.assertEqual(self.record(client, run.run_id), before)
+
+    def test_a_saved_event_that_cannot_be_read_changes_nothing(self):
+        app = local_app()
+        ledger = app.state.job_coordinator.ledger
+        # Pause new runs before the controller starts.
+        with patch.object(ledger, "claim_next", return_value=None), TestClient(app) as client:
+            run = ledger.submit(REQUEST, "damaged")
+            seen = confirmed(ledger, run.run_id)
+            with closing(sqlite3.connect(ledger.database_path)) as db, db:
+                db.execute("UPDATE run_events SET event_json = '{' WHERE run_id = ?", (run.run_id,))
+            before = client.get(f"{RUNS}/{run.run_id}").json()
+            for path in ("cancel", "retry"):
+                response = client.post(f"{RUNS}/{run.run_id}/{path}", json=seen)
+                self.assertEqual((response.status_code, response.json()["code"]), (503, "run_storage_unavailable"))
+            self.assertEqual(client.get(f"{RUNS}/{run.run_id}").json(), before)
 
     def test_openapi_documents_every_refusal_for_both_routes(self):
         with TestClient(local_app()) as client:
