@@ -64,6 +64,15 @@ Andrew approved this change on 2026-11-30, after reviews of [MF-007c PR 3](mf-00
 
 The tests restore a real database backup with the same attempt, state and event number but a different event, and both requests are refused. Deliberate faults in the new checks were run in parallel on this code together with MF-007c PR 3. The first run caught 12 of 15. The other three were test gaps, not bugs: an earlier attempt's event when both attempts were interrupted, a cancel confirmed while queued but sent after training started, and newer events that don't change the state. With tests for each, all three were caught. I didn't rerun the other 12, because only tests had changed. Nothing has run on a GPU.
 
+**Review of `e32d13f` by Gemini 4 Neon, through Cursor:** complete, and its verdict was "ready with minor notes". CI had passed on that commit. I reproduced both findings there, and fixed both in `ef8662c`.
+
+| Finding | Fix |
+|---|---|
+| P3: a browser rounds the digits of large whole numbers, such as an exploding loss. A cancel was refused until the next event, because the number no longer matched. | Compare these numbers as floats. `true` also no longer matches `1`. |
+| P3: whether training was available was checked outside the retry's transaction, before the event. | Check it in the transaction, after the event. |
+
+Gemini also suggested using the existing list of active states, and adding tests for large numbers and a saved event that can't be read. I did all three. Seven new faults were all caught the first time. The full suite, 457 tests, passes on `ef8662c`'s Python code together with MF-007c PR 3. In Gemini's full run, `test_a_lost_worker_group_resumes_from_its_last_checkpoint` failed once, then passed alone. It can stop the worker before the controller has its latest checkpoint. This change doesn't affect that test. A new review still needs to check these fixes.
+
 The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
 
 The CPU executor accepts 1–200 steps and runs independently of the browser. It waits briefly between steps, writes deduplicated progress logs, and publishes a deterministic checksum as a `cpu_test` artifact. The [run API schema](../../contracts/runs.openapi.json), [generated client](../../apps/web/src/api/generated/runs), and [example responses](../../contracts/fixtures/runs) define the contract. After changing it, regenerate the schema and client. CI checks that both are up to date:
