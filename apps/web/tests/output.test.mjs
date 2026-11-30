@@ -198,7 +198,8 @@ test('a missing, failed or incorrect page never adds or removes text', async t =
     () => Response.json({ code: 'output_not_found', message: 'None.', issues: [], total_issues: 0 }, { status: 404 }),
     change({ run_id: 'another' }), change({ attempt_id: 'another' }),
     change({ offset: 0 }), change({ offset: 7 }), change({ next_offset: 0 }), change({ next_offset: 6 }),
-    change({ next_offset: undefined }), change({ text: null }),
+    change({ next_offset: undefined }), change({ text: null }), change({ next_offset: 13.5 }),
+    change({ complete: 'false' }), change({ complete: undefined }),
   ];
   for (const [index, respond] of bad.entries()) {
     server.next = [respond];

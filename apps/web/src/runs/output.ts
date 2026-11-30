@@ -158,6 +158,7 @@ export function watchOutput(
         const read = page.next_offset - offset;
         // Never add output from another attempt, or output that would leave a gap or a repeat.
         if (page.run_id !== runId || page.attempt_id !== attemptId || page.offset !== offset
+          || !Number.isSafeInteger(page.next_offset) || typeof page.complete !== 'boolean'
           || typeof page.text !== 'string' || !(read > 0 || (read === 0 && !page.text))) {
           throw new RequestFailed({ offline: false, message: fallback });
         }

@@ -78,6 +78,7 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
       )}
       {/* These are next to the button that was pressed, so they're visible on a small screen. */}
       <p className="control-progress" role="status">{busy ? action.message ?? progressText[action.kind] : ''}</p>
+      {busy && action.warning && <p className="notice">{action.warning}</p>}
       {action?.status === 'finished' && (
         <p className={action.uncertain ? 'notice' : 'error-banner'} role="alert">{action.message}</p>
       )}

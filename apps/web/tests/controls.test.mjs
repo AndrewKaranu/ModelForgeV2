@@ -155,3 +155,20 @@ test('the retry panel never chooses a start by itself when one was refused or th
   assert.match(offline, /aria-disabled="true"[^>]*>Start attempt 2 from step 20</);
   assert.match(render({ ...stopped, run: { ...stopped.run, worker_active: true } }, checkpoints), /The previous worker is still stopping\./);
 });
+
+test('earlier warnings stay on the page while another request is pending', async t => {
+  const load = await moduleLoader(t);
+  const { RunControls } = await load('/src/runs/run-controls.tsx');
+  const { emptyRun } = await load('/src/runs/run-data.ts');
+  const { run } = history([null, 'runtime_error', true]);
+  const render = action => renderToStaticMarkup(createElement(RunControls, {
+    run, snapshot: { ...emptyRun, run, action }, heading: { current: null }, onCancel: () => {}, onRetry: () => {},
+  }));
+  for (const status of ['sending', 'checking']) {
+    const html = render({ kind: 'cancel', status, message: null, warning: 'It could still arrive.', uncertain: false });
+    assert.match(html, /role="status">Cancelling the run…<\/p><p class="notice">It could still arrive\.<\/p>/, status);
+  }
+  // Once it's finished, the message includes the warning.
+  const html = render({ kind: 'cancel', status: 'finished', message: 'It could still arrive.', warning: null, uncertain: true });
+  assert.equal(html.split('It could still arrive.').length, 2);
+});
