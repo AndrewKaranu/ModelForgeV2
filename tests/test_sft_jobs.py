@@ -38,6 +38,8 @@ PRIVATE = "PRIVATE-ROW-TEXT"
 SECRETS = {"OPENROUTER_API_KEY": "secret-openrouter", "HF_TOKEN": "secret-hf", "UNRELATED": "secret-other"}
 ENDED = {"succeeded", "failed", "cancelled", "interrupted"}
 DISCONNECTED = ("interrupted", "worker_disconnected")
+# What cleanup removes from an attempt's folder. The last one is Unsloth's generated code.
+LARGE = ["inputs", "outbox", "unsloth_compiled_cache"]
 
 
 def publish(store, name):
@@ -1018,14 +1020,14 @@ class CancellationTests(TrainingTestCase):
 class CleanupTests(TrainingTestCase):
     def large(self, attempt_id):
         folder = self.root / "attempts" / attempt_id
-        return sorted(path.name for path in (folder / "inputs", folder / "outbox", folder.with_name(f".{attempt_id}"))
-                      if os.path.lexists(path))
+        paths = [folder / name for name in LARGE]
+        return sorted(path.name for path in (*paths, folder.with_name(f".{attempt_id}")) if os.path.lexists(path))
 
     def test_cleanup_is_retried_after_a_restart_and_keeps_records(self):
         # Review finding: released attempts were never looked at again.
         with patch.object(self.training.host, "discard_files", side_effect=OSError("stopped")):
             run = self.finish(self.submit())
-        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        self.assertEqual(self.large(run.attempt_id), LARGE)
         before = self.ledger.get(run.run_id)
         self.new_coordinator().tick()
         self.assertEqual(self.large(run.attempt_id), [])
@@ -1037,14 +1039,36 @@ class CleanupTests(TrainingTestCase):
         self.assertEqual(self.ledger.get(run.run_id), before)
         self.assert_succeeded_once(before)
 
+    def test_generated_code_left_by_older_attempts_is_removed(self):
+        # GPU session finding: earlier versions removed the inputs and outbox, but not this folder.
+        run = self.finish(self.submit())
+        self.assertEqual(self.large(run.attempt_id), [])
+        cache = self.folder(run) / "unsloth_compiled_cache"
+        (cache / ".locks").mkdir(parents=True)
+        (cache / "UnslothSFTTrainer.py").touch()
+        (self.folder(run) / "unsloth_other").mkdir()
+        before = sorted(path.name for path in self.folder(run).iterdir() if path != cache)
+        self.assertEqual(self.training.host.attempts_to_clean(), {run.attempt_id})
+        self.new_coordinator().tick()
+        # Records and unknown files stay, and nothing is left to clean.
+        self.assertEqual(sorted(path.name for path in self.folder(run).iterdir()), before)
+        self.assertEqual(self.training.host.attempts_to_clean(), set())
+
     def test_failed_cleanup_is_retried_without_restarting(self):
-        with patch("modelforge.local_attempt_host.shutil.rmtree"):
+        remove = shutil.rmtree
+
+        def fail_inputs(path, *args, **kwargs):
+            if Path(path).name == "inputs":
+                raise PermissionError("unavailable")
+            return remove(path, *args, **kwargs)
+
+        with patch("modelforge.worker_protocol.shutil.rmtree", side_effect=fail_inputs):
             run = self.finish(self.submit())
             self.training._next_cleanup = 0
             self.training.tick()
-        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        self.assertEqual(self.large(run.attempt_id), ["inputs"])
         self.training.tick()
-        self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+        self.assertEqual(self.large(run.attempt_id), ["inputs"])
         self.training._next_cleanup = 0
         self.training.tick()
         self.assertEqual(self.large(run.attempt_id), [])
@@ -1054,7 +1078,7 @@ class CleanupTests(TrainingTestCase):
             with patch("modelforge.local_attempt_host.shutil.rmtree"):
                 run = self.finish(self.submit())
                 self.training.tick()
-            self.assertEqual(self.large(run.attempt_id), ["inputs", "outbox"])
+            self.assertEqual(self.large(run.attempt_id), LARGE)
             # Nothing else changes, and the cleanup time isn't reset.
             self.drive(lambda: not self.large(run.attempt_id), seconds=5)
 
@@ -1077,7 +1101,7 @@ class CleanupTests(TrainingTestCase):
         (outside / "inputs").mkdir(parents=True)
         (attempts / "linked").symlink_to(outside, target_is_directory=True)
         self.new_coordinator().tick()
-        self.assertEqual(self.large(running.attempt_id), ["inputs", "outbox"])
+        self.assertEqual(self.large(running.attempt_id), LARGE)
         self.assertEqual(self.large(queued.attempt_id), ["inputs"])
         self.assertTrue((attempts / "unknown/inputs").exists() and (attempts / ".unknown/inputs").exists())
         self.assertTrue((outside / "inputs").exists())

@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -24,6 +25,7 @@ from .training_contracts import ArtifactFile
 from .worker_protocol import (
     ATTEMPT_LOCK,
     CHECKPOINTS,
+    COMPILED_CACHE,
     HEARTBEAT,
     INPUTS,
     JOURNAL,
@@ -60,6 +62,8 @@ _ENVIRONMENT = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CC", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
     "HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 )
+# Nothing needs these once an attempt is released.
+_LARGE_FOLDERS = (INPUTS, OUTBOX, COMPILED_CACHE)
 _MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 64 * 1024
 
@@ -290,12 +294,12 @@ class LocalAttemptHost:
         if process is None or process.poll() is not None:
             self._launched.pop(attempt_id, None)
         self._read.pop(attempt_id, None)
-        folder = self._folder(attempt_id)
-        if folder.is_symlink() or self.root.is_symlink():
-            # Its contents are somewhere else, so they aren't this attempt's files.
-            return
-        for leftover in (folder / INPUTS, folder / OUTBOX, self._draft(attempt_id)):
-            shutil.rmtree(leftover, ignore_errors=True)
+        leftovers = [f"{attempt_id}/{name}" for name in _LARGE_FOLDERS]
+        leftovers.append(self._draft(attempt_id).name)
+        for relative in leftovers:
+            # Leave failed deletions for the next sweep and keep cleaning the other folders.
+            with suppress(OSError):
+                remove_folder(self.root, relative)
 
     def attempts_to_clean(self) -> set[str]:
         """Attempts that still have large files, including unfinished input copies."""
@@ -309,7 +313,7 @@ class LocalAttemptHost:
                 continue
             if entry.name.startswith("."):
                 found.add(entry.name[1:])
-            elif any(os.path.lexists(Path(entry.path) / name) for name in (INPUTS, OUTBOX)):
+            elif any(os.path.lexists(Path(entry.path) / name) for name in _LARGE_FOLDERS):
                 found.add(entry.name)
         return found
 

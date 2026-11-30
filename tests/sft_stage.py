@@ -57,6 +57,10 @@ def main() -> None:
         }) + "\n")
     channel = StageChannel()
     (folder / OUTBOX / f"{stage}.created").touch()
+    if stage != "preflight":
+        # Unsloth writes generated code to the folder that the process starts in.
+        Path("unsloth_compiled_cache/.locks").mkdir(parents=True, exist_ok=True)
+        Path("unsloth_compiled_cache/UnslothSFTTrainer.py").write_text("generated = True\n")
     if stage == "preflight":
         # As if the attempt's copy were damaged after the controller checked the stored files.
         for name, text in plan.get("change_start", {}).items():

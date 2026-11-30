@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from shutil import rmtree
 from tempfile import TemporaryDirectory
 from threading import Timer
 from unittest import TestCase, skipUnless
@@ -531,28 +532,59 @@ class HostTests(TestCase):
     def test_cleanup_never_follows_a_linked_attempt_folder(self):
         # This could have removed folders outside the data directory.
         outside = self.root / "outside"
-        for name in ("inputs", "outbox"):
+        large = ("inputs", "outbox", "unsloth_compiled_cache")
+        for name in large:
             (outside / name).mkdir(parents=True)
         self.folder.parent.mkdir()
         self.folder.symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.host.attempts_to_clean(), set())
         self.host.discard_files("attempt")
-        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["inputs", "outbox"])
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), sorted(large))
 
         self.folder.unlink()
         self.folder.parent.rmdir()
-        (self.root / "elsewhere/attempt/inputs").mkdir(parents=True)
+        for name in large:
+            (self.root / "elsewhere/attempt" / name).mkdir(parents=True)
         self.folder.parent.symlink_to(self.root / "elsewhere", target_is_directory=True)
         self.host.discard_files("attempt")
-        self.assertTrue((self.root / "elsewhere/attempt/inputs").exists())
+        self.assertTrue(all((self.root / "elsewhere/attempt" / name).exists() for name in large))
 
         # A linked folder inside a real attempt isn't followed either.
         self.folder.parent.unlink()
         self.folder.mkdir(parents=True)
-        (self.folder / "inputs").symlink_to(outside / "inputs", target_is_directory=True)
-        (outside / "inputs" / "kept").touch()
+        for name in large:
+            (self.folder / name).symlink_to(outside / name, target_is_directory=True)
+            (outside / name / "kept").touch()
         self.host.discard_files("attempt")
-        self.assertTrue((outside / "inputs" / "kept").exists())
+        self.assertTrue(all((outside / name / "kept").exists() for name in large))
+
+    def test_links_inside_a_removed_folder_are_not_followed(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "kept").touch()
+        for name in ("inputs", "outbox", "unsloth_compiled_cache"):
+            (self.folder / name).mkdir(parents=True)
+            (self.folder / name / "link").symlink_to(outside, target_is_directory=True)
+        self.host.discard_files("attempt")
+        self.assertEqual((list(self.folder.iterdir()), self.host.attempts_to_clean()), ([], set()))
+        self.assertTrue((outside / "kept").exists())
+
+    def test_cleanup_uses_verified_parent_directories_for_deletion(self):
+        draft = self.folder.with_name(".attempt")
+        draft.mkdir(parents=True)
+        for name in ("inputs", "outbox", "unsloth_compiled_cache"):
+            (self.folder / name).mkdir(parents=True)
+
+        def checked_remove(name, *, dir_fd=None, **kwargs):
+            self.assertIsNotNone(dir_fd)
+            parent = draft.parent if name == draft.name else self.folder
+            self.assertTrue(os.path.samestat(os.fstat(dir_fd), parent.stat()))
+            rmtree(name, dir_fd=dir_fd, **kwargs)
+
+        with patch("modelforge.worker_protocol.shutil.rmtree", side_effect=checked_remove):
+            self.host.discard_files("attempt")
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertFalse(draft.exists())
 
     def test_a_running_process_is_still_tracked_after_its_files_are_removed(self):
         self.prepare()

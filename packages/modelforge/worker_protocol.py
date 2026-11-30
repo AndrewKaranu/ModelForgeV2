@@ -49,6 +49,9 @@ INPUTS = "inputs"
 # The attempt's copy of the checkpoint it starts from.
 START_CHECKPOINT = f"{INPUTS}/checkpoint"
 OUTBOX = "outbox"
+# Unsloth writes generated code here, in the folder that a stage starts in. Workers don't get the
+# variable that changes this name. Check it again when the runtime changes.
+COMPILED_CACHE = "unsloth_compiled_cache"
 # Only the supervisor holds this lock.
 SUPERVISOR_LOCK = "supervisor.lock"
 # Stages inherit this lock, so it's held until the supervisor and every stage have exited.
