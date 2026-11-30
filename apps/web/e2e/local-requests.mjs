@@ -31,12 +31,19 @@ async function useApi() {
     method: 'POST', body: JSON.stringify({ kind: 'cpu_test', steps: 200 }),
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
   });
-  const { events: [event] } = await (await fetch(`/api/runs/${run.run_id}/events?limit=1`)).json();
-  const [cancelled, { state }] = await json(`/api/runs/${run.run_id}/cancel`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expected_attempt_id: event.attempt_id, expected_event: event }),
-  });
+  // The run can start before it's cancelled. The controller then refuses, so use its newer event.
+  let cancelled;
+  let reply;
+  do {
+    const { last_sequence } = (await json(`/api/runs/${run.run_id}`))[1];
+    const [event] = (await json(`/api/runs/${run.run_id}/events?after=${last_sequence - 1}&limit=1`))[1].events;
+    [cancelled, reply] = await json(`/api/runs/${run.run_id}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_attempt_id: event.attempt_id, expected_event: event }),
+    });
+  } while (reply.code === 'run_changed');
+  const { state } = reply;
   return { uploaded, submitted, cancelled, state };
 }
 
