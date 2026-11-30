@@ -8,7 +8,7 @@ const fixture = JSON.parse(
   readFileSync(new URL('../../../contracts/fixtures/runs/run-api.json', import.meta.url), 'utf8'),
 );
 
-test('the run client can retry with or without a starting point', async (t) => {
+test('the run client sends what the user last saw, and where a retry starts', async (t) => {
   const server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)),
     configFile: false,
@@ -29,10 +29,13 @@ test('the run client can retry with or without a starting point', async (t) => {
   });
   const path = { run_id: 'run_e' };
   const body = fixture.retry_from_checkpoint;
-  assert.equal((await sdk.retryRun({ client, path })).data.run_id, fixture.runs.runs[0].run_id);
+  const latest = { expected_attempt_id: body.expected_attempt_id, expected_event: body.expected_event };
+  assert.equal((await sdk.retryRun({ client, path, body: latest })).data.run_id, fixture.runs.runs[0].run_id);
   await sdk.retryRun({ client, path, body });
+  await sdk.cancelRun({ client, path, body: latest });
   assert.deepEqual(sent, [
-    ['POST', '/api/runs/run_e/retry', null, ''],
+    ['POST', '/api/runs/run_e/retry', 'application/json', JSON.stringify(latest)],
     ['POST', '/api/runs/run_e/retry', 'application/json', JSON.stringify(body)],
+    ['POST', '/api/runs/run_e/cancel', 'application/json', JSON.stringify(latest)],
   ]);
 });

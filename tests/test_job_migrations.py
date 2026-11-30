@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from run_controls import cancel, confirmed_over_http, retry
+
 from modelforge import job_migrations
 from modelforge.api import local_app
 from modelforge.artifact_store import ArtifactStore
@@ -126,7 +128,10 @@ class RunMigrationTests(TestCase):
                 self.assertEqual((run["state"], run["error"]["code"]), ("interrupted", "worker_disconnected"))
             for key in ("succeeded", "retried"):
                 self.assertEqual(client.get(f"/api/runs/{runs[key]}/artifact").json()["run_id"], runs[key])
-            retried = client.post(f"/api/runs/{runs['interrupted']}/retry").json()
+            route = f"/api/runs/{runs['interrupted']}"
+            retried = client.post(
+                f"{route}/retry", json=confirmed_over_http(lambda path: client.get(path).json(), route),
+            ).json()
             self.assertEqual((retried["attempt_number"], retried["error"]), (2, None))
 
     def test_a_failure_at_any_step_leaves_version_1_unchanged(self):
@@ -185,7 +190,7 @@ class RunMigrationTests(TestCase):
         # These are version 1's own statements. It checked the schema before the upgrade.
         ledger = self.upgrade()
         runs = self.runs()
-        retry, active = ledger.get(runs["interrupted"]), ledger.get(runs["running"])
+        interrupted, active = ledger.get(runs["interrupted"]), ledger.get(runs["running"])
         upgraded = self.snapshot()
         event = """
             INSERT INTO run_events (run_id, sequence, attempt_id, event_key, event_json) VALUES (?, ?, ?, ?, ?)
@@ -196,7 +201,7 @@ class RunMigrationTests(TestCase):
                 VALUES ('new', 'new', '{"kind":"cpu_test"}', 'orphan', 'fence', '', '')
             """, ())],
             "its current attempt": [
-                ("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", ("orphan", "fence", retry.run_id))],
+                ("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", ("orphan", "fence", interrupted.run_id))],
             "Another ModelForge version": [
                 ("UPDATE runs SET state = ?, last_sequence = ?, updated_at = ? WHERE run_id = ?",
                  ("cancelled", active.last_sequence + 1, "", active.run_id)),
@@ -209,8 +214,8 @@ class RunMigrationTests(TestCase):
                     for statement, values in statements:
                         db.execute(statement, values)
                 self.assertEqual(self.snapshot(), upgraded)
-        self.assertEqual(ledger.retry(retry.run_id).attempt_number, 2)
-        self.assertEqual(ledger.cancel(active.run_id).error.code, "cancelled_by_user")
+        self.assertEqual(retry(ledger, interrupted.run_id).attempt_number, 2)
+        self.assertEqual(cancel(ledger, active.run_id).error.code, "cancelled_by_user")
 
     def test_a_run_and_its_first_attempt_are_saved_together(self):
         ledger = self.upgrade()

@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from run_controls import cancel, confirmed, retry
 from sft_controller import RECIPE
 from test_sft_jobs import ControllerTestCase, TrainingTestCase
 
@@ -20,7 +21,6 @@ from modelforge.checkpoint_store import checkpoint_id
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
-from modelforge.run_contracts import RetryRunRequest
 from modelforge.training_contracts import CheckpointManifest, finalize_precision, resolve_sft_request
 from modelforge.worker_protocol import AttemptSpec, UnsafeFileError
 
@@ -90,7 +90,7 @@ class CheckpointTestCase(TrainingTestCase):
         return run
 
     def retry(self, run, **start):
-        self.ledger.retry(run.run_id, RetryRunRequest(**start))
+        retry(self.ledger, run.run_id, run.attempt_id, **start)
         return self.finish(run)
 
     def resume_plan(self, **stages):
@@ -273,7 +273,7 @@ class SavingTests(CheckpointTestCase):
         def publish(*args):
             real(*args)
             self.assertEqual(len(self.saved), 1)
-            self.ledger.cancel(run.run_id)
+            cancel(self.ledger, run.run_id, run.attempt_id)
 
         with patch.object(self.training.checkpoints, "publish", side_effect=publish):
             run = self.finish(run)
@@ -415,7 +415,7 @@ class ResumeTests(CheckpointTestCase):
     def test_the_worker_gets_its_own_exact_copy(self):
         run = self.interrupted()
         (_, source) = self.checkpoints(run)
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.start_until_waiting("train", run)
         copy = self.folder(run) / "inputs/checkpoint"
         for file in self.manifest(source).files:
@@ -424,7 +424,7 @@ class ResumeTests(CheckpointTestCase):
             self.assertEqual((path.stat().st_nlink, stat.S_IMODE(path.stat().st_mode)), (1, 0o600))
             path.write_text("changed")
         self.training.checkpoints.check(self.manifest(source))
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         self.finish(run)
 
     def test_resuming_after_the_last_step_trains_no_more_steps(self):
@@ -524,11 +524,11 @@ class ResumeTests(CheckpointTestCase):
             with self.subTest(name):
                 run = self.interrupted(name)
                 damage(self.checkpoints(run)[-1])
-                self.ledger.retry(run.run_id)
+                retry(self.ledger, run.run_id, run.attempt_id)
                 self.assertEqual(self.outcome(self.finish(run)), INVALID)
         run = self.interrupted("unavailable")
         newest = self.checkpoints(run)[-1]
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.execute("UPDATE run_checkpoints SET expired_at = '2026-11-29T00:00:00+00:00' WHERE checkpoint_id = ?",
                      newest.checkpoint_id)
         self.assertEqual(self.outcome(self.finish(run)), INVALID)
@@ -626,7 +626,7 @@ class ResumeTests(CheckpointTestCase):
     def test_storage_errors_are_retried_instead_of_blaming_the_checkpoint(self):
         run = self.interrupted()
         self.resume_plan()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         for target in ("modelforge.checkpoint_store.measure_files", "modelforge.local_attempt_host.copy_new"):
             with patch(target, side_effect=OSError(5, "Input/output error")):
                 for _ in range(2):
@@ -679,7 +679,7 @@ class ResumeTests(CheckpointTestCase):
                 for path in ("go", "preflight.waiting"):
                     (self.control / path).unlink(missing_ok=True)
                 run = self.interrupted(name)
-                self.ledger.retry(run.run_id)
+                retry(self.ledger, run.run_id, run.attempt_id)
                 run = self.start_until_waiting("preflight", run)
                 self.replace_with_link(self.folder(run) / folder)
                 self.release("go")
@@ -704,7 +704,7 @@ class ResumeTests(CheckpointTestCase):
         host = LocalAttemptHost(self.root)
         messages = [item for item in host.read_messages(run.attempt_id, 0) if item.body.type == "checkpoint_reported"]
         self.assertEqual(len(messages), 2)
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assertTrue(self.ledger.claim_training())
         (current,) = self.ledger.training_attempts()
         before = self.checkpoints(run, available=False)
@@ -721,7 +721,7 @@ class SpecTests(CheckpointTestCase):
     def setUp(self):
         super().setUp()
         self.run_ = self.interrupted()
-        self.ledger.retry(self.run_.run_id)
+        retry(self.ledger, self.run_.run_id, self.run_.attempt_id)
         self.run_ = self.ledger.get(self.run_.run_id)
         self.resume_plan()
         (self.control / "stages.jsonl").unlink()
@@ -785,7 +785,7 @@ class SpecTests(CheckpointTestCase):
                 run = self.assert_never_started()
                 self.assertIn("changed before it started", run.error.message)
                 self.assertTrue(run.error.retryable)
-            self.ledger.retry(run.run_id)
+            retry(self.ledger, run.run_id, run.attempt_id)
             self.run_ = self.ledger.get(run.run_id)
         # A new attempt gets a new spec and still uses the selected checkpoint.
         run = self.finish(self.run_)
@@ -835,7 +835,7 @@ class SpecTests(CheckpointTestCase):
         self.prepare_without_launching()
         remove_checkpoint()
         run = self.assert_never_started(self.new_coordinator(), INVALID)
-        self.ledger.retry(run.run_id, RetryRunRequest(start_from="beginning"))
+        retry(self.ledger, run.run_id, start_from="beginning")
         self.run_ = self.ledger.get(run.run_id)
         self.prepare_without_launching()
         remove_dataset()
@@ -847,7 +847,7 @@ class SpecTests(CheckpointTestCase):
         real = self.ledger.training_config
 
         def cancel_first(attempt):
-            self.ledger.cancel(attempt.run_id)
+            cancel(self.ledger, attempt.run_id, attempt.attempt_id)
             return real(attempt)
 
         with patch.object(self.ledger, "training_config", side_effect=cancel_first):
@@ -869,7 +869,7 @@ class SpecTests(CheckpointTestCase):
                 self.assertEqual((self.outcome(run), [item["stage"] for item in self.stages()]), (CRASHED, expected))
                 self.assertIn("saved settings changed", run.error.message)
                 self.assertIsNone(run.artifact)
-                self.ledger.retry(run.run_id)
+                retry(self.ledger, run.run_id, run.attempt_id)
                 self.run_ = self.ledger.get(run.run_id)
 
 
@@ -917,7 +917,7 @@ class CheckpointControllerTests(CheckpointTestCase, ControllerTestCase):
                 (self.control / "stages.jsonl").unlink()
                 with self.controller(point) as first:
                     try:
-                        self.http("POST", f"/api/runs/{run.run_id}/retry")
+                        self.http("POST", f"/api/runs/{run.run_id}/retry", confirmed(self.ledger, run.run_id))
                     except OSError:
                         pass
                     self.assertEqual(first.wait(timeout=30), -signal.SIGKILL)
@@ -938,6 +938,7 @@ class CheckpointControllerTests(CheckpointTestCase, ControllerTestCase):
             listed = self.http("GET", f"{route}/checkpoints")[1]["checkpoints"]
             self.assertEqual([item["checkpoint_id"] for item in listed], [newest.checkpoint_id, older.checkpoint_id])
             status, _ = self.http("POST", f"{route}/retry", {
+                **confirmed(self.ledger, run.run_id),
                 "start_from": "checkpoint", "checkpoint_id": older.checkpoint_id})
             self.assertEqual(status, 200)
             self.assertEqual(self.released(run.run_id)["state"], "succeeded")

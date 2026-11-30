@@ -176,9 +176,14 @@ class SftCoordinator:
             raise SftConfigError(issues)
         return self.ledger.submit(request, key, config)
 
-    def check_retry(self, run_id: str) -> None:
-        """Don't queue a training run that nothing can start."""
-        if self.ledger.get(run_id).kind == "sft":
+    def check_retry(self, run_id: str, expected_attempt_id: str) -> None:
+        """Don't queue a training run that nothing can start.
+
+        This is only reported for the current attempt. The ledger refuses a request for any other
+        attempt, and checks again in the transaction that makes the change.
+        """
+        run = self.ledger.get(run_id)
+        if run.kind == "sft" and run.attempt_id == expected_attempt_id:
             self._check_available()
 
     def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
