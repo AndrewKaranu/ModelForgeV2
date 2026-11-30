@@ -19,6 +19,7 @@ from .dataset_contracts import (
     RejectedRow,
     ValidationSummary,
 )
+from .training_contracts import DatasetVersionRef
 
 
 ImportFormat = Literal["auto"] | DatasetFormat
@@ -195,6 +196,8 @@ class DatasetImportService(Protocol):
 
     async def dataset_version(self, dataset_id: str, version_id: str) -> DatasetManifest: ...
 
+    async def dataset_version_ref(self, dataset_id: str, version_id: str) -> DatasetVersionRef: ...
+
     async def dataset_version_rows(
         self, dataset_id: str, version_id: str, offset: int, limit: int,
     ) -> DatasetVersionRowsPage: ...
@@ -303,6 +306,14 @@ async def list_datasets(service: Service, offset: Offset = 0, limit: Limit = 50)
 )
 async def dataset_version(dataset_id: str, version_id: str, service: Service) -> DatasetManifest:
     return await service.dataset_version(dataset_id, version_id)
+
+
+@dataset_import_router.get(
+    "/{dataset_id}/versions/{version_id}/ref", responses=_errors(404, 422), operation_id="getDatasetVersionRef",
+)
+async def dataset_version_ref(dataset_id: str, version_id: str, service: Service) -> DatasetVersionRef:
+    """Return the exact reference to use for this version in a training request."""
+    return await service.dataset_version_ref(dataset_id, version_id)
 
 
 @dataset_import_router.get(

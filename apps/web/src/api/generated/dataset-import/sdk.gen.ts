@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
+import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -67,6 +67,13 @@ export const listImportRows = <ThrowOnError extends boolean = false>(options: Op
  * Dataset Version
  */
 export const getDatasetVersion = <ThrowOnError extends boolean = false>(options: Options<GetDatasetVersionData, ThrowOnError>): RequestResult<GetDatasetVersionResponses, GetDatasetVersionErrors, ThrowOnError> => (options.client ?? client).get<GetDatasetVersionResponses, GetDatasetVersionErrors, ThrowOnError>({ url: '/api/datasets/{dataset_id}/versions/{version_id}', ...options });
+
+/**
+ * Dataset Version Ref
+ *
+ * Return the exact reference to use for this version in a training request.
+ */
+export const getDatasetVersionRef = <ThrowOnError extends boolean = false>(options: Options<GetDatasetVersionRefData, ThrowOnError>): RequestResult<GetDatasetVersionRefResponses, GetDatasetVersionRefErrors, ThrowOnError> => (options.client ?? client).get<GetDatasetVersionRefResponses, GetDatasetVersionRefErrors, ThrowOnError>({ url: '/api/datasets/{dataset_id}/versions/{version_id}/ref', ...options });
 
 /**
  * Dataset Version Rejections

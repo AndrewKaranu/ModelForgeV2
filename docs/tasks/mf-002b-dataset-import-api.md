@@ -15,6 +15,7 @@ All paths below are relative to `/api/datasets`.
 | Save the reviewed import | `POST /imports/{import_id}/publish` | `201` with the committed dataset manifest. Send `name`, an explicit `allow_excluded_rows: true` when needed, and a required `Idempotency-Key` header. |
 | Return to Data | `GET` on `/api/datasets` | `200` with a page of saved datasets and each latest version ID. |
 | Reopen a pinned version | `GET /{dataset_id}/versions/{version_id}` and `GET /{dataset_id}/versions/{version_id}/rows` | `200` with the exact committed manifest and its accepted rows. These routes continue to work after the staged import expires. |
+| Use a version for training | `GET /{dataset_id}/versions/{version_id}/ref` | `200` with the version's `DatasetVersionRef`. See [Choose a version for training](#choose-a-version-for-training). |
 | Review excluded rows after reopening | `GET /{dataset_id}/versions/{version_id}/rejections` | `200` with the committed JSONL rejection report, or an empty attachment if no rows were rejected. The report belongs to the version and remains available after staging expires. |
 
 During `validating`, show the loading state and poll the status route. `ready` means validation completed and the row set is fixed, even if no rows were accepted. Preview results use source order and paging defaults to `offset=0` and `limit=50` with a maximum limit of 100. Continue at `next_offset` for the same filter. `null` means the last page. Replacing the file or changing its format starts a new import. Stop polling the old import so a late result cannot replace the current preview. A service must finish staging the upload bytes before returning `202` because FastAPI closes the request file.
@@ -22,6 +23,18 @@ During `validating`, show the loading state and poll the status route. `ready` m
 For a mixed import, show accepted and excluded counts before enabling **Save N valid rows**. The server checks the acknowledgement against the reviewed result for that import ID. The client sends the name and acknowledgement, and the service publishes from the frozen staged rows. Reuse the key and inputs after a timeout or retryable save failure. Create a new key when submitting changed inputs.
 
 The persistence implementation checks prior publish attempts before applying staging expiry. For an authorized request, replay the original `201` manifest when the key and inputs match. Return `409 idempotency_conflict` when the key was used with different inputs. If the key is fresh and the import already has a committed version, return `409 import_already_published` with the original `dataset_id` and `version_id`. Preserve the successful attempt and its import-to-version mapping when staged rows expire so both recovery paths still work.
+
+## Choose a version for training
+
+A training request to `POST /api/runs` needs a `DatasetVersionRef` for each dataset. It contains `dataset_id`, `version_id`, and `manifest`, which has the SHA-256 and size of the stored manifest. Get it from the `/ref` route and use it unchanged as `train_dataset` or `validation_dataset`. It has the same schema in the dataset and run APIs.
+
+Don't hash a manifest response to make the reference. The checksum covers the exact stored bytes, and the response can be formatted differently. A manifest can't contain its own checksum, so the reference has its own route.
+
+- **After saving:** use the IDs from the publish response, or from `import_already_published`.
+- **For a saved dataset:** use `dataset_id` and `latest_version_id` from the dataset list.
+- **For an older version:** start with the latest manifest and follow each `parent_version_id` until it's `null`. There's no route that lists a dataset's versions. Each import creates a new dataset, so imported datasets have one version.
+
+A version's reference never changes, and this route doesn't read the manifest. The training request checks that the version is saved and that the recipe supports its rows.
 
 ## Error handling
 

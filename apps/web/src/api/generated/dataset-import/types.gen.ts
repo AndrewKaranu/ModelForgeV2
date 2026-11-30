@@ -191,6 +191,23 @@ export type DatasetSource = {
 };
 
 /**
+ * DatasetVersionRef
+ *
+ * An exact committed dataset version, pinned by its manifest bytes.
+ */
+export type DatasetVersionRef = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    manifest: ArtifactRef;
+    /**
+     * Version Id
+     */
+    version_id: string;
+};
+
+/**
  * DatasetVersionRowsPage
  */
 export type DatasetVersionRowsPage = {
@@ -806,6 +823,44 @@ export type GetDatasetVersionResponses = {
 };
 
 export type GetDatasetVersionResponse = GetDatasetVersionResponses[keyof GetDatasetVersionResponses];
+
+export type GetDatasetVersionRefData = {
+    body?: never;
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+    };
+    query?: never;
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/ref';
+};
+
+export type GetDatasetVersionRefErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+};
+
+export type GetDatasetVersionRefError = GetDatasetVersionRefErrors[keyof GetDatasetVersionRefErrors];
+
+export type GetDatasetVersionRefResponses = {
+    /**
+     * Successful Response
+     */
+    200: DatasetVersionRef;
+};
+
+export type GetDatasetVersionRefResponse = GetDatasetVersionRefResponses[keyof GetDatasetVersionRefResponses];
 
 export type DownloadDatasetVersionRejectionsData = {
     body?: never;

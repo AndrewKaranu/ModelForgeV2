@@ -40,6 +40,7 @@ from .dataset_import_api import (
 )
 from .dataset_jsonl import ParsedDataset, validate_jsonl
 from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
+from .training_contracts import DatasetVersionRef
 
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
@@ -323,10 +324,16 @@ class LocalDatasetImportService:
         return await run_in_threadpool(self._version, dataset_id, version_id)
 
     def _version(self, dataset_id: str, version_id: str) -> DatasetManifest:
+        return self.store.read_manifest(self._version_ref(dataset_id, version_id).manifest)
+
+    async def dataset_version_ref(self, dataset_id: str, version_id: str) -> DatasetVersionRef:
+        return await run_in_threadpool(self._version_ref, dataset_id, version_id)
+
+    def _version_ref(self, dataset_id: str, version_id: str) -> DatasetVersionRef:
         ref = self.store.get_version_ref(dataset_id, version_id)
         if ref is None:
             raise DatasetImportError("dataset_version_not_found", "This dataset version could not be found. Check its link and retry.")
-        return self.store.read_manifest(ref)
+        return DatasetVersionRef(dataset_id=dataset_id, version_id=version_id, manifest=ref)
 
     async def dataset_version_rows(
         self, dataset_id: str, version_id: str, offset: int, limit: int,
