@@ -28,11 +28,35 @@ curl -fsS -X POST http://127.0.0.1:8000/api/runs \
 | `GET /api/runs/{run_id}/attempts/{attempt_id}/output?offset=0` | Returns up to 64 KiB of an attempt's raw training output. `offset` and `next_offset` count bytes. `complete` is true once the attempt is released and all its output has been read. Output can include dataset text and local paths. Attempts without output return `404 output_not_found`. |
 | `GET /api/runs/{run_id}/checkpoints` | Lists the most recently published checkpoints first. `available` is false once the files have been removed. CPU runs have no checkpoints. |
 | `GET /api/runs/{run_id}/events?after=0&limit=50` | Returns events after the cursor in sequence order. Continue with `next_after`. The same cursor can resume polling when no newer events exist. |
-| `POST /api/runs/{run_id}/cancel` | Cancels queued or active work. Repeating cancellation returns the current terminal state. |
-| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Any other state returns `409 run_not_interrupted`. The optional `start_from` is `latest` (default), `beginning`, or `checkpoint` with a `checkpoint_id`. `latest` uses the current attempt's most recently published available checkpoint. If it has none, the new attempt starts where the current one did. This stops a retry from returning to a checkpoint the user skipped. A checkpoint that is unknown, removed, or from another run returns `404 checkpoint_not_found`. So does `latest` if it needs the starting checkpoint but that was removed. CPU test runs always start at step 0, so choosing a checkpoint for one returns the same error. Training runs return `503 training_unavailable` if training isn't set up. |
+| `POST /api/runs/{run_id}/cancel` | Cancels queued or active work, or gives up an interrupted run. Needs [what the user saw](#cancel-and-retry). If the run has already ended, it changes nothing and returns the run, so repeating a cancel is safe. |
+| `POST /api/runs/{run_id}/retry` | Queues an interrupted run under a fresh attempt. Needs [what the user saw](#cancel-and-retry). Any other state returns `409 run_not_interrupted`. The optional `start_from` is `latest` (default), `beginning`, or `checkpoint` with a `checkpoint_id`. `latest` uses the current attempt's most recently published available checkpoint. If it has none, the new attempt starts where the current one did. This stops a retry from returning to a checkpoint the user skipped. A checkpoint that is unknown, removed, or from another run returns `404 checkpoint_not_found`. So does `latest` if it needs the starting checkpoint but that was removed. CPU test runs always start at step 0, so choosing a checkpoint for one returns the same error. Training runs return `503 training_unavailable` if training isn't set up. |
 | `GET /api/runs/{run_id}/artifact` | Reads the verified artifact after success: a CPU test result or a model manifest, chosen by `kind`. |
 
 Preflight reports and artifacts must match the requested run and attempt. Artifacts must also match the run's `kind`. A mismatch is a storage error and returns `503 run_storage_unavailable`, not another attempt's data. `training_unavailable` also uses `503`, so check `code`, not just the status.
+
+### Cancel and retry
+
+Both requests need a JSON body with:
+
+| Field | Value |
+|---|---|
+| `expected_attempt_id` | The current attempt |
+| `expected_event` | The last event the user saw, exactly as `GET /api/runs/{run_id}/events` returned it |
+
+The controller checks both in the same transaction as the change. If either check fails, nothing changes and no worker is told to do anything. The messages are fixed, so they never repeat anything from the request.
+
+1. **Attempt:** if the run is on another attempt, it returns `409 attempt_changed`. This comes before every other check except whether the run exists, so a late or repeated request can't affect a newer attempt.
+2. **History:** the whole event must match the saved one, and it must be from the current attempt. If not, it returns `409 run_changed`. A sequence number isn't enough, because a restored backup can use the same number for a different event. Saved events never change, so if this one matches, the events before it do too. Numbers are compared by value, because a browser writes `1.0` as `1`.
+3. **What happened since:** a cancel allows newer events if it would still do the same thing: stop a queued attempt, stop active work, or give up an interrupted run. A retry needs the run's latest event. Otherwise, it returns `409 run_changed`.
+
+A missing or invalid field returns `422 invalid_request`. A body that can't be read returns `400 invalid_request`.
+
+**Limits:**
+- A backup from after the last event the user saw has the same history up to then, so it counts as the same run. The request still does only what they confirmed.
+- If the saved event can't be read, the request returns `503 run_storage_unavailable` and nothing changes.
+- These checks don't cover checkpoint files. They're checked when the new attempt starts.
+
+This replaced requests without a body. Nothing else used them, because the web app couldn't cancel or retry runs yet.
 
 The list and detail endpoints return `request: null` when the controller cannot read a stored request. The run state and event history remain available, and the ledger preserves the original request.
 
@@ -77,5 +101,7 @@ The runner continues after any run or queue error.
 | Any other error | The run becomes `failed` with `runtime_error`. |
 
 The CPU test verifies the ledger and executor boundary. MF-006b will connect the Unsloth worker and handle worker reconciliation and checkpoint resume. MF-007c will consume the run list and event cursor in the browser. [Worker integration](https://github.com/AndrewKaranu/ModelForgeV2/issues/13) · [Run and model views](https://github.com/AndrewKaranu/ModelForgeV2/issues/14)
+
+The saved GPU session's [session.py](evidence/mf-006b/session/session.py) sends cancel and retry without these fields. It's a record of checks that already ran, so it stays unchanged and can't be rerun as it is against this API.
 
 Run `uv run --locked python -m unittest discover -s tests -v`. The job tests include a real Uvicorn process kill and restart, duplicate submissions and events, cancellation, a lost queue notification, stale finalization, and rollback after an injected success-write failure. They also cover unexpected runner errors, a held write lock, a lost finalization response, unavailable storage, and staging cleanup.

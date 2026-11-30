@@ -16,13 +16,15 @@ from threading import Timer
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from run_controls import cancel, retry
+
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
 from modelforge.checkpoint_store import CheckpointError, CheckpointStore, checkpoint_id, matches
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import Attempt, JobError, JobLedger
 from modelforge.local_attempt_host import JournalError, LocalAttemptHost, worker_environment
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
-from modelforge.run_contracts import PreflightReport, RetryRunRequest, SftJobRequest
+from modelforge.run_contracts import PreflightReport, SftJobRequest
 from modelforge.training_contracts import (
     ArtifactFile,
     CheckpointManifest,
@@ -121,7 +123,7 @@ class JournalTests(TestCase):
         self.apply(self.checkpoint(step))
         source = checkpoint_id(self.attempt.attempt_id, step)
         self.ledger.interrupt(self.attempt, LOST)
-        self.ledger.retry(self.run_id)
+        retry(self.ledger, self.run_id, self.attempt.attempt_id)
         self.claim()
         self.apply(self.preflight())
         return source
@@ -193,7 +195,7 @@ class JournalTests(TestCase):
             MetricPoint(type="metric", step=1, epoch=1.0, loss=1.0), self.checkpoint(1), self.model(),
             AttemptFailed(error=LOST),
         )
-        self.ledger.retry(self.run_id)
+        retry(self.ledger, self.run_id, self.attempt.attempt_id)
         self.claim()
         current, before = self.attempt, self.snapshot()
         mixed = type(old)(**{**vars(current), "fence": old.fence})
@@ -245,7 +247,7 @@ class JournalTests(TestCase):
         self.apply(ValuesPinned(config=CONFIG, runtime=RUNTIME))
 
         self.ledger.interrupt(self.attempt, LOST)
-        self.ledger.retry(self.run_id)
+        retry(self.ledger, self.run_id, self.attempt.attempt_id)
         self.claim()
         self.assertEqual(self.ledger.training_config(self.attempt), CONFIG)
         self.apply(self.preflight())
@@ -343,7 +345,7 @@ class JournalTests(TestCase):
         self.apply(self.checkpoint(5))
         source = checkpoint_id(self.attempt.attempt_id, 5)
         self.ledger.interrupt(self.attempt, LOST)
-        self.ledger.retry(self.run_id, RetryRunRequest(start_from="beginning"))
+        retry(self.ledger, self.run_id, start_from="beginning")
         self.claim()
         self.apply(self.preflight())
         self.assertIsNone(self.ledger.start_checkpoint(self.attempt))
@@ -352,7 +354,7 @@ class JournalTests(TestCase):
     def test_a_final_error_interrupts_or_fails_the_run(self):
         self.apply(AttemptFailed(error=LOST))
         self.assertEqual(self.ledger.get(self.run_id).state, "interrupted")
-        self.ledger.retry(self.run_id)
+        retry(self.ledger, self.run_id, self.attempt.attempt_id)
         self.claim()
         self.apply(AttemptFailed(error=RunError(code="out_of_memory", message="Full.", retryable=False)))
         self.assertEqual(self.ledger.get(self.run_id).state, "failed")
@@ -377,7 +379,7 @@ class JournalTests(TestCase):
         launched = self.ledger.attempt(self.run_id, self.attempt.attempt_id).launched_at
         self.ledger.mark_launched(self.attempt, "local")
         self.assertEqual(self.ledger.attempt(self.run_id, self.attempt.attempt_id).launched_at, launched)
-        self.ledger.cancel(self.run_id)
+        cancel(self.ledger, self.run_id, self.attempt.attempt_id)
         self.assertFalse(self.ledger.claim_training())
         (leftover,) = self.ledger.training_attempts()
         self.assertEqual((leftover.active, leftover.fence), (False, ""))

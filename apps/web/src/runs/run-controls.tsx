@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, ReactNode, RefObject } from 'react';
-import type { JobRun, RetryRunRequest } from '../api/generated/runs';
+import type { KeyboardEvent, MouseEvent, ReactNode, RefObject } from 'react';
+import type { JobRun } from '../api/generated/runs';
 import { beginning, cancelEffect, canCancel, canRetry, retryRequest, startOptions } from './controls';
-import type { StartOption } from './controls';
+import type { Confirmable, RetryStart, StartOption } from './controls';
 import type { RunAction, RunSnapshot } from './run-data';
 import { Time } from './status';
 
@@ -24,13 +24,15 @@ function ignoreHeldKey(event: KeyboardEvent) {
 /** Cancel or retry the run. Both need a second step, and neither is ever sent automatically. */
 export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   run: JobRun; snapshot: RunSnapshot; heading: RefObject<HTMLHeadingElement | null>;
-  onCancel: () => void; onRetry: (start: RetryRunRequest) => void;
+  onCancel: (shown: Confirmable) => void; onRetry: (shown: Confirmable, start: RetryStart) => void;
 }) {
   const [opened, setOpened] = useState<Opened | null>(null);
   const openers = useRef<Partial<Record<Kind, HTMLButtonElement | null>>>({});
   const { action } = snapshot;
   const busy = action !== null && action.status !== 'finished';
-  const { historyChecked } = snapshot;
+  // While new activity loads, this can be a little older than the run. It still has to mean the same thing.
+  const shown = snapshot.confirmable;
+  const ready = shown !== null && shown.run.attempt_id === run.attempt_id && shown.run.state === run.state;
   const allowed = { cancel: canCancel(run), retry: canRetry(run) };
   // It closes if the run moves on, such as after a change in another tab. Its text never changes
   // while it's open, so a click can't confirm something that it didn't say when the click started.
@@ -53,19 +55,21 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const toggle = (kind: Kind) => {
     if (open === kind) setOpened(null);
     // Otherwise, a panel opened now could be confirmed before its user sees what the first request did.
-    // The run and its activity must also be from one history, because that's what the user confirms.
-    else if (!busy && historyChecked) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, effect: cancelEffect(run), sent: false });
+    // The run and its activity must also agree, because that's what the user confirms.
+    else if (!busy && ready) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, effect: cancelEffect(run), sent: false });
   };
-  const send = (request: () => void) => {
-    if (!opened || opened.sent) return;
+  const send = (request: (shown: Confirmable) => void) => {
+    if (!opened || opened.sent || !shown || !ready) return;
     setOpened({ ...opened, sent: true });
-    request();
+    request(shown);
   };
+  const blocked = snapshot.problem ? 'You can continue once the page has loaded the run again.'
+    : ready ? null : 'You can continue once the run’s activity has loaded.';
   const close = () => setOpened(null);
   const opener = (kind: Kind, label: string, style: string) => allowed[kind] && (
     <Opener
       onButton={button => { openers.current[kind] = button; }} heading={heading}
-      className={`button ${style}`} expanded={open === kind} disabled={busy || !historyChecked} onClick={() => toggle(kind)}
+      className={`button ${style}`} expanded={open === kind} disabled={busy || !ready} onClick={() => toggle(kind)}
     >{label}</Opener>
   );
   return (
@@ -75,18 +79,18 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
         {opener('cancel', 'Cancel run', 'button-secondary')}
       </div>
       {open === 'cancel' && (
-        <CancelPanel effect={opened!.effect} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(onCancel)} onClose={close} />
+        <CancelPanel effect={opened!.effect} busy={busy} blocked={blocked} onConfirm={() => send(onCancel)} onClose={close} />
       )}
       {open === 'retry' && (
         <RetryPanel
-          run={run} snapshot={snapshot} busy={busy} onClose={close}
-          onConfirm={start => send(() => onRetry(start))}
+          run={run} snapshot={snapshot} busy={busy} blocked={blocked} onClose={close}
+          onConfirm={start => send(shown => onRetry(shown, start))}
         />
       )}
       {/* These are next to the button that was pressed, so they're visible on a small screen. */}
       <p className="control-progress" role="status">{
         busy ? action.message ?? progressText[action.kind]
-          : historyChecked || !(allowed.cancel || allowed.retry) ? ''
+          : ready || !(allowed.cancel || allowed.retry) ? ''
           : 'You can cancel or retry this run once its activity has loaded.'
       }</p>
       {busy && action.warning && <p className="notice">{action.warning}</p>}
@@ -118,26 +122,50 @@ function Opener({ onButton, heading, className, expanded, disabled, onClick, chi
   );
 }
 
-const connectionProblem = ({ problem }: RunSnapshot) => (
-  problem ? 'You can continue once the page has loaded the run again.' : null);
+/**
+ * What a confirm button would have done when each kind of press started. Undefined means that
+ * there's no press. A press that never becomes a click must not affect a later click.
+ */
+function usePresses() {
+  const presses = useRef<{ pointer?: string | null; key?: string | null }>({});
+  useEffect(() => {
+    // A cancelled pointer never clicks, and neither does one that's released somewhere else. Every
+    // other click with a pointer starts its own press first.
+    const cancelled = () => { presses.current.pointer = undefined; };
+    // Releasing Space clicks straight after this event, so wait until that's done. This also hears
+    // the release if focus has moved.
+    const released = () => setTimeout(() => { presses.current.key = undefined; });
+    window.addEventListener('pointercancel', cancelled, true);
+    window.addEventListener('keyup', released, true);
+    return () => {
+      window.removeEventListener('pointercancel', cancelled, true);
+      window.removeEventListener('keyup', released, true);
+    };
+  }, []);
+  return presses;
+}
 
-/** A step that needs confirming. `blocked` says why it can't be confirmed yet. */
-function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose, children }: {
-  title: string; confirm: string; style: string; busy: boolean; blocked: string | null; keep: string;
+/**
+ * A step that needs confirming. `choice` identifies exactly what it would do, because different
+ * choices can have the same button text. `blocked` says why it can't be confirmed yet.
+ */
+function Panel({ title, confirm, choice, style, busy, blocked, keep, onConfirm, onClose, children }: {
+  title: string; confirm: string; choice: string; style: string; busy: boolean; blocked: string | null; keep: string;
   onConfirm: () => void; onClose: () => void; children: ReactNode;
 }) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   // What this button would do now. Null means nothing.
-  const offer = busy || blocked !== null ? null : confirm;
-  // What it would have done when the current press started. Undefined means that there's no press,
-  // such as when a screen reader clicks it.
-  const pressed = useRef<string | null | undefined>(undefined);
-  const press = () => { pressed.current = offer; };
-  const click = () => {
-    const started = pressed.current;
-    pressed.current = undefined;
+  const offer = busy || blocked !== null ? null : choice;
+  const presses = usePresses();
+  const click = ({ detail, nativeEvent }: MouseEvent) => {
+    // A keyboard or screen reader click has no pointer. A screen reader click usually has no press
+    // either, so an abandoned pointer press must not stop it.
+    const pointer = detail > 0 || Boolean((nativeEvent as PointerEvent).pointerType);
+    const kind = pointer ? 'pointer' : 'key';
+    const started = presses.current[kind];
+    presses.current[kind] = undefined;
     // It can change during a press, which must not confirm something new.
     if (offer !== null && (started === undefined || started === offer)) onConfirm();
   };
@@ -154,8 +182,8 @@ function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose,
         <button
           className={`button ${style}`} aria-disabled={busy || blocked !== null}
           aria-describedby={blocked ? `${id}-blocked` : undefined}
-          onPointerDown={press}
-          onKeyDown={event => { if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) press(); }}
+          onPointerDown={() => { presses.current.pointer = offer; }}
+          onKeyDown={event => { if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) presses.current.key = offer; }}
           onClick={click}
         >{confirm}</button>
         {/* Once it's sent, closing the panel doesn't stop it. */}
@@ -170,7 +198,7 @@ function CancelPanel({ effect, busy, blocked, onConfirm, onClose }: {
 }) {
   return (
     <Panel
-      title="Cancel this run?" confirm="Yes, cancel run" keep="Keep run" style="button-danger"
+      title="Cancel this run?" confirm="Yes, cancel run" choice={effect} keep="Keep run" style="button-danger"
       busy={busy} blocked={blocked} onConfirm={onConfirm} onClose={onClose}
     >
       <p>{effect} This can’t be undone. A cancelled run can’t be resumed, but its history stays.</p>
@@ -178,9 +206,9 @@ function CancelPanel({ effect, busy, blocked, onConfirm, onClose }: {
   );
 }
 
-export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
-  run: JobRun; snapshot: RunSnapshot; busy: boolean;
-  onConfirm: (start: RetryRunRequest) => void; onClose: () => void;
+export function RetryPanel({ run, snapshot, busy, blocked: notReady, onConfirm, onClose }: {
+  run: JobRun; snapshot: RunSnapshot; busy: boolean; blocked: string | null;
+  onConfirm: (start: RetryStart) => void; onClose: () => void;
 }) {
   const name = useId();
   const { attempts, checkpoints, events, detailsReady } = snapshot;
@@ -192,7 +220,7 @@ export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
   const start = options.find(option => option.id === chosen);
   const removed = detailsReady && typeof chosen === 'string' && !start;
 
-  const blocked = connectionProblem(snapshot)
+  const blocked = notReady
     ?? (!detailsReady ? 'Loading the latest attempts and checkpoints…'
       : removed ? 'The checkpoint you chose is no longer available. Choose where to start.'
       : !start ? `${reason ? `${reason} ` : ''}Choose where to start.`
@@ -200,7 +228,7 @@ export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
   const attempt = `Start attempt ${run.attempt_number + 1}`;
   return (
     <Panel
-      title="Retry this run" keep="Close" style="button-primary" busy={busy} blocked={blocked} onClose={onClose}
+      title="Retry this run" choice={start?.id ?? ''} keep="Close" style="button-primary" busy={busy} blocked={blocked} onClose={onClose}
       confirm={!start ? attempt : start.id === beginning ? `${attempt} from the beginning` : `${attempt} from step ${start.step}`}
       onConfirm={() => { if (start) onConfirm(retryRequest(start.id)); }}
     >

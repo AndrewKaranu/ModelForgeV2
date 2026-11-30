@@ -42,7 +42,15 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
   }, [client, runId]);
 
   const { run, missing, problem, loadedAt } = snapshot;
-  if (missing) return <RunNotFound message="This controller doesn’t have this run." />;
+  // Losing or finding the run replaces the whole page. If that removes what had focus, move it to the new heading.
+  const wasMissing = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!run && !missing) return;
+    const replaced = wasMissing.current !== null && wasMissing.current !== missing;
+    wasMissing.current = missing;
+    if (replaced && document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  }, [run, missing]);
+  if (missing) return <RunNotFound message="This controller doesn’t have this run." heading={heading} />;
   if (!run || loadedAt === null) {
     return (
       <>
@@ -65,8 +73,8 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
       <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} heading={heading} />
       <RunControls
         run={run} snapshot={snapshot} heading={heading}
-        onCancel={() => polling.current?.cancel(snapshot)}
-        onRetry={start => polling.current?.retry(snapshot, start)}
+        onCancel={shown => polling.current?.cancel(shown)}
+        onRetry={(shown, start) => polling.current?.retry(shown, start)}
       />
       {earlier && (
         <p className="notice">

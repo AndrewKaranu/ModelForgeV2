@@ -45,6 +45,7 @@ class RunFixtureTests(TestCase):
             "runs": JobPage, "attempts": AttemptPage, "checkpoints": CheckpointPage, "events": EventPage,
             "output": OutputPage, "retry_from_checkpoint": RetryRunRequest,
             "error_settings": RunApiError, "error_training_unavailable": RunApiError,
+            "error_attempt_changed": RunApiError, "error_run_changed": RunApiError,
         }
         self.assertEqual(document.keys(), models.keys())
         parsed = {}
@@ -95,10 +96,16 @@ class RunRequestTests(TestCase):
                 RUN_REQUEST.validate_json(json.dumps(bad))
 
     def test_retry_names_a_checkpoint_only_when_starting_from_one(self):
-        self.assertEqual(RetryRunRequest().start_from, "latest")
-        RetryRunRequest(start_from="checkpoint", checkpoint_id="ckpt")
-        for bad in ({"start_from": "checkpoint"}, {"checkpoint_id": "ckpt"},
-                    {"start_from": "beginning", "checkpoint_id": "ckpt"}):
+        seen = {"expected_attempt_id": "attempt", "expected_event": {"sequence": 1}}
+        self.assertEqual(RetryRunRequest(**seen).start_from, "latest")
+        RetryRunRequest(**seen, start_from="checkpoint", checkpoint_id="ckpt")
+        for bad in (
+            {}, {**seen, "expected_attempt_id": " "}, {**seen, "expected_event": None},
+            {"expected_attempt_id": "attempt"}, {"expected_event": {"sequence": 1}},
+            {**seen, "start_from": "checkpoint"},
+            {**seen, "checkpoint_id": "ckpt"},
+            {**seen, "start_from": "beginning", "checkpoint_id": "ckpt"},
+        ):
             with self.subTest(retry=bad), self.assertRaises(ValidationError):
                 RetryRunRequest(**bad)
 

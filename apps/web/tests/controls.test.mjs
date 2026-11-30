@@ -133,9 +133,9 @@ test('the retry panel never chooses a start by itself when one was refused or th
   const load = await moduleLoader(t);
   const { RetryPanel } = await load('/src/runs/run-controls.tsx');
   const { emptyRun } = await load('/src/runs/run-data.ts');
-  const render = ({ run, attempts, events }, checkpoints, change = {}) => renderToStaticMarkup(createElement(RetryPanel, {
+  const render = ({ run, attempts, events }, checkpoints, change = {}, blocked = null) => renderToStaticMarkup(createElement(RetryPanel, {
     run, snapshot: { ...emptyRun, run, attempts, events, checkpoints, detailsReady: true, ...change },
-    busy: false, onConfirm: () => {}, onClose: () => {},
+    busy: false, blocked, onConfirm: () => {}, onClose: () => {},
   }));
   const stopped = history([null, 'runtime_error', true]);
   const checkpoints = [checkpoint('a1', 20), checkpoint('a1', 10)];
@@ -151,7 +151,7 @@ test('the retry panel never chooses a start by itself when one was refused or th
   const loading = render(stopped, checkpoints, { detailsReady: false });
   assert.doesNotMatch(loading, /type="radio"/);
   assert.match(loading, /aria-disabled="true"[^>]*>Start attempt 2</);
-  const offline = render(stopped, checkpoints, { problem: { offline: true, message: 'Offline' } });
+  const offline = render(stopped, checkpoints, {}, 'Offline');
   assert.match(offline, /aria-disabled="true"[^>]*>Start attempt 2 from step 20</);
   assert.match(render({ ...stopped, run: { ...stopped.run, worker_active: true } }, checkpoints), /The previous worker is still stopping\./);
 });

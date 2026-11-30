@@ -1464,6 +1464,25 @@
     "complete": false
   },
   "retry_from_checkpoint": {
+    "expected_attempt_id": "att_e2",
+    "expected_event": {
+      "schema_version": 1,
+      "run_id": "run_e",
+      "attempt_id": "att_e2",
+      "sequence": 14,
+      "at": "2026-11-28T10:06:30Z",
+      "payload": {
+        "type": "metric",
+        "step": 48,
+        "epoch": 1.5,
+        "loss": 1.48,
+        "eval_loss": null,
+        "learning_rate": null,
+        "grad_norm": null,
+        "supervised_tokens": null,
+        "peak_vram_mib": 6650
+      }
+    },
     "start_from": "checkpoint",
     "checkpoint_id": "ckpt_run_e_32"
   },
@@ -1486,6 +1505,18 @@
   "error_training_unavailable": {
     "code": "training_unavailable",
     "message": "Training isn't available on this controller yet.",
+    "issues": [],
+    "total_issues": 0
+  },
+  "error_attempt_changed": {
+    "code": "attempt_changed",
+    "message": "This run is on another attempt, so the request was not applied.",
+    "issues": [],
+    "total_issues": 0
+  },
+  "error_run_changed": {
+    "code": "run_changed",
+    "message": "This run has changed, so the request was not applied.",
     "issues": [],
     "total_issues": 0
   }

@@ -46,7 +46,7 @@ class Controller {
       const respond = () => {
         if (request.method === 'GET') return this.respond(url);
         this.posts.push([url.pathname, body ? JSON.parse(body) : null]);
-        return this.change(url.pathname.split('/')[4]);
+        return this.change(url.pathname.split('/')[4], JSON.parse(body));
       };
       if (!override) return respond();
       override.times -= 1;
@@ -56,9 +56,25 @@ class Controller {
     }
   };
 
-  /** Cancel or retry, with the controller's own rules. */
-  change(action) {
+  /** What the real controller checks first. Returns the refusal, if there is one. */
+  refuse(action, { expected_attempt_id, expected_event }) {
+    const { run, events } = this;
+    if (run.attempt_id !== expected_attempt_id) return 'attempt_changed';
+    const saved = events.find(event => event.sequence === expected_event.sequence);
+    if (saved?.attempt_id !== run.attempt_id || JSON.stringify(saved) !== JSON.stringify(expected_event)) return 'run_changed';
+    if (action === 'retry') return run.state === 'interrupted' && saved.sequence !== run.last_sequence ? 'run_changed' : null;
+    const working = ['validating', 'running', 'finalizing'];
+    const before = events.find(event => event.sequence > saved.sequence && event.payload.type === 'state_changed')?.payload.from_state
+      ?? run.state;
+    const ended = ['succeeded', 'failed', 'cancelled'].includes(run.state);
+    return ended || before === run.state || (working.includes(before) && working.includes(run.state)) ? null : 'run_changed';
+  }
+
+  /** Cancel or retry, with the controller's own rules. Without a body, it's a change from another page. */
+  change(action, body) {
     const { run } = this;
+    const refusal = body && this.refuse(action, body);
+    if (refusal) return failure(409, refusal)();
     if (action === 'retry') {
       if (run.state !== 'interrupted') return failure(409, 'run_not_interrupted')();
       const number = run.attempt_number + 1;
@@ -253,11 +269,10 @@ test('events are never newer than the run they are shown with', async t => {
     return respond();
   });
   const watcher = watchRun(controller);
-  assertComplete(await watcher.idle(), saved);
-  // The first copy only has its own events. No update has events that are newer than its run.
-  const first = watcher.updates.find(update => update.eventsLoaded);
+  const first = await watcher.idle();
   assert.deepEqual([first.run.last_sequence, first.events.length], [20, 20]);
   assert.equal(first.events.some(event => event.payload.to_state === 'succeeded'), false);
+  assertComplete(await watcher.next(), saved);
   assert(watcher.updates.every(update => update.events.length <= update.run.last_sequence));
 });
 
@@ -830,8 +845,9 @@ test('waiting ends when the time is up or the signal is aborted', async t => {
 // ==================== Cancel and retry ====================
 
 const fromStart = { start_from: 'beginning' };
-/** Everything on the page when the user confirms. */
-const shown = watcher => watcher.updates.findLast(update => update.run);
+/** What the page shows when the user confirms. */
+const shown = watcher => watcher.updates.findLast(update => update.run).confirmable;
+const expected = ({ event }) => ({ expected_attempt_id: event.attempt_id, expected_event: event });
 // Without this, the client doesn't read the response as JSON.
 const json = { 'Content-Type': 'application/json' };
 const dropped = async respond => {
@@ -857,7 +873,8 @@ test('cancelling waits for a newer copy of the run before it finishes', async t 
   watcher.expect();
   watcher.polling.wake();
   await until(() => controller.overrides[0].times === 0);
-  watcher.polling.cancel(shown(watcher));
+  const confirmed = shown(watcher);
+  watcher.polling.cancel(confirmed);
   // Another click while it's being sent does nothing.
   watcher.polling.cancel(shown(watcher));
   await until(() => watcher.updates.at(-1).action?.status === 'checking');
@@ -869,17 +886,17 @@ test('cancelling waits for a newer copy of the run before it finishes', async t 
   assert(after.filter(update => update.run.state === 'running').length > 1, 'the old copy never loaded');
   assert(after.every(update => update.action !== null || update.run.state === 'cancelled'));
   assert.deepEqual([snapshot.run.state, snapshot.action], ['cancelled', null]);
-  assert.deepEqual(controller.posts, [[`/api/runs/${snapshot.run.run_id}/cancel`, null]]);
+  assert.deepEqual(controller.posts, [[`/api/runs/${snapshot.run.run_id}/cancel`, expected(confirmed)]]);
   assert(watcher.updates.every(update => update.action?.status !== 'finished'));
 });
 
 test('a run that ended before it could be cancelled is never described as cancelled', async t => {
   const { watchRun } = await setup(t);
-  for (const when of ['before the check', 'after the check']) {
+  for (const when of ['before it’s confirmed', 'while it’s being sent']) {
     const { controller, upTo } = gpuController('g8', 70);
     const watcher = watchRun(controller);
     await watcher.idle();
-    if (when === 'before the check') upTo(71);
+    if (when === 'before it’s confirmed') upTo(71);
     else {
       controller.replace(/cancel$/, respond => {
         upTo(71);
@@ -894,48 +911,58 @@ test('a run that ended before it could be cancelled is never described as cancel
       kind: 'cancel', status: 'finished', warning: null, uncertain: false,
       message: 'This run had already ended, so it wasn’t cancelled. Its state is “Succeeded”.',
     }, when);
-    assert.equal(controller.posts.length, when === 'before the check' ? 0 : 1);
+    assert.equal(controller.posts.length, 1);
   }
 });
 
-test('cancelling never affects an attempt or an outcome that wasn’t shown', async t => {
+test('cancelling never affects an attempt, a history or an outcome that wasn’t shown', async t => {
   const { watchRun } = await setup(t);
   const cancel = async (controller, change) => {
     const watcher = watchRun(controller);
     await watcher.idle();
+    const confirmed = shown(watcher);
     change();
     watcher.expect();
-    watcher.polling.cancel(shown(watcher));
-    return watcher.idle();
+    watcher.polling.cancel(confirmed);
+    const result = await watcher.idle();
+    // It sends exactly what was shown, and leaves the decision to the controller.
+    assert.deepEqual(controller.posts, [[`/api/runs/${result.run.run_id}/cancel`, expected(confirmed)]]);
+    return result;
   };
-  const changed = 'This run has changed, so the cancel request wasn’t sent. Check its current state first.';
   // Another page started attempt 2, which looks the same except for its attempt.
   let { controller } = interrupted();
   let result = await cancel(controller, () => {
     controller.change('retry');
     controller.move('interrupted');
   });
-  assert.deepEqual([controller.posts, result.run.attempt_number, result.action.message], [[], 2, changed]);
+  assert.deepEqual([result.run.attempt_number, result.run.state, result.action.message, result.action.uncertain],
+    [2, 'interrupted', 'attempt_changed message', false]);
 
   // The user was told that a queued attempt wouldn't start, but it has.
   ({ controller } = gpuController('g8', 1));
   result = await cancel(controller, () => controller.move('validating'));
-  assert.deepEqual([controller.posts, result.run.state, result.action.message], [[], 'validating', changed]);
+  assert.deepEqual([result.run.state, result.action.message], ['validating', 'run_changed message']);
 
-  // The same event number has a different history.
-  ({ controller } = interrupted());
-  result = await cancel(controller, () => { controller.run = { ...controller.run, updated_at: 'another history' }; });
-  assert.deepEqual([controller.posts, result.action.message], [[], changed]);
+  // A restored backup has the same attempt, state and event number, or has gone further.
+  for (const extra of [0, 1]) {
+    ({ controller } = gpuController('g8', 20));
+    result = await cancel(controller, () => {
+      controller.events = controller.events.map(event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
+      if (extra) controller.events.push({ ...controller.events.at(-1), sequence: 21 });
+      controller.run = { ...controller.run, last_sequence: 20 + extra, updated_at: '2026-11-01T00:00:01Z' };
+    });
+    assert.deepEqual([result.run.state, result.action.message], ['running', 'run_changed message']);
+  }
 
   // Training that has continued still stops, as the user was told.
   ({ controller } = gpuController('g8', 20));
   result = await cancel(controller, () => controller.move('finalizing'));
-  assert.deepEqual([controller.posts.length, result.run.state, result.action], [1, 'cancelled', null]);
+  assert.deepEqual([result.run.state, result.action], ['cancelled', null]);
 
-  // If someone else has already cancelled it, there's nothing to send.
+  // If someone else has already cancelled it, that's what the user wanted.
   ({ controller } = interrupted());
   result = await cancel(controller, () => controller.move('cancelled'));
-  assert.deepEqual([controller.posts, result.run.state, result.action], [[], 'cancelled', null]);
+  assert.deepEqual([result.run.state, result.action], ['cancelled', null]);
 });
 
 test('a lost reply is never sent again, and the next copy of the run shows what happened', async t => {
@@ -976,7 +1003,7 @@ test('a lost reply is never sent again, and the next copy of the run shows what 
         assert.match(action.message, saved
           ? /^The reply to your retry was lost\. When last checked, the run was on attempt 2, which your retry or another page could have started\./
           : kind === 'cancel' ? /the run’s state was “Interrupted”, but the request could still arrive and cancel it\.$/
-          : /no new attempt had started, but the request could still arrive\. If you retry again, both requests could start an attempt\.$/, label);
+          : /no new attempt had started, but the request could still arrive\. If you retry again now, only one of the two requests can start an attempt\.$/, label);
       }
       assert(!JSON.stringify(watcher.updates).includes('private'), label);
     }
@@ -1010,66 +1037,55 @@ test('while the controller is unreachable, a lost reply stays unknown and nothin
   assert.equal(controller.count(/^POST/), 1);
 });
 
-test('a retry sends exactly the chosen start, and only for the attempt that was shown', async t => {
+test('a retry sends exactly the chosen start, and only for the attempt and history that were shown', async t => {
   const { watchRun } = await setup(t);
   for (const start of [fromStart, { start_from: 'checkpoint', checkpoint_id: 'ckpt' }]) {
     const { controller } = interrupted();
-    const { attempt_id: attemptId, run_id: runId } = controller.run;
+    const { run_id: runId } = controller.run;
     const watcher = watchRun(controller);
     await watcher.idle();
+    const confirmed = shown(watcher);
     watcher.expect();
-    watcher.polling.retry(shown(watcher), start);
+    watcher.polling.retry(confirmed, start);
     const { run, action, attempts, detailsReady } = await watcher.idle();
-    assert.deepEqual(controller.posts, [[`/api/runs/${runId}/retry`, start]]);
+    assert.deepEqual(controller.posts, [[`/api/runs/${runId}/retry`, { ...start, ...expected(confirmed) }]]);
     assert.deepEqual([run.state, run.attempt_number, action, detailsReady], ['queued', 2, null, true]);
     assert(attempts.some(attempt => attempt.attempt_id === run.attempt_id));
   }
 
-  // Another tab cancelled it, without starting another attempt.
-  const cancelled = interrupted().controller;
-  const cancelledWatcher = watchRun(cancelled);
-  await cancelledWatcher.idle();
-  cancelled.change('cancel');
-  cancelledWatcher.expect();
-  cancelledWatcher.polling.retry(shown(cancelledWatcher), fromStart);
-  assert.match((await cancelledWatcher.idle()).action.message, /^This run has changed/);
-  assert.deepEqual(cancelled.posts, []);
-
-  // Another tab retried it, and that attempt was interrupted too. The API would accept a second retry.
-  const { controller } = interrupted();
-  const { attempt_id: attemptId } = controller.run;
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  controller.change('retry');
-  controller.move('interrupted', { error: { code: 'gpu_busy', message: 'Busy', retryable: true } });
-  watcher.expect();
-  watcher.polling.retry(shown(watcher), fromStart);
-  const { run, action } = await watcher.idle();
-  assert.deepEqual([controller.posts, run.attempt_number, run.state], [[], 2, 'interrupted']);
-  assert.equal(action.message, 'This run has changed, so the retry wasn’t sent. Check its current state first.');
-  // The message goes away once the run changes again.
-  controller.change('retry');
-  assert.equal((await watcher.next()).action, null);
-});
-
-test('if the run can’t be checked first, the retry isn’t sent', async t => {
-  const { watchRun } = await setup(t);
-  for (const respond of [offline, () => new Response(''), failure(503, 'run_storage_unavailable', 'Storage is unavailable.')]) {
+  const retryAgain = controller => {
+    controller.change('retry');
+    controller.move('interrupted', { error: { code: 'gpu_busy', message: 'Busy', retryable: true } });
+  };
+  for (const [change, message, state, number] of [
+    [controller => controller.change('cancel'), 'run_not_interrupted message', 'cancelled', 1],
+    // Attempt 2 was interrupted too, so only the attempt shows that this isn't the same retry.
+    [retryAgain, 'attempt_changed message', 'interrupted', 2],
+    [controller => {
+      controller.events = controller.events.with(-1, { ...controller.events.at(-1), at: '2026-11-01T00:00:00Z' });
+      controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
+    }, 'run_changed message', 'interrupted', 1],
+  ]) {
     const { controller } = interrupted();
     const watcher = watchRun(controller);
     await watcher.idle();
-    controller.replace(/\/runs\/[^/]+$/, respond);
+    const confirmed = shown(watcher);
+    change(controller);
     watcher.expect();
-    watcher.polling.retry(shown(watcher), fromStart);
-    const { action } = await watcher.idle();
-    assert.equal(controller.count(/^POST/), 0);
-    assert.match(action.message, /^(Could not reach the local controller\..*|This run could not be loaded\.|Storage is unavailable\.) The retry wasn’t sent\.$/);
+    watcher.polling.retry(confirmed, fromStart);
+    const { run, action } = await watcher.idle();
+    assert.deepEqual([run.state, run.attempt_number, action.message, action.uncertain], [state, number, message, false]);
+    // The message goes away once the run changes again.
+    if (state !== 'interrupted') continue;
+    controller.change('retry');
+    assert.equal((await watcher.next()).action, null);
   }
 });
 
 test('a refused request shows the controller’s reason, and loads the choices again', async t => {
   const { watchRun } = await setup(t);
-  for (const [status, code] of [[404, 'checkpoint_not_found'], [409, 'run_not_interrupted'], [503, 'training_unavailable']]) {
+  for (const [status, code] of [[404, 'checkpoint_not_found'], [409, 'run_not_interrupted'], [503, 'training_unavailable'],
+    [409, 'attempt_changed'], [409, 'run_changed']]) {
     const { controller } = interrupted();
     const watcher = watchRun(controller);
     await watcher.idle();
@@ -1149,443 +1165,247 @@ test('a lost-reply warning stays after leaving, a missing run, or a later refusa
   assert.equal((await watchRun(controller, run.run_id, shared).idle()).action, null);
 });
 
-test('a lost-reply warning stays on a new attempt, which the request could still affect', async t => {
+test('a lost request can’t affect a new attempt, so its warning changes to say that', async t => {
+  const { watchRun } = await setup(t);
+  for (const kind of ['cancel', 'retry']) {
+    const { controller } = interrupted();
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    let send;
+    controller.replace(new RegExp(`${kind}$`), respond => {
+      send = respond;
+      return offline();
+    });
+    watcher.expect();
+    if (kind === 'cancel') watcher.polling.cancel(shown(watcher));
+    else watcher.polling.retry(shown(watcher), fromStart);
+    assert.match((await watcher.idle()).action.message, /could still arrive/);
+    controller.change('retry');
+    const { run, action } = await watcher.next();
+    assert.deepEqual([run.attempt_number, action.uncertain], [2, true]);
+    const message = kind === 'cancel'
+      ? 'The reply to your cancel request was lost. When last checked, the run had changed, so that request can’t cancel it any more. Its state was “Queued”.'
+      : 'The reply to your retry was lost. When last checked, the run was on attempt 2, which your retry or another page could have started. Check where it started before you continue. That request can’t start another attempt.';
+    assert.equal(action.message, message);
+
+    // The late request changes nothing, even if the new attempt has been interrupted too.
+    controller.move('interrupted');
+    assert.equal((await (await send()).json()).code, 'attempt_changed');
+    const later = await watcher.next();
+    assert.deepEqual([later.run.attempt_number, later.run.state, later.action.message], [2, 'interrupted', message]);
+    // This is no longer about the current attempt, so it goes away.
+    controller.change('retry');
+    assert.equal((await watcher.next()).action, null);
+  }
+});
+
+test('a lost request never seems to apply to another attempt that looks the same', async t => {
+  const { watchRun } = await setup(t);
+  for (const kind of ['cancel', 'retry']) {
+    const { controller } = interrupted();
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    controller.replace(new RegExp(`${kind}$`), offline);
+    watcher.expect();
+    if (kind === 'cancel') watcher.polling.cancel(shown(watcher));
+    else watcher.polling.retry(shown(watcher), fromStart);
+    await watcher.idle();
+    if (kind === 'cancel') {
+      // The page doesn't see attempt 2 until it has been interrupted too.
+      controller.change('retry');
+      controller.move('interrupted');
+    } else {
+      // A restored history has another attempt, but the same number of events.
+      controller.events = controller.events.map(event => ({ ...event, attempt_id: 'other' }));
+      controller.run = { ...controller.run, attempt_id: 'other', updated_at: '2026-11-01T00:00:01Z' };
+    }
+    const { action } = await watcher.next();
+    assert.match(action.message, kind === 'cancel' ? /can’t cancel it any more/ : /That request can’t start another attempt\.$/);
+    assert.doesNotMatch(action.message, /could still arrive/);
+  }
+});
+
+test('a lost cancel can’t do something else, so its warning says that it no longer applies', async t => {
+  const { watchRun } = await setup(t);
+  const { controller } = gpuController('g8', 20);
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  let send;
+  controller.replace(/cancel$/, respond => {
+    send = respond;
+    return offline();
+  });
+  watcher.expect();
+  watcher.polling.cancel(shown(watcher));
+  await watcher.idle();
+  controller.move('interrupted');
+  assert.match((await watcher.next()).action.message, /that request can’t cancel it any more\. Its state was “Interrupted”\.$/);
+  assert.equal((await (await send()).json()).code, 'run_changed');
+});
+
+test('if a second retry works, the first one’s warning goes away', async t => {
   const { watchRun } = await setup(t);
   const { controller } = interrupted();
   const watcher = watchRun(controller);
   await watcher.idle();
-  controller.replace(/cancel$/, offline);
+  controller.replace(/retry$/, offline);
   watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  const warning = (await watcher.idle()).action;
-  assert.equal(warning.uncertain, true);
-  controller.change('retry');
-  const { run, action } = await watcher.next();
-  assert.deepEqual([run.attempt_number, action], [2, warning]);
-  // The late request cancels the new attempt. Then there's nothing left to warn about.
-  controller.change('cancel');
-  assert.equal((await watcher.next()).action, null);
-});
-
-test('a request is never sent to a restored history that has grown past the one shown', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8', 20);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  const confirmed = shown(watcher);
-  // The restored run has the same attempt and state, and more events. Only its events are different.
-  controller.events = controller.events.map(event => ({ ...event, at: '2026-11-01T00:00:00Z' }));
-  controller.events.push({ ...controller.events.at(-1), sequence: 21 });
-  controller.run = { ...controller.run, last_sequence: 21, updated_at: '2026-11-01T00:00:01Z' };
+  watcher.polling.retry(shown(watcher), fromStart);
+  assert.equal((await watcher.idle()).action.uncertain, true);
   watcher.expect();
-  watcher.polling.cancel(confirmed);
+  watcher.polling.retry(shown(watcher), fromStart);
   const { run, action } = await watcher.idle();
-  assert.deepEqual([controller.posts, run.state], [[], 'running']);
-  assert.equal(action.message, 'This run has changed, so the cancel request wasn’t sent. Check its current state first.');
+  assert.deepEqual([run.attempt_number, action], [2, null]);
 });
 
-test('an older event never stands in for activity that is still loading', async t => {
+test('an older copy of the run never changes what’s known about a lost request', async t => {
+  const { client, watchRun } = await setup(t);
+  const { controller } = interrupted();
+  const shared = client(controller);
+  const old = watchRun(controller, controller.run.run_id, shared);
+  await old.idle();
+  // This page's copy is from before the retry, but it arrives last.
+  const copy = Response.json(controller.run);
+  const held = Promise.withResolvers();
+  controller.replace(/\/runs\/[^/]+$/, async () => {
+    await held.promise;
+    return copy;
+  });
+  old.expect();
+  old.polling.wake();
+  await until(() => controller.overrides[0].times === 0);
+  const watcher = watchRun(controller, controller.run.run_id, shared);
+  await watcher.idle();
+  controller.replace(/retry$/, dropped);
+  watcher.expect();
+  watcher.polling.retry(shown(watcher), fromStart);
+  const { action } = await watcher.idle();
+  assert.match(action.message, /the run was on attempt 2/);
+  held.resolve();
+  assert.deepEqual((await old.idle()).action, action);
+  assert.deepEqual((await watcher.next()).action, action);
+});
+
+test('a run can only be confirmed with activity that agrees with it', async t => {
+  const { load } = await setup(t);
+  const { confirmable } = await load('/src/runs/controls.ts');
+  for (const last of [1, 20, 33, undefined]) {
+    const { run, events } = gpuController('g8', last).controller;
+    assert.deepEqual(confirmable(run, events), { run, event: events.at(-1) }, String(last));
+  }
+  const { run, events } = interrupted().controller;
+  assert.equal(confirmable(run, []), null);
+  assert.equal(confirmable(run, events.slice(0, -1)), null);
+  assert.equal(confirmable(run, events.filter(event => event.payload.type !== 'state_changed')), null);
+  // Only the last event is from another attempt.
+  const training = gpuController('g8', 20).controller;
+  assert.equal(confirmable(training.run, training.events.with(-1, { ...training.events.at(-1), attempt_id: 'other' })), null);
+  for (const change of [
+    { attempt_id: 'other' }, { state: 'running' }, { last_sequence: 34 }, { error: null },
+    ...['code', 'message', 'retryable'].map(name => ({ error: { ...run.error, [name]: 'other' } })),
+  ]) assert.equal(confirmable({ ...run, ...change }, events), null, JSON.stringify(change));
+});
+
+test('a run from before a restored backup is only paired with activity that says the same thing', async t => {
+  const { watchRun } = await setup(t);
+  // The run loads first, then a backup is restored before its activity loads. The restored run has
+  // the same number of events, but it's interrupted.
+  let { controller } = gpuController('g8', 20);
+  controller.replace(/events/, respond => {
+    controller.run = { ...controller.run, last_sequence: 19 };
+    controller.events = controller.events.slice(0, 19).map(event => ({ ...event, at: '2026-11-01T00:00:00Z' }));
+    controller.move('interrupted', { error: { code: 'worker_disconnected', message: 'Stopped.', retryable: true } });
+    return respond();
+  });
+  let watcher = watchRun(controller);
+  const mixed = await watcher.idle();
+  assert.deepEqual([mixed.run.state, mixed.events.length, mixed.confirmable], ['running', 20, null]);
+  // It's loaded again soon. Then they agree.
+  assert.equal(watcher.delays.at(-1), 2000);
+  const { run, events, confirmable } = await watcher.next();
+  assert.deepEqual([run.state, confirmable], ['interrupted', { run, event: events.at(-1) }]);
+
+  // It's also loaded again soon if the run isn't active.
+  ({ controller } = interrupted());
+  controller.replace(/events/, respond => {
+    const error = { code: 'out_of_memory', message: 'Another error.', retryable: true };
+    const last = controller.events.at(-1);
+    controller.events = controller.events.with(-1, { ...last, payload: { ...last.payload, error } });
+    controller.run = { ...controller.run, error, updated_at: '2026-11-01T00:00:01Z' };
+    return respond();
+  });
+  watcher = watchRun(controller);
+  assert.equal((await watcher.idle()).confirmable, null);
+  assert.equal(watcher.delays.at(-1), 2000);
+  assert.equal((await watcher.next()).confirmable.run.error.message, 'Another error.');
+  assert.equal(watcher.delays.at(-1), 10000);
+
+  // If both histories say the same thing, a request names the restored event, which is the one shown.
+  ({ controller } = gpuController('g8', 20));
+  controller.replace(/events/, respond => {
+    controller.events = controller.events.map(event => ({ ...event, at: '2026-11-01T00:00:00Z' }));
+    controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
+    return respond();
+  });
+  watcher = watchRun(controller);
+  const same = await watcher.idle();
+  assert.deepEqual([same.run.updated_at === controller.run.updated_at, same.confirmable.event], [false, controller.events.at(-1)]);
+
+  // In the case that the old check missed, the backup is restored after the first activity loads
+  // and before the newer activity does. Nothing from the old history can be confirmed afterwards.
+  let upTo;
+  ({ controller, upTo } = gpuController('g8', 15));
+  watcher = watchRun(controller);
+  await watcher.idle();
+  const old = shown(watcher);
+  upTo(17);
+  controller.replace(/events/, respond => {
+    controller.events = controller.events.map(event => (event.sequence > 15 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
+    controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
+    return respond();
+  });
+  const next = await watcher.next();
+  assert.deepEqual([next.confirmable.event, next.confirmable.run.state], [controller.events.at(-1), controller.run.state]);
+  // Event 15 is in both histories, so cancelling still does what that page said. Event 17 from the old one is refused.
+  assert.equal(controller.refuse('cancel', expected(old)), null);
+  assert.equal(controller.refuse('cancel', expected({ event: gpuRun('g8').events[16] })), 'run_changed');
+});
+
+test('while new activity loads, the last pair that agreed can still be used', async t => {
   const { watchRun } = await setup(t);
   const { controller, upTo } = gpuController('g8', 10);
   const watcher = watchRun(controller);
   await watcher.idle();
-  // The page shows the run at event 20, but its activity has only loaded up to event 10.
-  upTo(20);
+  const before = shown(watcher);
+  assert.equal(before.event.sequence, 10);
+  upTo(15);
   controller.replace(/events/, offline);
-  const { run, events } = await watcher.next();
-  assert.deepEqual([run.last_sequence, events.length], [20, 10]);
-  // The restored history is the same up to event 10, then different, and has grown past event 20.
-  upTo(21);
-  controller.events = controller.events.map(event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
+  const { run, outdated, confirmable } = await watcher.next();
+  assert.deepEqual([run.last_sequence, Boolean(outdated.events), confirmable], [15, true, before]);
+  // The controller accepts it, because this is ordinary progress.
   watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  assert.equal((await watcher.idle()).action.message, 'This run’s activity hasn’t loaded. The cancel request wasn’t sent.');
-  assert.deepEqual(controller.posts, []);
-});
-
-/** Change the controller just after it has answered this page's check of the run. */
-const afterRunCheck = (controller, change) => controller.replace(/\/runs\/[^/]+$/, async respond => {
-  const reply = await respond();
-  change();
-  return reply;
-});
-
-test('the last check also finds a new attempt, a new state, or a restored history', async t => {
-  const { watchRun } = await setup(t);
-  for (const kind of ['cancel', 'retry']) {
-    // Another page starts attempt 2, and it's interrupted too.
-    const { controller } = interrupted();
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const confirmed = shown(watcher);
-    afterRunCheck(controller, () => {
-      controller.change('retry');
-      controller.move('interrupted');
-    });
-    watcher.expect();
-    if (kind === 'cancel') watcher.polling.cancel(confirmed);
-    else watcher.polling.retry(confirmed, fromStart);
-    const { run, action } = await watcher.idle();
-    assert.deepEqual([controller.posts, run.attempt_number, run.state], [[], 2, 'interrupted'], kind);
-    assert.match(action.message, /^This run has changed/, kind);
-  }
-
-  // A restored history for the same attempt is in the same state and has grown.
-  let { controller } = gpuController('g8', 20);
-  let watcher = watchRun(controller);
-  await watcher.idle();
-  afterRunCheck(controller, () => {
-    controller.events = controller.events.map(event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
-    controller.events.push({ ...controller.events.at(-1), sequence: 21 });
-    controller.run = { ...controller.run, last_sequence: 21, updated_at: '2026-11-01T00:00:01Z' };
-  });
-  watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  let result = await watcher.idle();
-  assert.deepEqual([controller.posts, result.run.state], [[], 'running']);
-  assert.match(result.action.message, /^This run has changed/);
-
-  // The run ends after it was checked.
-  let upTo;
-  ({ controller, upTo } = gpuController('g8', 70));
-  watcher = watchRun(controller);
-  await watcher.idle();
-  afterRunCheck(controller, () => upTo(71));
-  watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  result = await watcher.idle();
-  assert.deepEqual([controller.posts, result.run.state], [[], 'succeeded']);
-  assert.match(result.action.message, /^This run had already ended, so it wasn’t cancelled/);
-
-  // Ordinary progress doesn't stop a cancel, even if it takes several pages to check.
-  for (const pageSize of [100, 3]) {
-    ({ controller, upTo } = gpuController('g8', 10));
-    watcher = watchRun(controller);
-    await watcher.idle();
-    controller.pageSize = pageSize;
-    afterRunCheck(controller, () => upTo(20));
-    watcher.expect();
-    watcher.polling.cancel(shown(watcher));
-    result = await watcher.idle();
-    assert.deepEqual([controller.posts.length, result.run.state, result.action], [1, 'cancelled', null], String(pageSize));
-  }
-
-  // The history is replaced between two pages of that check.
-  ({ controller, upTo } = gpuController('g8', 10));
-  watcher = watchRun(controller);
-  await watcher.idle();
-  controller.pageSize = 3;
-  afterRunCheck(controller, () => upTo(20));
-  controller.replace(/events\?after=9/, async respond => {
-    const reply = await respond();
-    controller.events = controller.events.map(event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
-    return reply;
-  });
-  watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  assert.match((await watcher.idle()).action.message, /^This run has changed/);
-  assert.deepEqual(controller.posts, []);
-});
-
-test('a confirmation only uses the run and activity that were shown together', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8', 20);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  const confirmed = shown(watcher);
-  // The page loads a restored history that ends at the same event number, before the old panel closes.
-  const restore = event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event);
-  controller.events = controller.events.map(restore);
-  controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
-  assert.notDeepEqual((await watcher.next()).events.at(-1), confirmed.events.at(-1));
-  // Then it grows, so the run alone looks like ordinary progress.
-  controller.events.push({ ...controller.events.at(-1), sequence: 21 });
-  controller.run = { ...controller.run, last_sequence: 21, updated_at: '2026-11-01T00:00:02Z' };
-  watcher.expect();
-  watcher.polling.cancel(confirmed);
-  const { run, action } = await watcher.idle();
-  assert.deepEqual([controller.posts, run.state], [[], 'running']);
-  assert.match(action.message, /^This run has changed/);
-});
-
-test('nothing is sent using activity that may be out of date', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8', 20);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  // The history was replaced, and its new activity hasn't loaded yet.
-  controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
-  controller.replace(/events/, offline);
-  const stale = await watcher.next();
-  assert(stale.outdated.events);
-  watcher.polling.cancel(stale);
-  await until(() => watcher.updates.at(-1).action?.status !== 'sending');
-  assert.match(watcher.updates.findLast(update => update.action).action.message, /^This run’s activity hasn’t loaded\./);
-  assert.deepEqual(controller.posts, []);
-});
-
-test('the last check needs valid states that agree with the run', async t => {
-  const { watchRun } = await setup(t);
-  const attempt = async (change, state = 'interrupted') => {
-    const { controller } = gpuController('g8', 20);
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const confirmed = shown(watcher);
-    controller.move(state);
-    controller.events = controller.events.with(-1, change(controller.events.at(-1)));
-    watcher.expect();
-    watcher.polling.cancel(confirmed);
-    return { posts: controller.posts, ...await watcher.idle() };
-  };
-  for (const payload of [undefined, null, { type: 'state_changed' }, { type: 'state_changed', to_state: 'unknown' }]) {
-    const { posts, action } = await attempt(event => ({ ...event, payload }));
-    assert.deepEqual(posts, [], JSON.stringify(payload));
-    assert.match(action.message, /activity could not be checked\. The cancel request wasn’t sent\./, JSON.stringify(payload));
-  }
-  // Every event needs a type that this version knows, and every change must be allowed.
-  for (const change of [{ type: undefined }, { type: 'unknown' }]) {
-    const result = await attempt(event => ({ ...event, payload: { ...event.payload, ...change } }));
-    assert.deepEqual(result.posts, [], String(change.type));
-    assert.match(result.action.message, /activity could not be checked/, String(change.type));
-  }
-  for (const to_state of ['validating', 'queued', 'running']) {
-    const result = await attempt(event => ({ ...event, payload: { ...event.payload, to_state } }), to_state);
-    assert.deepEqual(result.posts, [], to_state);
-  }
-  // Each change must start from the state before it.
-  for (const from_state of [undefined, 'queued', 'finalizing']) {
-    // Verifying normally allows a cancel, so only the earlier state is wrong here.
-    const result = await attempt(event => ({ ...event, payload: { ...event.payload, from_state } }), 'finalizing');
-    assert.deepEqual(result.posts, [], from_state);
-    assert.match(result.action.message, /^This run has changed/, from_state);
-  }
-  // The run is interrupted, but none of its events say so.
-  const { posts, action } = await attempt(event => ({ ...event, payload: { type: 'log', stream: 'system', text: 'Text' } }));
-  assert.deepEqual(posts, []);
-  assert.match(action.message, /^This run has changed/);
-
-  // The same, but another event was added after the run was loaded. It's a log line, or puts the state back.
-  for (const later of ['log', 'state_changed']) {
-    const { controller } = gpuController('g8', 20);
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const confirmed = shown(watcher);
-    const makeLog = () => {
-      controller.events = controller.events.with(-1, {
-        ...controller.events.at(-1), payload: { type: 'log', stream: 'system', text: 'Text' },
-      });
-    };
-    controller.move('interrupted');
-    makeLog();
-    afterRunCheck(controller, () => {
-      controller.move('running');
-      if (later === 'log') makeLog();
-    });
-    watcher.expect();
-    watcher.polling.cancel(confirmed);
-    assert.match((await watcher.idle()).action.message, /^This run has changed/, later);
-    assert.deepEqual(controller.posts, [], later);
-  }
-});
-
-test('any amount of ordinary progress still allows a cancel, within a time limit', async t => {
-  const { watchRun } = await setup(t);
-  const start = async () => {
-    const { controller } = gpuController('g8', 20);
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const confirmed = shown(watcher);
-    const event = controller.events.findLast(item => item.payload.type === 'metric');
-    controller.events = [...controller.events, ...range(21, 3020).map(sequence => ({ ...event, sequence }))];
-    controller.run = { ...controller.run, last_sequence: 3020, updated_at: 'later' };
-    return { controller, watcher, confirmed };
-  };
-  const { controller, watcher, confirmed } = await start();
-  watcher.expect();
-  watcher.polling.cancel(confirmed);
+  watcher.polling.cancel(confirmable);
   assert.equal((await watcher.idle()).run.state, 'cancelled');
-  assert.equal(controller.posts.length, 1);
-
-  // One time limit covers every request, so nothing is sent if any of them finishes too late.
-  const original = AbortSignal.timeout;
-  t.after(() => { AbortSignal.timeout = original; });
-  for (const late of [/\/runs\/[^/]+$/, /events\?after=19/, /events\?after=2989/]) {
-    const slow = await start();
-    const limit = new AbortController();
-    // The limit for the whole check is set before any request's own limit.
-    AbortSignal.timeout = () => {
-      AbortSignal.timeout = original;
-      return limit.signal;
-    };
-    slow.controller.replace(late, async respond => {
-      const reply = await respond();
-      limit.abort();
-      return reply;
-    });
-    slow.watcher.expect();
-    slow.watcher.polling.cancel(slow.confirmed);
-    const { action } = await slow.watcher.idle();
-    assert.deepEqual(slow.controller.posts, [], String(late));
-    assert.equal(action.message,
-      'This run took too long to check. Wait for the page to catch up, then confirm again. The cancel request wasn’t sent.', String(late));
-  }
 });
 
-test('a request that’s still waiting stops when the whole check runs out of time', async t => {
+test('a replaced or missing history can’t be confirmed until it has loaded again', async t => {
   const { watchRun } = await setup(t);
-  const original = AbortSignal.timeout;
-  t.after(() => { AbortSignal.timeout = original; });
-  for (const stuck of [/\/runs\/[^/]+$/, /events/]) {
-    const { controller } = gpuController('g8', 20);
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const limit = new AbortController();
-    AbortSignal.timeout = () => {
-      AbortSignal.timeout = original;
-      return limit.signal;
-    };
-    let waiting = false;
-    controller.replace(stuck, (_, request) => new Promise((_, reject) => {
-      waiting = true;
-      request.signal.addEventListener('abort', () => reject(request.signal.reason));
-    }));
-    watcher.polling.cancel(shown(watcher));
-    await until(() => waiting);
-    watcher.expect();
-    limit.abort();
-    // Its own limit is 10 seconds, which is longer than `until` waits.
-    await until(() => watcher.updates.at(-1).action?.status !== 'sending');
-    assert.match((await watcher.idle()).action.message, /^This run took too long to check\./, String(stuck));
-    assert.deepEqual(controller.posts, [], String(stuck));
-  }
-});
-
-test('a run is never paired with the activity of a restored history', async t => {
-  const { watchRun } = await setup(t);
-  const { controller, upTo } = gpuController('g8', 15);
-  // The run loads first. A backup is restored before its activity loads, and has already gone further.
-  controller.replace(/events/, () => {
-    upTo(17);
-    controller.events = controller.events.map(event => ({ ...event, at: '2026-11-01T00:00:00Z' }));
-    controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
-    return controller.respond(new URL('http://localhost/api/runs/x/events?after=0&limit=100'));
-  });
+  const { controller } = gpuController('g8', 20);
   const watcher = watchRun(controller);
-  const { run, events, historyChecked } = await watcher.idle();
-  // It ends with the restored run and its own activity.
-  assert.deepEqual([run.last_sequence, run.updated_at, events.length, historyChecked], [17, '2026-11-01T00:00:01Z', 17, true]);
-  const mixed = watcher.updates.find(update => update.run.last_sequence === 15 && update.eventsLoaded);
-  assert.deepEqual([mixed.events.length, mixed.events[0].at], [15, '2026-11-01T00:00:00Z']);
-  assert(watcher.updates.every(update => !update.historyChecked || update.run.last_sequence === 17));
-  // Even if it's confirmed, nothing is sent.
-  watcher.expect();
-  watcher.polling.cancel(mixed);
-  assert.match((await watcher.idle()).action.message, /^This run’s activity hasn’t loaded\./);
-  assert.deepEqual(controller.posts, []);
-});
-
-test('a history that’s replaced while it’s being checked isn’t checked yet', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8', 15);
-  // The second copy of the run, which checks the first activity, comes from a restored history.
-  const restore = at => {
-    controller.events = controller.events.map(event => ({ ...event, at }));
-    controller.run = { ...controller.run, updated_at: at };
-  };
-  controller.replace(/\/runs\/[^/]+$/, respond => respond());
-  controller.replace(/\/runs\/[^/]+$/, respond => {
-    restore('2026-11-01T00:00:01Z');
-    return respond();
-  });
-  const watcher = watchRun(controller);
-  const first = await watcher.idle();
-  assert.deepEqual([first.events.length, first.historyChecked], [15, false]);
-  assert(watcher.updates.every(update => !update.historyChecked));
-  // It's checked again soon, even if the run has ended.
-  controller.run = { ...controller.run, state: 'interrupted', worker_active: false };
-  assert.equal(watcher.delays.at(-1), 2000);
-  await watcher.next();
-  assert.equal((await watcher.next()).historyChecked, true);
-});
-
-test('an ended run whose history couldn’t be checked is checked again soon', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8');
-  controller.replace(/\/runs\/[^/]+$/, respond => respond());
-  controller.replace(/\/runs\/[^/]+$/, () => {
-    controller.run = { ...controller.run, updated_at: 'another history' };
-    return Response.json(controller.run);
-  });
-  const watcher = watchRun(controller);
-  const { run, historyChecked, outdated, problem } = await watcher.idle();
-  assert.deepEqual([run.state, historyChecked, outdated, problem, watcher.delays.at(-1)], ['succeeded', false, {}, null, 2000]);
-  assert.equal((await watcher.next()).historyChecked, true);
-  assert.equal(watcher.delays.at(-1), 10000);
-});
-
-test('training that never pauses doesn’t stop its history from being checked', async t => {
-  const { watchRun } = await setup(t);
-  const { controller, upTo } = gpuController('g5', 10);
-  // There's a new event after every request.
-  let last = 10;
-  controller.replace(/./, async respond => {
-    const reply = await respond();
-    upTo(last += 1);
-    return reply;
-  }, 20);
-  const watcher = watchRun(controller);
-  assert.equal((await watcher.idle()).historyChecked, true);
-  // A replaced history is checked again.
-  controller.overrides = [];
-  upTo(5);
+  await watcher.idle();
+  controller.run = { ...controller.run, updated_at: '2026-11-01T00:00:01Z' };
+  controller.replace(/events/, offline);
   watcher.updates.length = 0;
-  assert.equal((await watcher.next()).historyChecked, true);
-  assert.equal(watcher.updates[0].historyChecked, false);
-});
+  const { outdated, confirmable } = await watcher.next();
+  assert.deepEqual([Boolean(outdated.events), confirmable], [true, null]);
+  assert(watcher.updates.every(update => update.confirmable === null));
+  assert.equal((await watcher.next()).confirmable.event.sequence, 20);
 
-test('a check that takes too long never sends, even if its timer hasn’t run', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = gpuController('g8', 20);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  const original = performance.now;
-  t.after(() => { performance.now = original; });
-  controller.replace(/events/, async respond => {
-    const reply = await respond();
-    // As if the page was busy, so the timer is still waiting to run.
-    performance.now = () => original.call(performance) + 10000;
-    return reply;
-  });
-  watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  assert.match((await watcher.idle()).action.message, /^This run took too long to check\./);
-  assert.deepEqual(controller.posts, []);
-});
-
-test('nothing is sent if the history that was shown can’t be checked', async t => {
-  const { watchRun } = await setup(t);
-  const bad = [offline, () => Response.json({}), () => Response.json({ events: [], has_more: false }),
-    async respond => Response.json({ ...await (await respond()).json(), has_more: undefined }),
-    async respond => Response.json({ ...await (await respond()).json(), has_more: true }), failure(503, 'run_storage_unavailable')];
-  for (const [index, respond] of bad.entries()) {
-    const { controller } = gpuController('g8', 20);
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    controller.replace(/events/, respond);
-    watcher.expect();
-    watcher.polling.cancel(shown(watcher));
-    assert.match((await watcher.idle()).action.message, /wasn’t sent/, String(index));
-    assert.deepEqual(controller.posts, [], String(index));
-  }
-  // Its activity hasn't loaded, so there's nothing to compare.
-  const { controller } = gpuController('g8', 20);
-  controller.replace(/events/, offline, 2);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  watcher.expect();
-  watcher.polling.cancel(shown(watcher));
-  assert.equal((await watcher.idle()).action.message, 'This run’s activity hasn’t loaded. The cancel request wasn’t sent.');
-  assert.deepEqual(controller.posts, []);
+  const { run } = controller;
+  controller.run = null;
+  assert.equal((await watcher.next()).confirmable, null);
+  controller.run = run;
+  assert.equal((await watcher.next()).confirmable.event.sequence, 20);
 });
 
 test('leaving the page doesn’t stop a confirmed request, and its late reply changes nothing', async t => {
@@ -1721,8 +1541,9 @@ test('a redirect never sends a confirmed request again', async t => {
     const watcher = watchRun(client, controller.run.run_id, update => updates.push(update));
     t.after(() => watcher.stop());
     await until(() => updates.at(-1)?.detailsReady);
-    if (kind === 'cancel') watcher.cancel(updates.at(-1));
-    else watcher.retry(updates.at(-1), fromStart);
+    const { confirmable } = updates.at(-1);
+    if (kind === 'cancel') watcher.cancel(confirmable);
+    else watcher.retry(confirmable, fromStart);
     await until(() => updates.at(-1).action?.status === 'finished');
     assert.deepEqual([posts, updates.at(-1).action.uncertain], [1, true], kind);
   }
@@ -1765,22 +1586,7 @@ test('a partial copy of a run is never shown, and can’t finish a request', asy
   assert.equal((await watcher.next()).action.status, 'finished');
 });
 
-test('a retry needs exactly the history that was confirmed', async t => {
-  const { watchRun } = await setup(t);
-  for (const change of [{ updated_at: 'another history' }, { last_sequence: 34 }]) {
-    const { controller } = interrupted();
-    const watcher = watchRun(controller);
-    await watcher.idle();
-    const { run } = controller;
-    controller.replace(/\/runs\/[^/]+$/, () => Response.json({ ...run, ...change }));
-    watcher.expect();
-    watcher.polling.retry(shown(watcher), fromStart);
-    assert.match((await watcher.idle()).action.message, /^This run has changed, so the retry wasn’t sent\./);
-    assert.deepEqual(controller.posts, []);
-  }
-});
-
-test('a lost retry always says that it could still arrive, even while another request is pending', async t => {
+test('what’s known about a lost retry stays while another request is pending', async t => {
   const { watchRun } = await setup(t);
   const { controller } = interrupted();
   const watcher = watchRun(controller);
@@ -1794,7 +1600,7 @@ test('a lost retry always says that it could still arrive, even while another re
   watcher.polling.retry(shown(watcher), fromStart);
   const { action: warning, run } = await watcher.idle();
   assert.equal(run.attempt_number, 2);
-  assert.match(warning.message, /the original request could still arrive/i);
+  assert.match(warning.message, /could have started\. .* That request can’t start another attempt\.$/);
 
   const held = Promise.withResolvers();
   controller.replace(/cancel$/, async respond => {
@@ -1808,23 +1614,6 @@ test('a lost retry always says that it could still arrive, even while another re
   watcher.expect();
   held.resolve();
   assert.equal((await watcher.idle()).action, null);
-});
-
-test('a lost-retry warning never says that an earlier attempt is the current one', async t => {
-  const { watchRun } = await setup(t);
-  const { controller } = interrupted();
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  controller.replace(/retry$/, dropped);
-  watcher.expect();
-  watcher.polling.retry(shown(watcher), fromStart);
-  const { message } = (await watcher.idle()).action;
-  controller.move('interrupted');
-  controller.change('retry');
-  const { run, action } = await watcher.next();
-  assert.deepEqual([run.attempt_number, action.message], [3, message]);
-  assert.match(message, /When last checked, the run was on attempt 2,/);
-  assert.doesNotMatch(message, /is now on attempt/);
 });
 
 test('a CPU run never has a training request', async t => {
@@ -1860,7 +1649,7 @@ test('after a lost retry reply, an ended run is never said to have another attem
     watcher.polling.retry(shown(watcher), fromStart);
     const { run, action } = await watcher.idle();
     assert.equal(run.state, 'cancelled');
-    assert.equal(action.message, `The reply to your retry was lost. When last checked, the run had ended on attempt ${saved ? 2 : 1}. Its state is “Cancelled”, so the request can’t start another attempt.`);
+    assert.equal(action.message, `The reply to your retry was lost. When last checked, the run had ended on attempt ${saved ? 2 : 1}. Its state is “Cancelled”.`);
   }
 });
 
@@ -1896,6 +1685,17 @@ test('a retry reply only counts if it’s the next attempt of this run', async t
   }
 });
 
+test('a cancel reply only counts if it’s for the attempt that was shown', async t => {
+  const { watchRun } = await setup(t);
+  const { controller } = interrupted();
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  controller.replace(/cancel$/, () => Response.json({ ...controller.run, state: 'cancelled', attempt_id: 'other' }));
+  watcher.expect();
+  watcher.polling.cancel(shown(watcher));
+  assert.equal((await watcher.idle()).action?.uncertain, true);
+});
+
 test('what’s known about a lost request stays until it can’t matter', async t => {
   const { watchRun } = await setup(t);
   const { controller } = gpuController('g8', 20);
@@ -1906,8 +1706,9 @@ test('what’s known about a lost request stays until it can’t matter', async 
   watcher.polling.cancel(shown(watcher));
   const { message } = (await watcher.idle()).action;
   assert.match(message, /the run’s state was “Training”, but the request could still arrive and cancel it\.$/);
+  // It would still do the same thing, so only the state changes.
   controller.move('finalizing');
-  assert.equal((await watcher.next()).action.message, message);
+  assert.equal((await watcher.next()).action.message, message.replace('Training', 'Verifying'));
   controller.move('succeeded');
   assert.equal((await watcher.next()).action, null);
 });

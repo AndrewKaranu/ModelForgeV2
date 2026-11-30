@@ -27,6 +27,27 @@ export function canProduceOutput(run: JobRun, attemptId: string, attempt: RunAtt
   return attempt ? attempt.launched_at !== null && attempt.released_at === null : run.worker_active;
 }
 
+/**
+ * A run and its last event, which a cancel or retry confirms. The controller checks the event in
+ * the same transaction as the change.
+ */
+export type Confirmable = { run: JobRun; event: RunEvent };
+
+/**
+ * Pair a run with its last event, or return null if they don't agree. They're loaded separately, so
+ * a backup could be restored in between. Every change to a run's state, error or attempt is saved
+ * with an event. If all of these match, the event stands for everything about the run that a
+ * confirmation relies on, whichever history the run came from.
+ */
+export function confirmable(run: JobRun, events: RunEvent[]): Confirmable | null {
+  const event = events.at(-1);
+  if (!event || event.sequence !== run.last_sequence || event.attempt_id !== run.attempt_id) return null;
+  const change = stateChanges(events, run.attempt_id).at(-1);
+  const error = change?.error ?? null;
+  return change?.to_state === run.state && error?.code === run.error?.code && error?.message === run.error?.message
+    && error?.retryable === run.error?.retryable ? { run, event } : null;
+}
+
 // ==================== Where a retry starts ====================
 
 /** Stands for step 0 among checkpoint IDs, which are never blank. */
@@ -106,7 +127,10 @@ export function startOptions(
   return { options, suggested: id, reason: null };
 }
 
+/** Where a retry starts. What the user saw is added when it's sent. */
+export type RetryStart = Omit<RetryRunRequest, 'expected_attempt_id' | 'expected_event'>;
+
 /** Always name the exact starting point. `latest` could start somewhere the user didn't see. */
-export function retryRequest(id: string): RetryRunRequest {
+export function retryRequest(id: string): RetryStart {
   return id === beginning ? { start_from: 'beginning' } : { start_from: 'checkpoint', checkpoint_id: id };
 }

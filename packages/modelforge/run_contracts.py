@@ -1,7 +1,7 @@
 """Run requests and API responses shared by the job ledger, the run API, and run views."""
 
 from collections.abc import Sequence
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -47,12 +47,36 @@ RunRequest = Annotated[CpuJobRequest | SftJobRequest, Field(discriminator="kind"
 RUN_REQUEST: TypeAdapter[CpuJobRequest | SftJobRequest] = TypeAdapter(RunRequest)
 
 
-class RetryRunRequest(_Contract):
+class _ConfirmedRun(_Contract):
+    """What the user saw when they confirmed a change. Both are checked in the same transaction as the change."""
+
+    expected_attempt_id: NonBlank = Field(description="The run's current attempt.")
+    # Compared as JSON. These contracts are strict, so parsing it again would reject its date.
+    expected_event: dict[str, Any] = Field(
+        description=(
+            "The last event shown, exactly as the events endpoint returned it. A sequence number isn't "
+            "enough, because a restored backup can use the same number for a different event."
+        ),
+    )
+
+
+class CancelRunRequest(_ConfirmedRun):
+    """Cancel the current attempt.
+
+    Newer events are allowed if cancelling would still do the same thing: stop a queued
+    attempt, stop active work, or give up an interrupted run. If the run has already ended,
+    nothing changes.
+    """
+
+
+class RetryRunRequest(_ConfirmedRun):
     """Where a new attempt starts.
 
     `latest` uses the current attempt's most recently published available checkpoint. If
     it has none, the new attempt starts where the current one did: from the same
     checkpoint or step 0. CPU test runs always start at step 0.
+
+    `expected_event` must still be the run's latest event.
     """
 
     start_from: Literal["latest", "beginning", "checkpoint"] = "latest"
@@ -220,6 +244,8 @@ class RunApiError(_Contract):
         "output_not_found",
         "artifact_not_found",
         "idempotency_conflict",
+        "attempt_changed",
+        "run_changed",
         "run_not_interrupted",
         "run_storage_unavailable",
     ]
