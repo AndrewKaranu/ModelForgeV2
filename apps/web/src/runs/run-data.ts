@@ -1,5 +1,9 @@
-import { getRun, listRunAttempts, listRunCheckpoints, listRunEvents, listRuns } from '../api/generated/runs';
-import type { JobRun, RunAttempt, RunCheckpoint, RunEvent } from '../api/generated/runs';
+import {
+  getRun, getRunArtifact, getRunAttemptPreflight, listRunAttempts, listRunCheckpoints, listRunEvents, listRuns,
+} from '../api/generated/runs';
+import type {
+  GetRunArtifactResponse, JobRun, PreflightReport, RunAttempt, RunCheckpoint, RunEvent,
+} from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { pause, startPolling } from '../polling';
 import type { Polling, Wait } from '../polling';
@@ -120,25 +124,34 @@ export type RunSnapshot = {
   attemptsLoaded: boolean;
   /** Newest first. */
   checkpoints: RunCheckpoint[];
+  /** Each attempt's full preflight report, once its checks have finished. Event payloads can be shortened. */
+  reports: Partial<Record<string, PreflightReport>>;
+  /** The current attempt's model or CPU test result. */
+  artifact: RunArtifact | null;
   /** Why each part is out of date. A part that isn't here is up to date. */
-  outdated: { events?: Problem; attempts?: Problem; checkpoints?: Problem };
+  outdated: Partial<Record<Part, Problem>>;
 };
+
+export type RunArtifact = GetRunArtifactResponse;
+type Part = 'events' | 'attempts' | 'checkpoints' | 'reports' | 'artifact';
 
 export const emptyRun: RunSnapshot = {
   run: null, missing: false, loadedAt: null, problem: null,
-  events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], outdated: {},
+  events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], reports: {}, artifact: null,
+  outdated: {},
 };
 
 /** The history doesn't belong to this run, isn't in order, or doesn't continue from the events already loaded. */
 class WrongHistory extends Error {}
 
 /**
- * Whether the run's history was replaced, such as by restoring older data. Events are never removed,
- * and these values only change when an event is added. A longer history can't be checked this way,
- * so readEvents checks that it continues from the last loaded event.
+ * An ordinary retry increases the attempt number. A different attempt at the same or a lower
+ * number means the history was replaced, even if it has more events. Other changes to a longer
+ * history are detected by readEvents when it checks the last loaded event.
  */
 function wasReplaced(before: JobRun, after: JobRun) {
-  return after.last_sequence < before.last_sequence || (after.last_sequence === before.last_sequence && (
+  const attemptReplaced = after.attempt_id !== before.attempt_id && after.attempt_number <= before.attempt_number;
+  return attemptReplaced || after.last_sequence < before.last_sequence || (after.last_sequence === before.last_sequence && (
     after.attempt_id !== before.attempt_id || after.state !== before.state || after.updated_at !== before.updated_at));
 }
 
@@ -154,6 +167,8 @@ export function watchRun(
   let attemptsDue = true;
   let checkpointsDue = true;
   let reloadEvents = false;
+  // Reports and artifacts never change once saved, so each one is loaded once.
+  let loadedArtifact: string | null = null;
 
   async function refresh(signal: AbortSignal) {
     const publish = (change: Partial<RunSnapshot>) => {
@@ -170,7 +185,8 @@ export function watchRun(
     const startReload = (): Partial<RunSnapshot> => {
       const problem = { offline: false, message: 'This run’s history changed. Loading it again.' };
       reloadEvents = attemptsDue = checkpointsDue = true;
-      return { outdated: { events: problem, attempts: problem, checkpoints: problem } };
+      loadedArtifact = null;
+      return { outdated: { events: problem, attempts: problem, checkpoints: problem, reports: problem, artifact: problem } };
     };
 
     /** Load the events after a known one, up to `last`. Report each page only after checking it. */
@@ -221,7 +237,8 @@ export function watchRun(
           await readEvents(undefined, last, page => events.push(...page));
           reloadEvents = false;
           attemptsDue = checkpointsDue = true;
-          publish({ events });
+          // Reports from the old history may have different outcomes, even for the same attempt ID.
+          publish({ events, reports: {} });
         }
         publish({ eventsLoaded: true, ...setOutdated('events') });
       } catch (error) {
@@ -265,6 +282,47 @@ export function watchRun(
       }
     }
 
+    async function loadReports() {
+      const fallback = 'Some check results could not be loaded.';
+      const due = new Set(snapshot.events.flatMap(event => (
+        event.payload.type === 'preflight_completed' && !Object.hasOwn(snapshot.reports, event.attempt_id)
+          ? [event.attempt_id] : [])));
+      let problem: Problem | undefined;
+      for (const attemptId of due) {
+        try {
+          const report = await request(signal, fallback, signal => (
+            getRunAttemptPreflight({ client, signal, path: { run_id: runId, attempt_id: attemptId } })
+          ));
+          if (report.run_id !== runId || report.attempt_id !== attemptId) throw new WrongHistory();
+          publish({ reports: { ...snapshot.reports, [attemptId]: report } });
+        } catch (error) {
+          problem ??= problemFrom(error, fallback);
+        }
+        if (signal.aborted) return;
+      }
+      if (problem || snapshot.outdated.reports) publish(setOutdated('reports', problem));
+    }
+
+    async function loadArtifact(run: JobRun) {
+      const fallback = 'The model details could not be loaded.';
+      if (!run.artifact) {
+        loadedArtifact = null;
+        if (snapshot.artifact || snapshot.outdated.artifact) publish({ artifact: null, ...setOutdated('artifact') });
+        return;
+      }
+      const { sha256 } = run.artifact;
+      if (loadedArtifact === sha256) return;
+      try {
+        const artifact = await request(signal, fallback, signal => getRunArtifact({ client, signal, path }));
+        // It must belong to this run's current attempt. A model from another run is never shown.
+        if (artifact.run_id !== runId || artifact.attempt_id !== run.attempt_id) throw new WrongHistory();
+        loadedArtifact = sha256;
+        publish({ artifact, ...setOutdated('artifact') });
+      } catch (error) {
+        publish(setOutdated('artifact', problemFrom(error, fallback)));
+      }
+    }
+
     const fallback = 'This run could not be loaded.';
     let run: JobRun;
     try {
@@ -277,6 +335,7 @@ export function watchRun(
         // back, load all of it again.
         attemptsDue = checkpointsDue = true;
         reloadEvents = false;
+        loadedArtifact = null;
         publish({ ...emptyRun, missing: true });
       } else {
         publish({ problem: problemFrom(error, fallback) });
@@ -295,6 +354,8 @@ export function watchRun(
     await loadEvents(run.last_sequence);
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();
+    if (!reloadEvents && !signal.aborted) await loadReports();
+    if (!signal.aborted) await loadArtifact(run);
   }
 
   return startPolling(refresh, () => {

@@ -99,13 +99,18 @@ const stage = (page, name) => page.locator('.stages li').filter({ hasText: name 
 async function serveExamples(page) {
   const { runs } = fixture.runs;
   const examples = { attempts: fixture.attempts.attempts, checkpoints: fixture.checkpoints.checkpoints };
+  const report = JSON.parse(await readFile(join(root, 'contracts/fixtures/runs/preflight-report.json'), 'utf8'));
+  const missing = code => ({ status: 404, json: { code, message: 'Not found.', issues: [], total_issues: 0 } });
   await page.route(url => url.pathname.startsWith('/api/runs'), route => {
     const url = new URL(route.request().url());
-    const [, , , runId, part] = url.pathname.split('/');
+    const [, , , runId, part, attemptId, item] = url.pathname.split('/');
     if (!runId) return route.fulfill({ json: fixture.runs });
     const run = runs.find(item => item.run_id === runId);
     if (!run) return route.fulfill({ status: 404, json: { code: 'run_not_found', message: 'Not found.', issues: [], total_issues: 0 } });
     if (!part) return route.fulfill({ json: run });
+    if (item === 'preflight') return route.fulfill(report.attempt_id === attemptId ? { json: report } : missing('preflight_not_found'));
+    // The examples don't include any models.
+    if (part === 'artifact') return route.fulfill(missing('artifact_not_found'));
     if (part !== 'events') {
       return route.fulfill({ json: { [part]: examples[part].filter(item => item.run_id === runId), next_offset: null } });
     }
@@ -118,6 +123,36 @@ async function serveExamples(page) {
     }).slice(after, after + 100);
     return route.fulfill({ json: { events, next_after: events.at(-1)?.sequence ?? after, has_more: false } });
   });
+}
+
+/** Serve a run saved by MF-006b's GPU session, with its reports and model. `change` can adjust the saved data. */
+async function serveSaved(page, label, change = saved => saved) {
+  const folder = join(root, 'docs/tasks/evidence/mf-006b/runs');
+  const saved = change({
+    ...JSON.parse(await readFile(join(folder, `${label}.json`), 'utf8')),
+    events: (await readFile(join(folder, `${label}.events.jsonl`), 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line)),
+  });
+  const { run } = saved;
+  const numbers = new Map(saved.attempts.map(attempt => [attempt.attempt_id, attempt.number]));
+  const requests = [];
+  await page.route(url => url.pathname.startsWith('/api/runs'), route => {
+    const url = new URL(route.request().url());
+    requests.push(url.pathname + url.search);
+    const [, , , runId, part, attemptId, report] = url.pathname.split('/');
+    if (!runId) return route.fulfill({ json: { runs: [run], next_offset: null } });
+    if (runId !== run.run_id) return route.fulfill({ status: 404, json: { code: 'run_not_found', message: 'Not found.', issues: [], total_issues: 0 } });
+    if (!part) return route.fulfill({ json: run });
+    if (report === 'preflight') return route.fulfill({ json: saved[`preflight-${numbers.get(attemptId)}`] });
+    if (part === 'artifact') return route.fulfill({ json: saved.model });
+    if (part === 'attempts' || part === 'checkpoints') {
+      const items = part === 'attempts' ? saved.attempts.toSorted((a, b) => b.number - a.number) : saved.checkpoints;
+      return route.fulfill({ json: { [part]: items, next_offset: null } });
+    }
+    const after = Number(url.searchParams.get('after'));
+    const events = saved.events.slice(after, after + 100);
+    return route.fulfill({ json: { events, next_after: events.at(-1)?.sequence ?? after, has_more: after + 100 < saved.events.length } });
+  });
+  return { saved, requests };
 }
 
 test('every example run shows its training state and worker separately, at every size', { timeout: 120000 }, async t => {
@@ -175,7 +210,7 @@ test('every example run shows its training state and worker separately, at every
   }
 
   // Pages that don't exist never show another run.
-  for (const path of ['new', 'run_e/settings', '%E0%A4%A', '..', 'missing']) {
+  for (const path of ['new', 'run_e/output', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
     await page.goto(`${origin}/#/runs/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
     assert.equal(await page.locator('.run-summary').count(), 0, path);
@@ -210,6 +245,104 @@ test('keyboard users can open a run, choose an attempt, and return to the curren
   assert.deepEqual(errors, []);
 });
 
+test('a saved GPU run shows the steps that led to each attempt, and every tab', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved, requests } = await serveSaved(page, 'g8');
+  const runId = saved.run.run_id;
+  await page.goto(`${origin}/#/runs/${runId}`);
+  const chart = page.getByRole('img', { name: 'Loss by step' });
+  await chart.waitFor();
+  // Attempt 3 continued attempt 1 from step 10. Attempt 2 never trained.
+  await page.locator('.chart-resume').getByText('Attempt 3', { exact: true }).waitFor();
+  assert.equal(await page.locator('.chart-resume').count(), 1);
+  await page.getByText('The steps that led to attempt 3, including the earlier attempts it continued').waitFor();
+  const readout = page.locator('.chart-readout');
+  await chart.focus();
+  await page.keyboard.press('Home');
+  await readout.getByText('Step 1', { exact: true }).waitFor();
+  await page.keyboard.press('ArrowRight');
+  for (let step = 2; step < 12; step += 1) await page.keyboard.press('ArrowRight');
+  // Step 12 comes from attempt 3, even though attempt 1 also reached it. Attempt 3 retrained from the
+  // same checkpoint with the same seed, so the values can match. The attempt is what matters.
+  assert.match(await readout.textContent(), /^Step 12 · Attempt 3 · Training /);
+  await page.keyboard.press('End');
+  await readout.getByText('Step 30', { exact: true }).waitFor();
+  // The exact values are in a table, 100 steps at a time.
+  await page.getByText('Show values').click();
+  assert.equal(await page.locator('.chart-table tbody tr').count(), 30);
+  assert.deepEqual(await page.locator('.chart-table tbody tr').nth(9).locator('td').evaluateAll(cells => cells.slice(0, 2).map(cell => cell.textContent)), ['10', '1']);
+
+  // An older attempt shows its own path.
+  await page.locator('.attempts button').filter({ hasText: 'Attempt 1' }).click();
+  await page.getByText('Attempt 1', { exact: true }).first().waitFor();
+  assert.equal(await page.locator('.chart-resume').count(), 0);
+  await page.getByRole('button', { name: 'Show the current attempt' }).click();
+
+  // Changing tabs keeps the page where it is, and loads nothing again.
+  await page.evaluate(() => window.scrollTo(0, 200));
+  const before = requests.length;
+  const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Settings' }).click();
+  await page.getByText('The checks passed.').waitFor();
+  assert.equal(await tabs.getByRole('link', { name: 'Settings' }).getAttribute('aria-current'), 'page');
+  assert.equal(await page.evaluate(() => window.scrollY), 200);
+  assert.equal(await page.locator('.settings-table tbody tr').count(), saved.attempts[2].resolved_config.resolutions.length);
+  await page.locator('.settings-table tbody tr').filter({ hasText: 'Precision' }).getByText('Chosen for the hardware').waitFor();
+  await page.getByText('NVIDIA GeForce RTX 3070 Ti, 8,191 MiB').waitFor();
+
+  await tabs.getByRole('link', { name: 'Checkpoints' }).click();
+  const checkpoints = page.locator('.checkpoints li');
+  await checkpoints.first().waitFor();
+  assert.equal(await checkpoints.count(), saved.checkpoints.length);
+  const removed = checkpoints.filter({ hasText: 'Files removed' });
+  assert.equal(await removed.count(), 1);
+  assert.match(await removed.textContent(), /^Step 10Attempt 1 · Saved .*Attempt 3 started here/);
+
+  await tabs.getByRole('link', { name: 'Model' }).click();
+  await page.getByText('This shows the files work, not how good the model is.', { exact: false }).waitFor();
+  const files = page.locator('.detail-panel tbody tr');
+  assert.deepEqual(await files.locator('td:first-child').allTextContents(), saved.model.files.map(file => file.path));
+  assert.deepEqual(await files.locator('td:last-child').allTextContents(), saved.model.files.map(file => file.artifact.sha256));
+  assert.equal(requests.length, before);
+
+  // A refresh opens the same tab.
+  await page.reload();
+  await page.getByRole('heading', { name: 'Model' }).waitFor();
+  assert.equal(page.url(), `${origin}/#/runs/${runId}/model`);
+  for (const path of ['output', 'overview', 'Model']) {
+    await page.goto(`${origin}/#/runs/${runId}/${path}`);
+    await page.getByRole('heading', { name: 'Not found' }).waitFor();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('checks show worker problems first, then dataset rows 50 at a time', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const rows = Array.from({ length: 120 }, (_, index) => ({
+    code: 'dataset_incompatible', message: `Row problem ${index + 1}`, field_path: [],
+    row: { split: index % 2 ? 'validation' : 'train', row_id: `<i>row-${index + 1}</i>`, reason: 'too_long' },
+  }));
+  const { saved } = await serveSaved(page, 'g1-no-compiler', data => ({
+    ...data, 'preflight-1': { ...data['preflight-1'], dataset_issues: [{ code: 'invalid_value', message: 'Steps must be positive.', field_path: ['settings', 'max_steps'] }, ...rows] },
+  }));
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}/settings`);
+  await page.getByText('The checks found problems, so training didn’t start.', { exact: false }).waitFor();
+  assert.deepEqual(await page.locator('.issue-group h3').allTextContents(), ['Worker', 'Settings', 'Dataset rows 120']);
+  await page.getByText('settings.max_steps', { exact: true }).waitFor();
+  const table = page.locator('.issue-group tbody tr');
+  assert.equal(await table.count(), 50);
+  // Row IDs are plain text.
+  assert.deepEqual(await table.first().locator('td').allTextContents(), ['Training', '<i>row-1</i>', 'Too long', 'Row problem 1']);
+  await page.getByRole('button', { name: 'Show more rows' }).click();
+  assert.equal(await table.count(), 100);
+  await page.getByRole('button', { name: 'Show more rows' }).click();
+  assert.equal(await table.count(), 120);
+  assert.equal(await page.getByRole('button', { name: 'Show more rows' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('a late response never appears on another run', { timeout: 60000 }, async t => {
   const { origin, open, errors } = await start(t);
   const page = await open();
@@ -240,7 +373,18 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   // The list finds the new run without reloading the page.
   await page.getByRole('link', { name: /CPU test run/ }).click({ timeout: 15000 });
   await page.waitForURL(`${origin}/#/runs/${shortId}`, { waitUntil: 'commit' });
-  await page.locator('.run-badge').getByText('Succeeded', { exact: true }).waitFor();
+  // The run list has its own "Succeeded" badge, which can still be showing just after the click.
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
+  // A CPU test result is never shown as a model.
+  const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Result' }).waitFor();
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['Overview', 'Settings', 'Result']);
+  await tabs.getByRole('link', { name: 'Result' }).click();
+  await page.getByText('This is a CPU test result, not a trained model.', { exact: false }).waitFor();
+  const result = await api(`/runs/${shortId}/artifact`);
+  await page.getByText(result.result_sha256, { exact: true }).waitFor();
+  await page.goto(`${origin}/#/runs/${shortId}/checkpoints`);
+  await page.getByText('CPU test runs don’t save checkpoints.').waitFor();
 
   const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
   await page.goto(`${origin}/#/runs/${runId}`);
@@ -255,11 +399,11 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   assert.deepEqual((await titles(page)).toReversed().slice(0, before.length), before);
 
   await server.start();
-  await page.locator('.run-badge').getByText('Interrupted', { exact: true }).waitFor();
+  await state(page).getByText('Interrupted', { exact: true }).waitFor();
   await page.getByText('This run can be retried.').waitFor();
   assert.equal(await page.getByTestId('outdated').count(), 0);
   const other = await open(`#/runs/${runId}`);
-  await other.locator('.run-badge').getByText('Interrupted', { exact: true }).waitFor();
+  await state(other).getByText('Interrupted', { exact: true }).waitFor();
   const events = await allEvents(api, runId);
   for (const tab of [page, other]) {
     await until(async () => (await titles(tab)).length === Math.min(events.length, 100), 'all the activity');
@@ -277,7 +421,7 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   await api(`/runs/${runId}/retry`, { method: 'POST' });
   await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor({ timeout: 15000 });
   assert.equal(await page.getByRole('heading', { name: /^Stages/ }).textContent(), 'Stages Attempt 2');
-  await page.locator('.run-badge').getByText('Running', { exact: true }).waitFor();
+  await state(page).getByText('Running', { exact: true }).waitFor();
   assert.equal(await page.locator('.run-outcome').count(), 0);
   assert.deepEqual(errors, []);
 });
@@ -419,7 +563,7 @@ test('training that continues without its controller is shown correctly', { time
   assert.equal(await state(page).textContent(), 'Training');
 
   await server.start();
-  await page.locator('.run-badge').getByText('Succeeded', { exact: true }).waitFor();
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
   await summary(page, 'Worker').getByText('The worker has stopped').waitFor({ timeout: 20000 });
   await page.getByText('Attempt 1 · Step 6 of 30').waitFor();
   assert.equal(await page.locator('.attempts button').count(), 1);
@@ -433,11 +577,36 @@ test('training that continues without its controller is shown correctly', { time
   }
   assert.deepEqual([shown[0], shown.at(-1)], ['Run succeeded', 'Run queued']);
 
+  // Every tab matches the API, including after the restart.
+  const losses = events.filter(event => event.payload.type === 'metric' && event.payload.loss !== null).map(event => event.payload);
+  const chart = page.getByRole('img', { name: 'Loss by step' });
+  await chart.focus();
+  for (const metric of losses) {
+    await page.keyboard.press(metric === losses[0] ? 'Home' : 'ArrowRight');
+    assert.match(await page.locator('.chart-readout').textContent(), new RegExp(`^Step ${metric.step} · Attempt 1 · Training `));
+  }
+  assert.equal(losses.length, 6);
+  const [attempt] = (await api(`/runs/${runId}/attempts`)).attempts;
+  const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Settings' }).click();
+  await page.getByText('The checks passed.').waitFor();
+  assert.equal(await page.locator('.settings-table tbody tr').count(), attempt.resolved_config.resolutions.length);
+  await page.getByText(attempt.resolved_config.config_sha256, { exact: true }).first().waitFor();
+  await tabs.getByRole('link', { name: 'Checkpoints' }).click();
+  await page.locator('.checkpoints li').first().waitFor();
+  assert.deepEqual(await page.locator('.checkpoints strong').allTextContents(),
+    (await api(`/runs/${runId}/checkpoints`)).checkpoints.map(checkpoint => `Step ${checkpoint.global_step}`));
+  await tabs.getByRole('link', { name: 'Model' }).click();
+  const model = await api(`/runs/${runId}/artifact`);
+  await page.getByText(model.verification.verified_at ? 'This shows the files work' : '', { exact: false }).first().waitFor();
+  assert.deepEqual(await page.locator('.detail-panel tbody td:first-child').allTextContents(), model.files.map(file => file.path));
+  await page.getByRole('link', { name: train_dataset.version_id }).first().waitFor();
+
   // The worker did write this output, but nothing on these pages requests or saves it.
   assert((await api(`/runs/${runId}/attempts/${attemptId}/output`)).text.includes(privateText));
   const requests = [];
   page.on('request', request => requests.push(request.url()));
-  for (const path of ['#/runs', `#/runs/${runId}`]) {
+  for (const path of ['#/runs', `#/runs/${runId}`, `#/runs/${runId}/settings`, `#/runs/${runId}/checkpoints`, `#/runs/${runId}/model`]) {
     await page.goto(`${origin}/${path}`);
     await page.getByText('Succeeded', { exact: true }).first().waitFor();
     assert(!(await page.content()).includes(privateText));
