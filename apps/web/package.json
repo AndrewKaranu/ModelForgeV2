@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "test": "node --test",
-    "test:e2e": "node --test e2e/dataset-import.mjs e2e/local-requests.mjs",
+    "test:e2e": "node --test e2e/dataset-import.mjs e2e/local-requests.mjs e2e/runs.mjs",
     "typecheck": "tsc --noEmit",
     "build": "vite build"
   },

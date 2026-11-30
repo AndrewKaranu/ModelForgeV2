@@ -7,7 +7,8 @@ import {
 } from '../api/generated/dataset-import';
 import type { DatasetListItem, DatasetManifest } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
-import { dataPath, downloadFile, errorMessage, formatLabels, importPath, requestError, versionPath } from './dataset-ui';
+import { errorMessage, requestError } from '../requests';
+import { dataPath, downloadFile, formatLabels, importPath, versionPath } from './dataset-ui';
 import type { VersionPath } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
 

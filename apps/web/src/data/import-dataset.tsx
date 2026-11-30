@@ -9,7 +9,8 @@ import {
 } from '../api/generated/dataset-import';
 import type { BodyStartDatasetImport, ImportReady, ListImportRowsData } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
-import { dataPath, downloadFile, errorMessage, formatLabels, pendingPublish, rememberPublish, requestError, versionPath } from './dataset-ui';
+import { errorMessage, requestError } from '../requests';
+import { dataPath, downloadFile, formatLabels, pendingPublish, rememberPublish, versionPath } from './dataset-ui';
 import type { PublishAttempt } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
 

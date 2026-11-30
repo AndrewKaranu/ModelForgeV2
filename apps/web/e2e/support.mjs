@@ -24,20 +24,21 @@ export async function freePort() {
   return port;
 }
 
-export async function stop(worker) {
+export async function stop(worker, signal) {
   if (!worker || worker.exitCode !== null || worker.signalCode !== null) return;
   const exited = once(worker, 'exit');
-  worker.kill();
+  worker.kill(signal);
   await exited;
 }
 
-export async function controller(python, data, port, origin) {
+/** `app` and `env` can start a test-only controller, such as the one with stand-in training stages. */
+export async function controller(python, data, port, origin, { app = ['modelforge.api:local_app'], env = {} } = {}) {
   const worker = spawn(python, [
-    '-m', 'uvicorn', 'modelforge.api:local_app', '--factory', '--host', '127.0.0.1',
+    '-m', 'uvicorn', ...app, '--factory', '--host', '127.0.0.1',
     '--port', String(port), '--log-level', 'warning',
   ], {
     cwd: root,
-    env: { ...process.env, MODELFORGE_DATA_DIR: data, MODELFORGE_WEB_DIST: join(root, 'apps/web/dist') },
+    env: { ...process.env, MODELFORGE_DATA_DIR: data, MODELFORGE_WEB_DIST: join(root, 'apps/web/dist'), ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';

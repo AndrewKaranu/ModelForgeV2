@@ -73,6 +73,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sidebar a:hover { background: #243650; color: #fff; }
 .sidebar a[aria-current="page"] { background: #2a4154; color: #d1f6eb; }
 .nav-datasets { width: 15px; height: 11px; border: 1.5px solid currentColor; border-radius: 3px; box-shadow: 0 -4px 0 -2px currentColor; }
+.nav-runs { width: 15px; height: 12px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; background: linear-gradient(to top right, transparent 46%, currentColor 46% 56%, transparent 56%); }
+.nav-group { padding: 0 13px; color: #8fa1ba; font-size: 11px; font-weight: 700; }
+.nav-group:not(:first-child) { margin-top: 14px; }
 .nav-add { width: 15px; font-size: 19px; line-height: 12px; text-align: center; }
 .workspace-content { width: min(100%, 1260px); min-width: 0; padding: 30px clamp(22px, 4vw, 60px) 60px; margin: 0 auto; }
 
@@ -206,6 +209,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .workspace { display: block; }
   .sidebar { padding: 7px 12px; }
   .sidebar nav { display: flex; flex-wrap: wrap; }
+  .nav-group { display: none; }
   .workspace-content { padding-top: 18px; }
 }
 

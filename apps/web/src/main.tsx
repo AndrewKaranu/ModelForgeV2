@@ -1,10 +1,15 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from './api/generated/dataset-import/client';
+import { createClient as createRunClient } from './api/generated/runs/client';
 import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
+import { RunPage } from './runs/run-page';
+import { parseRunRoute, runsPath } from './runs/run-ui';
+import { RunNotFound, Runs } from './runs/runs';
 import './styles.css';
+import './runs/runs.css';
 
 const statusMessages = {
   checking: 'Checking local controller…',
@@ -13,6 +18,7 @@ const statusMessages = {
 };
 
 const client = createClient({ baseUrl: window.location.origin, cache: 'no-store' });
+const runClient = createRunClient({ baseUrl: window.location.origin, cache: 'no-store' });
 
 function App() {
   const [status, setStatus] = useState<keyof typeof statusMessages>('checking');
@@ -56,6 +62,7 @@ function App() {
     };
   }, []);
 
+  const runRoute = parseRunRoute(route);
   const version = parseVersionPath(route);
   const importing = route === importPath;
   return (
@@ -63,18 +70,24 @@ function App() {
       <header className="topbar">
         <a className="brand" href={dataPath}><span className="brand-mark" aria-hidden="true">M</span>ModelForge</a>
         <span className="topbar-separator" aria-hidden="true" />
-        <span className="topbar-section">Data workbench</span>
+        <span className="topbar-section">Workbench</span>
         <span role="status" className={`controller controller-${status}`}><i aria-hidden="true" />{statusMessages[status]}</span>
       </header>
       <div className="workspace">
         <aside className="sidebar">
-          <nav aria-label="Data workbench">
-            <a href={dataPath} aria-current={!importing ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+          <nav aria-label="Workbench">
+            <p className="nav-group">Data</p>
+            <a href={dataPath} aria-current={!importing && !runRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
+            <p className="nav-group">Training</p>
+            <a href={runsPath} aria-current={runRoute ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          {importing ? <ImportDataset client={client} />
+          {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} runId={runRoute.runId} />
+            : runRoute?.page === 'list' ? <Runs client={runClient} />
+            : runRoute ? <RunNotFound message="This page doesn’t exist." />
+            : importing ? <ImportDataset client={client} />
             : version ? <SavedVersion key={route} client={client} path={version} />
             : <Datasets client={client} />}
         </main>

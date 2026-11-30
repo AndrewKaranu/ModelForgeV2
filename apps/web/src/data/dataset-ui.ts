@@ -5,7 +5,6 @@ export type VersionPath = { dataset_id: string; version_id: string };
 export const dataPath = '#/data';
 export const importPath = '#/data/import';
 export const formatLabels = { messages_jsonl: 'Messages JSONL', alpaca_jsonl: 'Alpaca JSONL' };
-export const controllerUnavailable = 'Could not reach the local controller. Start it or wait for it to reconnect, then retry.';
 
 export function versionPath({ dataset_id, version_id }: VersionPath) {
   return `#/data/${encodeURIComponent(dataset_id)}/versions/${encodeURIComponent(version_id)}`;
@@ -19,18 +18,6 @@ export function parseVersionPath(hash: string): VersionPath | null {
   } catch {
     return null;
   }
-}
-
-export function errorMessage(error: unknown, fallback: string) {
-  return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-    ? error.message
-    : fallback;
-}
-
-export function requestError(result: { error?: unknown; response?: Response }, fallback: string) {
-  if (!result.response) return controllerUnavailable;
-  const error = result.error;
-  return error && typeof error === 'object' && 'code' in error ? errorMessage(error, fallback) : fallback;
 }
 
 export type PublishAttempt = { importId: string; key: string; body: PublishImportRequest };
