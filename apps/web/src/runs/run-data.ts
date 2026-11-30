@@ -228,12 +228,18 @@ type Pending = { kind: RunAction['kind']; answered: { reply: Reply; after: numbe
  */
 const pendingRequests = new WeakMap<Client, Map<string, Pending>>();
 
+/** What to say about a finished request, and the attempt and state that it's about. */
+type Result = { kind: RunAction['kind']; message: string; attemptId: string; state: JobRun['state'] };
+
+/** Requests with lost replies that could still arrive. Like unfinished requests, these don't depend on the page. */
+const lostRequests = new WeakMap<Client, Map<string, Result[]>>();
+
 /** Counts every request for a run, so requests from different pages can be put in order. */
 let runRequests = 0;
 
-function pendingFor(client: Client) {
-  const found = pendingRequests.get(client) ?? new Map<string, Pending>();
-  pendingRequests.set(client, found);
+function forClient<Item>(all: WeakMap<Client, Map<string, Item>>, client: Client) {
+  const found = all.get(client) ?? new Map<string, Item>();
+  all.set(client, found);
   return found;
 }
 
@@ -247,25 +253,34 @@ const done: Reply = { message: null, uncertain: false, result: () => null };
 
 /**
  * The API doesn't say which attempt a request is for. Load the run just before sending, so that an
- * old page can't change an attempt that it hasn't shown. Returns null if it's safe to send.
+ * old page can't change an attempt that it hasn't shown. A restored history can look like ordinary
+ * progress, so `last`, the last event that was shown, must be the same too. Returns null if it's
+ * safe to send.
  */
 async function checkFirst(
-  client: Client, confirmed: JobRun, name: string, check: (run: JobRun) => Reply | null,
+  client: Client, confirmed: JobRun, last: RunEvent | undefined, name: string, check: (run: JobRun) => Reply | null,
 ): Promise<Reply | null> {
+  const { signal } = new AbortController();
+  const path = { run_id: confirmed.run_id };
   try {
-    const run = await loadRun(client, confirmed.run_id, new AbortController().signal);
+    const run = await loadRun(client, confirmed.run_id, signal);
     const reply = check(run);
     if (reply) return reply;
-    return run.attempt_id === confirmed.attempt_id && !wasReplaced(confirmed, run) ? null
-      : notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
+    const changed = notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
+    if (run.attempt_id !== confirmed.attempt_id || wasReplaced(confirmed, run)) return changed;
+    if (!last) return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
+    const { events } = await request(signal, 'This run’s activity could not be checked.', signal => (
+      listRunEvents({ client, signal, path, query: { after: last.sequence - 1, limit: 1 } })
+    ));
+    return JSON.stringify(events?.[0]) === JSON.stringify(last) ? null : changed;
   } catch (error) {
     return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
   }
 }
 
-async function sendCancel(client: Client, confirmed: JobRun): Promise<Reply> {
+async function sendCancel(client: Client, confirmed: JobRun, last: RunEvent | undefined): Promise<Reply> {
   const { run_id } = confirmed;
-  const problem = await checkFirst(client, confirmed, 'cancel request', run => (
+  const problem = await checkFirst(client, confirmed, last, 'cancel request', run => (
     // Training can continue while the user decides, but cancelling must still do what they were told.
     run.state === 'cancelled' ? done : !canCancel(run) ? notDone(alreadyEnded(run))
       : cancelEffect(run) === cancelEffect(confirmed) ? null
@@ -290,9 +305,11 @@ async function sendCancel(client: Client, confirmed: JobRun): Promise<Reply> {
   }
 }
 
-async function sendRetry(client: Client, confirmed: JobRun, start: RetryRunRequest): Promise<Reply> {
+async function sendRetry(
+  client: Client, confirmed: JobRun, last: RunEvent | undefined, start: RetryRunRequest,
+): Promise<Reply> {
   const { run_id, attempt_id: attemptId } = confirmed;
-  const problem = await checkFirst(client, confirmed, 'retry', run => (
+  const problem = await checkFirst(client, confirmed, last, 'retry', run => (
     // An interrupted run's history only changes when the run is retried, cancelled, or replaced. If it
     // has the same last event, checkFirst also compares its attempt, state and update time.
     run.last_sequence === confirmed.last_sequence ? null
@@ -336,14 +353,22 @@ export function watchRun(
   let reloadEvents = false;
   // Reports and artifacts never change once saved, so each one is loaded once.
   let loadedArtifact: string | null = null;
-  const pending = pendingFor(client);
-  /** The result of the last request, until it no longer applies. */
-  let finished: RunAction | null = null;
+  const pending = forClient(pendingRequests, client);
+  const lost = forClient(lostRequests, client);
+  /** The last request's result, if it's certain. Refusing one request doesn't settle an earlier lost one. */
+  let certain: Result | null = null;
   let stopped = false;
 
   function currentAction(): RunAction | null {
     const current = pending.get(runId);
-    if (!current) return finished;
+    if (!current) {
+      const unknown = lost.get(runId) ?? [];
+      const results = certain ? [certain, ...unknown] : unknown;
+      return results.length ? {
+        kind: results[0].kind, status: 'finished', message: results.map(result => result.message).join(' '),
+        uncertain: unknown.length > 0,
+      } : null;
+    }
     const { kind, answered } = current;
     return {
       kind, status: answered ? 'checking' : 'sending', message: answered?.reply.message ?? null,
@@ -361,7 +386,7 @@ export function watchRun(
     if (stopped || pending.has(runId)) return;
     const current: Pending = { kind, answered: null };
     pending.set(runId, current);
-    finished = null;
+    certain = null;
     showAction();
     const reply = await send();
     current.answered = { reply, after: runRequests };
@@ -372,20 +397,23 @@ export function watchRun(
   /** Finish a request, or remove an old result, using a newly loaded run. `number` is when it was requested. */
   function updateAction(run: JobRun, number: number) {
     const current = pending.get(runId);
-    const previous = snapshot.run;
     if (current?.answered && number > current.answered.after) {
-      const { reply: { uncertain, result } } = current.answered;
-      const message = result(run);
+      const { kind, answered: { reply } } = current;
+      const message = reply.result(run);
       pending.delete(runId);
-      finished = message === null ? null : { kind: current.kind, status: 'finished', message, uncertain };
+      const result = message === null ? null : { kind, message, attemptId: run.attempt_id, state: run.state };
+      if (result && reply.uncertain && canCancel(run)) {
+        lost.set(runId, [...(lost.get(runId) ?? []).filter(item => item.kind !== kind), result]);
+      } else {
+        certain = result;
+      }
       // A refused retry can mean that a checkpoint was removed without any new events.
       attemptsDue = checkpointsDue = true;
-    } else if (finished && previous) {
-      // A message about an earlier state doesn't apply to this one. A lost request could still
-      // arrive until the run ends or moves to another attempt.
-      const changed = run.state !== previous.state && (!finished.uncertain || !canCancel(run));
-      if (changed || run.attempt_id !== previous.attempt_id) finished = null;
     }
+    // A certain result is only about one state. A lost request could still arrive until the run ends,
+    // and the API would apply it to whichever attempt is current by then.
+    if (certain && (run.attempt_id !== certain.attemptId || run.state !== certain.state)) certain = null;
+    if (!canCancel(run)) lost.delete(runId);
   }
 
   async function refresh(signal: AbortSignal) {
@@ -556,8 +584,8 @@ export function watchRun(
         attemptsDue = checkpointsDue = true;
         reloadEvents = false;
         loadedArtifact = null;
-        finished = null;
-        // Any unfinished request is still unfinished if the run comes back.
+        certain = null;
+        // Unfinished and lost requests still matter if the run comes back.
         publish({ ...emptyRun, missing: true, history: snapshot.history + 1, action: currentAction() });
       } else {
         publish({ problem: problemFrom(error, fallback) });
@@ -596,7 +624,13 @@ export function watchRun(
       stopped = true;
       polling.stop();
     },
-    cancel: confirmed => void act('cancel', () => sendCancel(client, confirmed)),
-    retry: (confirmed, start) => void act('retry', () => sendRetry(client, confirmed, start)),
+    cancel: confirmed => {
+      const last = snapshot.events.at(-1);
+      void act('cancel', () => sendCancel(client, confirmed, last));
+    },
+    retry: (confirmed, start) => {
+      const last = snapshot.events.at(-1);
+      void act('retry', () => sendRetry(client, confirmed, last, start));
+    },
   };
 }

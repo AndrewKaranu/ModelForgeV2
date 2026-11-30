@@ -1107,6 +1107,105 @@ test('a message about one attempt never stays on the next, even in the same stat
   assert.deepEqual([run.state, run.attempt_number, action], ['interrupted', 2, null]);
 });
 
+test('a lost-reply warning stays after leaving, a missing run, or a later refusal', async t => {
+  const { client, watchRun } = await setup(t);
+  const { controller } = interrupted();
+  const shared = client(controller);
+  const { run } = controller;
+  const first = watchRun(controller, run.run_id, shared);
+  await first.idle();
+  controller.replace(/retry$/, offline);
+  first.expect();
+  first.polling.retry(shown(first), fromStart);
+  const warning = (await first.idle()).action;
+  assert.deepEqual([warning.kind, warning.status, warning.uncertain], ['retry', 'finished', true]);
+
+  // It's still true after the user leaves and comes back, or the run goes missing for a while.
+  first.polling.stop();
+  const second = watchRun(controller, run.run_id, shared);
+  assert.deepEqual((await second.idle()).action, warning);
+  controller.run = null;
+  await second.next();
+  controller.run = run;
+  assert.deepEqual((await second.next()).action, warning);
+
+  // A later request that's refused doesn't settle the first one.
+  controller.replace(/cancel$/, failure(503, 'training_unavailable', 'The controller’s reason.'));
+  second.expect();
+  second.polling.cancel(shown(second));
+  const both = (await second.idle()).action;
+  assert.deepEqual([both.message, both.uncertain], [`The controller’s reason. ${warning.message}`, true]);
+  // Only the warning stays after leaving again.
+  second.polling.stop();
+  const third = watchRun(controller, run.run_id, shared);
+  assert.deepEqual((await third.idle()).action, warning);
+
+  // It goes away once the run ends, and doesn't come back.
+  controller.change('cancel');
+  assert.equal((await third.next()).action, null);
+  third.polling.stop();
+  assert.equal((await watchRun(controller, run.run_id, shared).idle()).action, null);
+});
+
+test('a lost-reply warning stays on a new attempt, which the request could still affect', async t => {
+  const { watchRun } = await setup(t);
+  const { controller } = interrupted();
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  controller.replace(/cancel$/, offline);
+  watcher.expect();
+  watcher.polling.cancel(shown(watcher));
+  const warning = (await watcher.idle()).action;
+  assert.equal(warning.uncertain, true);
+  controller.change('retry');
+  const { run, action } = await watcher.next();
+  assert.deepEqual([run.attempt_number, action], [2, warning]);
+  // The late request cancels the new attempt. Then there's nothing left to warn about.
+  controller.change('cancel');
+  assert.equal((await watcher.next()).action, null);
+});
+
+test('a request is never sent to a restored history that has grown past the one shown', async t => {
+  const { watchRun } = await setup(t);
+  const { controller } = gpuController('g8', 20);
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  const confirmed = shown(watcher);
+  // The restored run has the same attempt and state, and more events. Only its events are different.
+  controller.events = controller.events.map(event => ({ ...event, at: '2026-11-01T00:00:00Z' }));
+  controller.events.push({ ...controller.events.at(-1), sequence: 21 });
+  controller.run = { ...controller.run, last_sequence: 21, updated_at: '2026-11-01T00:00:01Z' };
+  watcher.expect();
+  watcher.polling.cancel(confirmed);
+  const { run, action } = await watcher.idle();
+  assert.deepEqual([controller.posts, run.state], [[], 'running']);
+  assert.equal(action.message, 'This run has changed, so the cancel request wasn’t sent. Check its current state first.');
+});
+
+test('nothing is sent if the history that was shown can’t be checked', async t => {
+  const { watchRun } = await setup(t);
+  const bad = [offline, () => Response.json({}), () => Response.json({ events: [] }), failure(503, 'run_storage_unavailable')];
+  for (const [index, respond] of bad.entries()) {
+    const { controller } = gpuController('g8', 20);
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    controller.replace(/events/, respond);
+    watcher.expect();
+    watcher.polling.cancel(shown(watcher));
+    assert.match((await watcher.idle()).action.message, /wasn’t sent/, String(index));
+    assert.deepEqual(controller.posts, [], String(index));
+  }
+  // Its activity hasn't loaded, so there's nothing to compare.
+  const { controller } = gpuController('g8', 20);
+  controller.replace(/events/, offline, 2);
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  watcher.expect();
+  watcher.polling.cancel(shown(watcher));
+  assert.equal((await watcher.idle()).action.message, 'This run’s activity hasn’t loaded. The cancel request wasn’t sent.');
+  assert.deepEqual(controller.posts, []);
+});
+
 test('leaving the page doesn’t stop a confirmed request, and its late reply changes nothing', async t => {
   const { watchRun } = await setup(t);
   for (const kind of ['cancel', 'retry']) {
