@@ -455,7 +455,7 @@ The web app can't fully close the gaps in the first and third findings. See [the
 | After a lost reply, leaving the run and coming back removed the warning. | Keep these warnings for each run, separately from the page. |
 | A cancel could be sent to a restored history for the same attempt, if it had grown past the one shown. | Before sending, check that the last event shown is exactly the same. |
 
-I found and fixed two related problems. A later request that was refused replaced the warning. The warning also disappeared on a new attempt, which a late request could still affect. 
+I found and fixed two related problems. A later request that was refused replaced the warning. The warning also disappeared on a new attempt, which a late request could still affect.
 **Third review, of `bc67bfa`:** Codex's safety filter stopped it before it reached a verdict, so this isn't a complete review either. Typecheck, all 99 Node tests and the build had passed. Its notes had no confirmed findings, but it was testing two timing cases. I reproduced both with tests that fail on `bc67bfa`.
 
 | Problem | Fix |
