@@ -336,31 +336,34 @@ Codex reviews PR 2. PR 3 needs Andrew's approval before it starts.
 
 ## PR 3 verification
 
-I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none of PR 3's changes to the web app, and PR 3 doesn't change any Python code. Typecheck, the build, and the Node and browser tests ran again after the latest fixes. The **Back** check ran after the first review's fixes, and nothing it uses has changed since. Client generation ran on the code in `521f24c`, and the fixes don't change any Python code, schemas, generated files or generation tools.
+I ran these on macOS on 2026-11-30, on the code in `406471c`, which includes the API PR. Only this record has changed since then. Generation ran in the API PR's worktree, on the same Python code, schemas, fixtures and clients.
 
 | Check | Result |
 |---|---|
-| Python suite | 436 tests pass |
+| Python suite | 454 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 120 pass |
-| Browser tests (Chromium) | 46 pass. No workers were left running. |
-| Schema exports and client generation | Both schemas and all 32 client files are identical |
-| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, 8 of 8 after the third, 19 of 19 after the fourth, 20 of 20 after the fifth, 11 of 11 after the sixth, and 21 of 21 after the seventh |
+| Node tests | 112 pass. There are fewer than before, because the tests for the removed checks are gone. |
+| Browser tests (Chromium) | 50 pass. No workers were left running. |
+| Schemas, fixtures and client generation | Generating them again changes nothing |
+| Deliberate faults | 43 of 43 caught after the eighth review's fixes, including 15 for the API PR. Earlier results are [below](#deliberate-faults-2). |
 | **Back** in Chrome | The restored page shows no output and requests none |
 
-Client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
+Before the API PR, the Python suite passed with 436 tests on `e7534a9`. Earlier fault results, after each review's fixes: 84 of 84 after the first, 17 of 17 after the second, 8 of 8 after the third, 19 of 19 after the fourth, 20 of 20 after the fifth, 11 of 11 after the sixth, and 21 of 21 after the seventh.
+
+On `521f24c`, client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
 
 ### What the new tests cover
 
 - **Retry choices** (`controls.test.mjs`): which states allow each action, G8 before and after its checkpoint was refused, skipped and removed checkpoints, and which failures count as a refused checkpoint. The real retry panel is also rendered to HTML.
-- **Cancel and retry** (`run-data.test.mjs`): the fake controller now follows the real rules for both. Tests cover an old refresh that finishes after the reply, double clicks, runs that had already ended, lost and unusable replies, an unreachable controller, refusals, old pages, leaving the page, late replies, and when a start can be confirmed.
+- **Cancel and retry** (`run-data.test.mjs`): the fake controller now follows the real rules for both. Tests cover an old refresh that finishes after the reply, double clicks, runs that had already ended, lost and unusable replies, an unreachable controller, refusals, old pages, leaving the page, late replies, and when a start can be confirmed. They also cover restored backups, which runs and activity can be paired, and what's said about lost requests as the run changes.
 - **Output** (`output.test.mjs`): control codes split at every position, byte positions, long output, busy workers, missing, failed and wrong pages, hiding during a request, and the hidden first view.
 - **Browser** (`e2e/runs.mjs`):
   1. Cancelling a real CPU run with the keyboard. Nothing is sent before it's confirmed, two presses send one request, and the focus is never lost.
-  2. A real retry that's saved but loses its reply. Only one attempt starts. A page that still shows an older attempt sends nothing.
+  2. A real retry that's saved but loses its reply. Only one attempt starts. Another page that still shows the older attempt sends its retry, and the controller refuses it.
   3. G8's saved data. The chosen checkpoint is removed while the details reload. Nothing can be confirmed, and nothing replaces it.
   4. Added after the first review: a held key, repeated clicks, the empty progress region, a replaced history, an old cancel panel with a real controller, and leaving the page.
-  5. The real supervisor with stand-in stages. The newest checkpoint is damaged and refused, as in G8, and the user chooses an earlier one. Both requests and both saved starting checkpoints are checked. Output continues after a forced controller stop and matches the API. It's hidden again after changing attempts or tabs, HTML is plain text, and only the opened attempts' output is requested. Nothing is stored in the browser.
+  5. Added after the eighth review: changing between two checkpoints from the same step during a press, abandoned mouse, touch and Space presses, and keyboard focus when the run goes missing and comes back. A training run, with the real supervisor and stand-in stages, is also cancelled just after a measurement, so the browser sends that event's numbers back.
+  6. The real supervisor with stand-in stages. The newest checkpoint is damaged and refused, as in G8, and the user chooses an earlier one. Both requests and both saved starting checkpoints are checked. Output continues after a forced controller stop and matches the API. It's hidden again after changing attempts or tabs, HTML is plain text, and only the opened attempts' output is requested. Nothing is stored in the browser.
 
 ### Deliberate faults
 
@@ -392,9 +395,11 @@ I reran the held-key fault, the test gap and the faults for the changed comparis
 
 **After the seventh review's fixes**, I ran 15 Node faults. Two were missed, so I wrote a test for each. Those tests found **a real bug in the new history check**. The page noted the history number too late, so a history that was replaced during the check could be marked as checked. I fixed it and added a fault for it. Four browser tests also needed changes, because the buttons now wait for the history to be checked. I then ran all 16 Node faults and 5 browser faults, and all 21 were caught.
 
+**After the eighth review's fixes**, I ran 43 faults in parallel: 15 for the API PR, 19 for the Node tests and 9 for the browser tests. Earlier faults for the removed checks no longer apply. The first run caught 36. The other seven were test gaps, not bugs. Three were in the API's tests, and [its record](mf-006a-durable-jobs.md#cancel-and-retry) lists them. In the Node tests, nothing covered a last event from another attempt, checking again soon when the run isn't active, or a lost cancel or retry when another attempt looks the same. I added tests and reran those seven, and all were caught. I didn't rerun the other 36, because only tests had changed. The unchanged code passed in every copy before and after each run.
+
 ### Checks by hand
 
-These were done before the first review, except for the Chrome check, which ran again on the final code. Headless Chromium doesn't restore pages after **Back**, so a test there can't show this problem. I used the installed Chrome with a temporary profile and page restoring turned on. On `521f24c`, the restored page showed the output and requested more. With the fix, Chrome still restored the page, but it showed no output and requested none. A browser test that runs in CI checks that the text is gone before the `pagehide` event finishes.
+These were done before the first review, except for the Chrome check, which ran again after the eighth review's fixes. Headless Chromium doesn't restore pages after **Back**, so a test there can't show this problem. I used the installed Chrome with a temporary profile and page restoring turned on. On `521f24c`, the restored page showed the output and requested more. With the fix, Chrome still restored the page, but it showed no output and requested none. A browser test that runs in CI checks that the text is gone before the `pagehide` event finishes.
 
 
 I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a failed retry, the cancel panel and example output. A script found no visible text below 4.5:1 and no sideways scrolling, and there were no unexpected console errors. The tests also check the retry panel for sideways scrolling at 768, 375 and 320 px. I found two problems and fixed both. The retry error appeared above the panel, away from the button on a phone. The Output tab was cut off at 375 px, so the tabs now wrap. I checked the first fix again on the 375 px screenshot, but didn't look at the wrapped tabs.
@@ -411,7 +416,7 @@ I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a 
 
 ### Next action
 
-A complete Codex review checks the latest fixes. A separate PR adds the API check. Andrew then reviews the PR before it's merged. PR 4 needs Andrew's approval before it starts.
+Gemini 4 Neon reviews this PR and the API PR. Andrew then reviews both before they're merged together, the API first. PR 4 needs Andrew's approval before it starts.
 
 ## Review
 
@@ -461,7 +466,7 @@ Codex reviewed `521f24c` and reported 10 problems. CI had passed on that commit.
 
 While fixing these, I found and fixed two more problems. If missing output was followed by a failed request, my first fix could stop loading for good. A panel opened during a request could also have been confirmed as soon as that request finished.
 
-The web app can't fully close the gaps in the first and third findings. See [the limits](#limits-2). **Second review, of `87069e3`:** neither run reached a verdict, so this isn't a complete review. The first was stopped with the thread. The second failed with a provider error, but had reproduced two problems in Chromium. I reproduced both with tests that fail on `87069e3`. CI had passed on that commit.
+The web app couldn't fully close the gaps in the first and third findings. The API PR now does. **Second review, of `87069e3`:** neither run reached a verdict, so this isn't a complete review. The first was stopped with the thread. The second failed with a provider error, but had reproduced two problems in Chromium. I reproduced both with tests that fail on `87069e3`. CI had passed on that commit.
 
 | Problem | Fix |
 |---|---|
@@ -523,4 +528,16 @@ I found and fixed two related problems. A later request that was refused replace
 | P3: events with no type, and changes the controller doesn't allow, were accepted. The real controller never sends either. | Check both. |
 | P3: a setting named like a built-in JavaScript property could crash the Settings tab. The real controller refuses these. | Only look up names in the page's own lists. |
 
-A new review needs to check these fixes.
+**Eighth review, of `13f1601`:** Codex's safety filter stopped it before it reached a verdict, so it isn't a complete review. CI passed on that commit, and so did the Node tests, typecheck and build that Codex ran. Its notes had five unfixed problems. Before changing any code, I reproduced the first and the screen reader problem on `13f1601`. Codex reproduced the second and the focus problem in Chromium. It found the time limit problem by reading the code.
+
+| Problem | Fix |
+|---|---|
+| P1: during the first history check, an old run could be paired with a restored backup's activity, and a cancel stopped the restored run. The limits wrongly said this could only happen after the first check. | The controller checks the last event shown in the same transaction as the change. The page only pairs a run with activity that agrees with it. |
+| P1: a press compared the button's text. Two checkpoints can be from the same step, so a different one could be sent. | Compare the checkpoint's ID. |
+| P3: after a press that was abandoned, the next screen reader click could be ignored. | Keep pointer and key presses separate, and forget them once they end. |
+| Not rated: keyboard focus was lost if the run went missing while the confirm button had focus. | Move it to the new page's heading, and back if the run returns. |
+| Not rated: the time limit wasn't checked after the events were processed. | The page no longer checks before sending, so there's no limit to miss. |
+
+Andrew then chose to make the controller check what the user saw, instead of adding more checks to the page. That's a separate API PR, which this one is on top of. It replaces several of the earlier fixes above: loading and checking the run and its events before sending, the 10-second limit, the second load of each history, the copy of the controller's state rules, and keeping each lost-request warning until the run ends.
+
+Gemini 4 Neon, through Cursor, needs to review both PRs. It didn't write any of the code.
