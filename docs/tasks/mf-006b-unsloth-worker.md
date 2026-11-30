@@ -1,6 +1,6 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41), after its [first GPU session](#first-gpu-session-results-562df1f) passed on `562df1f`. PR 5 is ready for review. **Every GPU check, G0–G12, [passed on `e8a82de`](#pr-5-gpu-session-results-e8a82de).**
+Status: Done. PR 1 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41), after its [first GPU session](#first-gpu-session-results-562df1f) passed on `562df1f`. PR 5 merged in [PR 44](https://github.com/AndrewKaranu/ModelForgeV2/pull/44), and issue 13 is closed. **Every GPU check, G0–G12, [passed on `e8a82de`](#pr-5-gpu-session-results-e8a82de).**
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
@@ -41,7 +41,7 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
 | 4 | Unsloth stages and the first GPU checks | Merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41). GPU checks G1–G4 and G10 passed on `562df1f`. Any change to the trainer code means rerunning every affected check. |
 | Separate | API route for dataset version references, and cleanup of Unsloth's generated code | Merged in [PR 42](https://github.com/AndrewKaranu/ModelForgeV2/pull/42) and [PR 43](https://github.com/AndrewKaranu/ModelForgeV2/pull/43) |
-| 5 | Full GPU acceptance and evidence | Ready for review. Every GPU check passed on `e8a82de`. See the [results](#pr-5-gpu-session-results-e8a82de). |
+| 5 | Full GPU acceptance and evidence | Merged in [PR 44](https://github.com/AndrewKaranu/ModelForgeV2/pull/44). Every GPU check passed on `e8a82de`. See the [results](#pr-5-gpu-session-results-e8a82de). |
 
 PR 1 doesn't include training, preflight checks, saving or loading checkpoints, reading output, UI changes, or GPU work. It doesn't change recipes, dependencies, the spike, or MF-003a evidence.
 
@@ -550,7 +550,7 @@ Andrew approved the session and both optional checks. It ran on 2026-11-29 in WS
 
 Evidence is in `~/mf-006b/562df1f-1/` on the PC. `evidence/` has the API results and session checks, and `evidence/private/` has raw output that must not be committed. Apart from three files with local paths (the MF-003a checksum list from before the session and both install logs), the files outside `private/` had no home folder paths or text from fixture messages longer than 25 characters when I checked. The second MF-003a checksum list was made after that check, and it's identical to the first. `evidence-checksums.txt` has checksums for the files outside `private/`. Keep the folder for review. No weights, raw logs, or databases were copied into the repository.
 
-Next action: Andrew decides when to merge PR 4. If its trainer code changes, rerun every affected check on the new commit. PR 5 and its GPU session each need separate approval.
+PR 4 later merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41) without any changes to its tested code. See the [PR 5 results](#pr-5-gpu-session-results-e8a82de) for the checks that were left.
 
 ## PR 5 GPU session
 
@@ -653,7 +653,7 @@ The [evidence folder](evidence/mf-006b) has the results, run events, checkpoint 
 
 **At `dbb7e0f`, the tests caught all 40 deliberate changes to the real evidence,** and passed on the unchanged evidence. [The first review](#first-review-of-dbb7e0f) found gaps that these changes didn't cover. The changes include wrong owners, losses, adapters, prompts, and limits. They also include single changes inside manifests, missing or failed checks, another commit or script version, and private data.
 
-**Full suite at `dbb7e0f`, on macOS:** all 433 Python tests pass in 444 seconds, including its 10 evidence tests. Regenerating the fixtures and API schemas changed nothing. No test processes were left running. PR 5 adds only evidence, tests, and docs, so the app code on its branch is the same as on `e8a82de`. Linux CI hadn't run when this was written.
+**Full suite at `dbb7e0f`, on macOS:** all 433 Python tests pass in 444 seconds, including its 10 evidence tests. Regenerating the fixtures and API schemas changed nothing. No test processes were left running. PR 5 adds only evidence, tests, and docs, so the app code on its branch is the same as on `e8a82de`. Linux CI hadn't run when this was written. Both runs later passed on `1897ed3`, which includes the fixes from the first review.
 
 ### Limits
 
@@ -673,6 +673,12 @@ Both findings were gaps in the evidence tests, not problems with the GPU results
 
 **The second problem affected more than G8.** Apart from some preflight problems, the tests mostly checked each run's final result. They didn't check the errors from the stopped attempts in G5 and G6, the stopped first attempt in G8 and G9, or the attempt that found the GPU busy. They also didn't check which problem the reports for G1 and G9's package change found. The tests now list every failed attempt and its exact error, so a changed, missing, or extra error fails. They also compare preflight reports with their stored checksums, and final states with the events.
 
-**Results, on macOS:** all 13 evidence tests pass on the unchanged evidence, 3 more than before. **They catch all 68 deliberate changes:** both of the reviewer's, 26 related ones, and the 40 earlier ones. In eight of the new changes, the checksum was updated to match, and the content checks still caught them. Only the evidence tests and this record changed. The GPU evidence, its scripts, and the app didn't change, so no GPU checks need to run again. The rest of the Python tests weren't rerun, because this change doesn't affect them. CI hasn't run on it yet.
+**Results, on macOS:** all 13 evidence tests pass on the unchanged evidence, 3 more than before. **They catch all 68 deliberate changes:** both of the reviewer's, 26 related ones, and the 40 earlier ones. In eight of the new changes, the checksum was updated to match, and the content checks still caught them. Only the evidence tests and this record changed. The GPU evidence, its scripts, and the app didn't change, so no GPU checks need to run again. The rest of the Python tests weren't rerun, because this change doesn't affect them. Both CI runs later passed on `1897ed3`.
 
-Next action: review these fixes. Andrew decides when to merge PR 5 and close issue 13. The session folders on the PC use about 56 GB in total, including the first session's. Don't delete them without Andrew's approval.
+### Completion
+
+[PR 44](https://github.com/AndrewKaranu/ModelForgeV2/pull/44) merged as `01a9443` on 2026-11-30 (UTC), with exactly the code from `1897ed3`. Andrew then asked for issue 13 to be closed. The app and runtime code on `01a9443` are the same as on `e8a82de`, so the GPU results still apply. Any later change to the trainer code means rerunning every affected check.
+
+**Session folders:** Andrew decided on 2026-11-29 to keep all three on the PC for now. They use about 56 GB of WSL's virtual disk, which is stored on the PC's `C:` drive. Deleting them can't be undone, and doesn't give `C:` its space back until that disk is compacted. Don't delete them, compact the disk, or run `wsl --shutdown` without Andrew's approval. Before another GPU session, check the free space on `C:`. WSL can show much more free space than `C:` has.
+
+**Still not tested:** see the PR 5 [limits](#limits). MF-007c will build and test the training output view.
