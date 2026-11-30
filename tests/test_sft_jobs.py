@@ -29,7 +29,7 @@ from modelforge.dataset_store import DatasetStore
 from modelforge.job_ledger import JobError, JobLedger
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock
-from modelforge.run_contracts import SftJobRequest
+from modelforge.run_contracts import RetryRunRequest, SftJobRequest
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import SftConfigError, validate_run_events
 from modelforge.worker_protocol import AttemptSpec, write_new
@@ -1259,7 +1259,7 @@ class SubmissionTests(TrainingTestCase):
             unavailable = SftCoordinator(self.ledger, self.store, host, recipes)
             for attempt in (
                 lambda: unavailable.submit(self.request, "new"),
-                lambda: unavailable.check_retry(run.run_id, run.attempt_id),
+                lambda: unavailable.retry(run.run_id, RetryRunRequest(**confirmed(self.ledger, run.run_id))),
             ):
                 with self.assertRaises(JobError) as refused:
                     attempt()

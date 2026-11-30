@@ -203,8 +203,7 @@ async def cancel_run(run_id: str, body: CancelRunRequest, coordinator: Coordinat
     "/{run_id}/retry", responses={**_errors(400, 404), 409: _RETRY_CONFLICT}, operation_id="retryRun",
 )
 async def retry_run(run_id: str, start: RetryRunRequest, coordinator: Coordinator, training: Training) -> JobRun:
-    await run_in_threadpool(training.check_retry, run_id, start.expected_attempt_id)
-    run = await run_in_threadpool(coordinator.ledger.retry, run_id, start)
+    run = await run_in_threadpool(training.retry, run_id, start)
     coordinator.wake()
     training.wake()
     return run

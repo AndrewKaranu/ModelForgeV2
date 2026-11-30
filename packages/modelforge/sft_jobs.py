@@ -23,9 +23,9 @@ from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
-from .job_ledger import JobError, JobLedger, TrainingAttempt
+from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
-from .run_contracts import JobRun, OutputPage, SftJobRequest
+from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest
 from .sft_preflight import check_row_support
 from .training_contracts import (
     ConfigIssue,
@@ -158,7 +158,7 @@ class SftCoordinator:
 
     def _check_available(self) -> None:
         if not self.available:
-            raise JobError("training_unavailable", "Training isn't available on this controller yet.")
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
 
     def submit(self, request: SftJobRequest, key: str) -> JobRun:
         """Resolve and check a request, then queue it with its exact config."""
@@ -176,15 +176,8 @@ class SftCoordinator:
             raise SftConfigError(issues)
         return self.ledger.submit(request, key, config)
 
-    def check_retry(self, run_id: str, expected_attempt_id: str) -> None:
-        """Don't queue a training run that nothing can start.
-
-        This is only reported for the current attempt. The ledger refuses a request for any other
-        attempt, and checks again in the transaction that makes the change.
-        """
-        run = self.ledger.get(run_id)
-        if run.kind == "sft" and run.attempt_id == expected_attempt_id:
-            self._check_available()
+    def retry(self, run_id: str, start: RetryRunRequest) -> JobRun:
+        return self.ledger.retry(run_id, start, training_available=self.available)
 
     def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
         """Read an attempt's raw terminal output. It can include dataset text and local paths."""
