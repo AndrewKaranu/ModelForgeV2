@@ -51,6 +51,10 @@ const states: Record<RunState, { label: string; tone: Tone }> = {
   interrupted: { label: 'Interrupted', tone: 'warning' },
 };
 
+export function isRunState(state: unknown): state is RunState {
+  return typeof state === 'string' && Object.hasOwn(states, state);
+}
+
 /** This uses only the saved state. The worker's connection must never change it. */
 export function stateStatus(state: RunState, kind: JobRun['kind']) {
   return kind === 'cpu_test' && state === 'running' ? { ...states.running, label: 'Running' } : states[state];

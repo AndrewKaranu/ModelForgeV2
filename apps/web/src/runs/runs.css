@@ -137,7 +137,8 @@
 .run-controls { display: grid; gap: 10px; margin-bottom: 14px; }
 .run-controls-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
 .run-controls .error-banner { margin: 0; overflow-wrap: anywhere; }
-.control-progress:empty { display: none; }
+/* It stays in the page while it's empty, so that screen readers hear the first update. This removes its gap. */
+.control-progress:empty { margin-top: -10px; }
 .control-progress { color: var(--muted); font-size: 13px; }
 .control-panel { display: grid; gap: 11px; padding: 16px; font-size: 13px; overflow-wrap: anywhere; }
 .control-panel .notice { margin: 0; }

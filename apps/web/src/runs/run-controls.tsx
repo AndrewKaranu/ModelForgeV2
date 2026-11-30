@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import type { KeyboardEvent, ReactNode, RefObject } from 'react';
 import type { JobRun, RetryRunRequest } from '../api/generated/runs';
 import { beginning, cancelEffect, canCancel, canRetry, retryRequest, startOptions } from './controls';
 import type { StartOption } from './controls';
@@ -10,18 +10,28 @@ type Kind = RunAction['kind'];
 
 const progressText: Record<Kind, string> = { cancel: 'Cancelling the run…', retry: 'Starting a new attempt…' };
 
+/** What's open. A replaced history needs a new decision, and each panel can send only one request. */
+type Opened = { kind: Kind; attemptId: string; history: number; sent: boolean };
+
+/** Holding a key down repeats it, which would press whichever button has focus again and again. */
+function ignoreHeldKey(event: KeyboardEvent) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+}
+
 /** Cancel or retry the run. Both need a second step, and neither is ever sent automatically. */
 export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   run: JobRun; snapshot: RunSnapshot; heading: RefObject<HTMLHeadingElement | null>;
-  onCancel: () => void; onRetry: (attemptId: string, start: RetryRunRequest) => void;
+  onCancel: (confirmed: JobRun) => void; onRetry: (confirmed: JobRun, start: RetryRunRequest) => void;
 }) {
-  const [opened, setOpened] = useState<{ kind: Kind; attemptId: string } | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null);
   const openers = useRef<Partial<Record<Kind, HTMLButtonElement | null>>>({});
   const { action } = snapshot;
   const busy = action !== null && action.status !== 'finished';
   const allowed = { cancel: canCancel(run), retry: canRetry(run) };
-  // It closes if the run moves on, such as after a change in another tab.
-  const open = opened && opened.attemptId === run.attempt_id && allowed[opened.kind] ? opened.kind : null;
+  // It closes if the run moves on, such as after a change in another tab. It also closes once its
+  // request finishes, so trying again always needs a new decision.
+  const open = opened && opened.attemptId === run.attempt_id && opened.history === snapshot.history
+    && allowed[opened.kind] && (busy || !opened.sent) ? opened.kind : null;
 
   const previous = useRef<Kind | null>(null);
   useEffect(() => {
@@ -34,29 +44,43 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   }, [open, heading]);
 
   if (!allowed.cancel && !allowed.retry && !action) return null;
-  const toggle = (kind: Kind) => setOpened(open === kind ? null : { kind, attemptId: run.attempt_id });
+  const toggle = (kind: Kind) => {
+    if (open === kind) setOpened(null);
+    // Otherwise, a panel opened now could be confirmed before its user sees what the first request did.
+    else if (!busy) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, sent: false });
+  };
+  const send = (request: () => void) => {
+    if (!opened || opened.sent) return;
+    setOpened({ ...opened, sent: true });
+    request();
+  };
   const close = () => setOpened(null);
   const opener = (kind: Kind, label: string, style: string) => allowed[kind] && (
     <button
       ref={button => { openers.current[kind] = button; }}
-      className={`button ${style}`} aria-expanded={open === kind} onClick={() => toggle(kind)}
+      className={`button ${style}`} aria-expanded={open === kind} aria-disabled={busy} onClick={() => toggle(kind)}
     >{label}</button>
   );
   return (
-    <section className="run-controls" aria-label="Run controls">
+    <section className="run-controls" aria-label="Run controls" onKeyDown={ignoreHeldKey}>
       <div className="run-controls-buttons">
         {opener('retry', 'Retry run', 'button-primary')}
         {opener('cancel', 'Cancel run', 'button-secondary')}
       </div>
       {open === 'cancel' && (
-        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={onCancel} onClose={close} />
+        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(() => onCancel(run))} onClose={close} />
       )}
       {open === 'retry' && (
-        <RetryPanel key={run.attempt_id} run={run} snapshot={snapshot} busy={busy} onConfirm={onRetry} onClose={close} />
+        <RetryPanel
+          run={run} snapshot={snapshot} busy={busy} onClose={close}
+          onConfirm={start => send(() => onRetry(run, start))}
+        />
       )}
       {/* These are next to the button that was pressed, so they're visible on a small screen. */}
       <p className="control-progress" role="status">{busy ? action.message ?? progressText[action.kind] : ''}</p>
-      {action?.status === 'finished' && <p className="error-banner" role="alert">{action.message}</p>}
+      {action?.status === 'finished' && (
+        <p className={action.uncertain ? 'notice' : 'error-banner'} role="alert">{action.message}</p>
+      )}
     </section>
   );
 }
@@ -108,7 +132,7 @@ function CancelPanel({ run, busy, blocked, onConfirm, onClose }: {
 
 export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
   run: JobRun; snapshot: RunSnapshot; busy: boolean;
-  onConfirm: (attemptId: string, start: RetryRunRequest) => void; onClose: () => void;
+  onConfirm: (start: RetryRunRequest) => void; onClose: () => void;
 }) {
   const name = useId();
   const { attempts, checkpoints, events, detailsReady } = snapshot;
@@ -130,7 +154,7 @@ export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
     <Panel
       title="Retry this run" keep="Close" style="button-primary" busy={busy} blocked={blocked} onClose={onClose}
       confirm={!start ? attempt : start.id === beginning ? `${attempt} from the beginning` : `${attempt} from step ${start.step}`}
-      onConfirm={() => { if (start) onConfirm(run.attempt_id, retryRequest(start.id)); }}
+      onConfirm={() => { if (start) onConfirm(retryRequest(start.id)); }}
     >
       <p>This starts a new attempt in the same run, with the same request. Earlier attempts stay in its history.</p>
       {run.worker_active && <p>The previous worker is still stopping. The new attempt waits until it has stopped.</p>}

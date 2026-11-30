@@ -694,7 +694,8 @@ test('a retry whose reply is lost starts one attempt, and an old page can’t st
   await page.getByRole('button', { name: 'Start attempt 2 from the beginning' }).click();
   await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
   await page.getByRole('heading', { name: 'Retry this run' }).waitFor({ state: 'detached' });
-  assert.equal(await page.locator('.run-controls [role=alert]').count(), 0);
+  // It doesn't claim to know who started attempt 2.
+  await page.locator('.run-controls [role=alert]').getByText(/^The reply to your retry was lost\. The run is now on attempt 2/).waitFor();
   assert.equal(sent, 1);
 
   // Another tab still shows attempt 1, but attempt 2 has been interrupted too.
@@ -726,24 +727,158 @@ test('a retry whose reply is lost starts one attempt, and an old page can’t st
   assert.deepEqual(errors, []);
 });
 
+/** G8's saved data, just after its first attempt was interrupted. */
+function interruptedG8(data) {
+  const events = data.events.slice(0, 33);
+  const attempts = data.attempts.filter(attempt => attempt.number === 1);
+  const { attempt_id } = attempts[0];
+  return {
+    ...data, events, attempts,
+    checkpoints: data.checkpoints.filter(item => item.attempt_id === attempt_id)
+      .map(item => ({ ...item, available: true })).toSorted((a, b) => b.global_step - a.global_step),
+    run: {
+      ...data.run, attempt_id, attempt_number: 1, state: 'interrupted', error: events.at(-1).payload.error,
+      last_sequence: 33, artifact: null, worker_active: false,
+    },
+  };
+}
+
+test('one confirmation sends one request, even if a key is held or the mouse is clicked again', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  let posts = 0;
+  // The controller refuses each one straight away, so it's soon possible to try again.
+  await page.route('**/retry', route => {
+    posts += 1;
+    return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Retry run' });
+  const confirm = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
+  const refused = page.locator('.run-controls [role=alert]').getByText('Refused.');
+
+  // Screen readers need the empty region to exist before its first update.
+  await opener.waitFor();
+  const progress = page.locator('.run-controls').getByRole('status');
+  assert.deepEqual([await progress.count(), await progress.textContent()], [1, '']);
+
+  for (const press of [
+    async () => {
+      await confirm.focus();
+      for (let repeat = 0; repeat < 20; repeat += 1) {
+        await page.keyboard.down('Enter');
+        await delay(50);
+      }
+      await page.keyboard.up('Enter');
+    },
+    async () => {
+      const box = await confirm.boundingBox();
+      for (let click = 0; click < 5; click += 1) {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await delay(150);
+      }
+    },
+  ]) {
+    posts = 0;
+    await opener.press('Enter');
+    await confirm.waitFor();
+    await press();
+    await refused.waitFor();
+    assert.equal(posts, 1);
+    // Trying again needs a new decision.
+    await confirm.waitFor({ state: 'detached' });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a replaced history closes a retry that was chosen from the old one', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  // Attempt 2 was interrupted before it trained, but not because of its checkpoint.
+  const { saved } = await serveSaved(page, 'g8', data => {
+    const first = interruptedG8(data);
+    const attempts = data.attempts.filter(attempt => attempt.number <= 2);
+    const { attempt_id } = attempts.find(attempt => attempt.number === 2);
+    const events = structuredClone(data.events.slice(0, 36));
+    events.at(-1).payload.error = { code: 'worker_disconnected', message: 'Stopped.', retryable: true };
+    return { ...first, attempts, events, run: { ...first.run, attempt_id, attempt_number: 2, error: events.at(-1).payload.error, last_sequence: 36 } };
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  const confirm = page.getByRole('button', { name: 'Start attempt 3 from step 20' });
+  await confirm.waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'false');
+
+  // A restored history has the same attempt and number of events, but that checkpoint was refused.
+  const error = { code: 'checkpoint_invalid', message: 'This checkpoint is damaged.', retryable: true };
+  saved.events.at(-1).payload.error = error;
+  Object.assign(saved.run, { error, updated_at: '2026-11-30T12:00:00Z' });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByText(error.message, { exact: true }).first().waitFor();
+  await page.getByText(/may be out of date/).first().waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('radio', { checked: true }).count(), 0);
+  assert.equal(await confirm.count(), 0);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('Attempt 2 couldn’t start from the step 20 checkpoint. Choose where to start.').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an old cancel panel never stops an attempt that it didn’t show', { timeout: 90000 }, async t => {
+  const { server, api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  await until(async () => (await api(`/runs/${runId}`)).state === 'running', 'the run to start');
+  await server.stop('SIGKILL');
+  await server.start();
+  await until(async () => (await api(`/runs/${runId}`)).state === 'interrupted', 'the interruption');
+  const page = await open(`#/runs/${runId}`);
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).click();
+  await page.getByText('You won’t be able to retry it.', { exact: false }).waitFor();
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  // This page refreshes every 10 seconds, so it's still showing attempt 1.
+  await api(`/runs/${runId}/retry`, { method: 'POST' });
+  await page.getByRole('button', { name: 'Yes, cancel run' }).click();
+  await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
+  await page.getByText('This run has changed, so the cancel request wasn’t sent. Check its current state first.').waitFor();
+  assert.deepEqual(posts, []);
+  assert.notEqual((await api(`/runs/${runId}`)).state, 'cancelled');
+  assert.deepEqual(errors, []);
+});
+
+test('leaving the page removes the output before the browser can keep a copy of the page', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  let requests = 0;
+  await page.route('**/output*', route => {
+    requests += 1;
+    const { attempt_id, run_id } = saved.run;
+    return route.fulfill({ json: { run_id, attempt_id, offset: 0, next_offset: 8, text: privateText, complete: false } });
+  }, { times: 1 });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}/output`);
+  const show = page.getByRole('button', { name: 'Show training output' });
+  await show.click();
+  await page.locator('.output-text').getByText(privateText).waitFor();
+  // The browser can freeze the page as soon as this event finishes. A later update would be too late.
+  const left = await page.evaluate(text => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    return document.body.textContent.includes(text);
+  }, privateText);
+  assert.equal(left, false);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await delay(300);
+  await show.waitFor();
+  assert.equal(requests, 1);
+  assert(!(await page.content()).includes(privateText));
+  assert.deepEqual(errors, []);
+});
+
 test('a chosen start is never replaced, and can’t be confirmed while the details are loading', { timeout: 60000 }, async t => {
   const { origin, open, errors } = await start(t);
   const page = await open();
-  // G8's first attempt, just after it was interrupted.
-  const { saved } = await serveSaved(page, 'g8', data => {
-    const events = data.events.slice(0, 33);
-    const attempts = data.attempts.filter(attempt => attempt.number === 1);
-    const { attempt_id } = attempts[0];
-    return {
-      ...data, events, attempts,
-      checkpoints: data.checkpoints.filter(item => item.attempt_id === attempt_id)
-        .map(item => ({ ...item, available: true })).toSorted((a, b) => b.global_step - a.global_step),
-      run: {
-        ...data.run, attempt_id, attempt_number: 1, state: 'interrupted', error: events.at(-1).payload.error,
-        last_sequence: 33, artifact: null, worker_active: true,
-      },
-    };
-  });
+  const { saved } = await serveSaved(page, 'g8', data => ({ ...interruptedG8(data), run: { ...interruptedG8(data).run, worker_active: true } }));
   const posts = [];
   page.on('request', request => { if (request.method() === 'POST') posts.push(request.postDataJSON()); });
   await page.goto(`${origin}/#/runs/${saved.run.run_id}`);

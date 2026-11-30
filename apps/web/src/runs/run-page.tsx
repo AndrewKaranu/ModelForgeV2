@@ -65,8 +65,8 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
       <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} heading={heading} />
       <RunControls
         run={run} snapshot={snapshot} heading={heading}
-        onCancel={() => polling.current?.cancel()}
-        onRetry={(attempt, start) => polling.current?.retry(attempt, start)}
+        onCancel={confirmed => polling.current?.cancel(confirmed)}
+        onRetry={(confirmed, start) => polling.current?.retry(confirmed, start)}
       />
       {earlier && (
         <p className="notice">
@@ -102,7 +102,7 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
             // Another attempt's output, or output from before the history was replaced, starts hidden.
             <OutputTab
               key={`${attemptId}:${snapshot.history}`} client={client} run={run}
-              attemptId={attemptId} number={earlier?.number ?? run.attempt_number}
+              attemptId={attemptId} attempt={attempt} number={earlier?.number ?? run.attempt_number}
             />
           )}
         </div>

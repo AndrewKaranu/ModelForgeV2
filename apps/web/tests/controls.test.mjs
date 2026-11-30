@@ -99,6 +99,36 @@ test('only an attempt that never trained can have refused its starting checkpoin
   assert.equal(refusedBy(['a1-10', 'checkpoint_invalid', false], ['a1-10', 'checkpoint_incompatible', false]), 3);
 });
 
+test('only progress made after loading a checkpoint shows that it works', async t => {
+  const { startOptions } = await (await moduleLoader(t))('/src/runs/controls.ts');
+  // As if attempt 3 resumed from the last step, which records no measurements.
+  const refusedBy = payload => {
+    const { run, attempts, events } = history(
+      [null, 'runtime_error', true], ['a1-10', 'checkpoint_invalid', false], ['a1-10', 'artifact_invalid', false]);
+    return startOptions(run, attempts, [checkpoint('a1', 10)], [...events, { attempt_id: 'a3', payload }]).options[0].refusedBy;
+  };
+  for (const payload of [
+    { type: 'state_changed', from_state: 'running', to_state: 'finalizing' }, { type: 'checkpoint_saved' }, { type: 'metric' },
+  ]) assert.equal(refusedBy(payload), null, payload.type);
+  // These happen before the worker loads the checkpoint, so it could still be refused.
+  for (const payload of [
+    { type: 'attempt_pinned' }, { type: 'preflight_completed' }, { type: 'log' },
+    { type: 'state_changed', from_state: 'validating', to_state: 'running' },
+  ]) assert.equal(refusedBy(payload), 2, payload.type);
+});
+
+test('an attempt can only produce output until its worker has stopped', async t => {
+  const { canProduceOutput } = await (await moduleLoader(t))('/src/runs/controls.ts');
+  const run = (state, worker_active) => ({ attempt_id: 'a2', state, worker_active });
+  assert.equal(canProduceOutput(run('queued', false), 'a2', undefined), true);
+  assert.equal(canProduceOutput(run('cancelled', true), 'a2', undefined), true);
+  assert.equal(canProduceOutput(run('interrupted', false), 'a2', undefined), false);
+  // An earlier attempt doesn't depend on the current one, once its details have loaded.
+  const earlier = (launched_at, released_at) => canProduceOutput(run('running', true), 'a1', { launched_at, released_at });
+  assert.deepEqual([earlier('1', null), earlier('1', '2'), earlier(null, null)], [true, false, false]);
+  assert.deepEqual([true, false].map(active => canProduceOutput(run('queued', active), 'a1', undefined)), [true, false]);
+});
+
 test('the retry panel never chooses a start by itself when one was refused or the details aren’t ready', async t => {
   const load = await moduleLoader(t);
   const { RetryPanel } = await load('/src/runs/run-controls.tsx');

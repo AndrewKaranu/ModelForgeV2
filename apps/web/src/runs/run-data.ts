@@ -10,7 +10,8 @@ import { pause, startPolling } from '../polling';
 import type { Polling, Wait } from '../polling';
 import { connectionLost, errorCode, requestError } from '../requests';
 import type { FailedRequest } from '../requests';
-import { isLive, stateStatus } from './run-ui';
+import { cancelEffect, canCancel } from './controls';
+import { isLive, isRunState, stateStatus } from './run-ui';
 
 export const liveDelay = 2000;
 export const idleDelay = 10000;
@@ -30,9 +31,31 @@ export class RequestFailed extends Error {
   }
 }
 
+/**
+ * Every answer that proves nothing changed. Anything else, such as a storage error or a reply that
+ * didn't come from the controller, can arrive after the change was saved.
+ */
+const refusals = new Set([
+  'invalid_host', 'cross_origin_request', 'invalid_request', 'config_invalid', 'training_unavailable',
+  'run_not_found', 'checkpoint_not_found', 'run_not_interrupted',
+]);
+
 function wasRefused({ response }: FailedRequest, code: string | null) {
-  // Other server errors can happen after the change was saved.
-  return response !== undefined && !response.ok && (response.status < 500 || code === 'training_unavailable');
+  return response !== undefined && !response.ok && code !== null && refusals.has(code);
+}
+
+/** Whether a response has everything needed to show a run and decide what happened to it. */
+function isRun(run: JobRun, runId: string) {
+  return run?.run_id === runId && isRunState(run.state) && typeof run.attempt_id === 'string' && run.attempt_id !== ''
+    && Number.isInteger(run.attempt_number) && Number.isInteger(run.last_sequence)
+    && typeof run.updated_at === 'string' && typeof run.worker_active === 'boolean';
+}
+
+async function loadRun(client: Client, runId: string, signal: AbortSignal) {
+  const fallback = 'This run could not be loaded.';
+  const run = await request(signal, fallback, signal => getRun({ client, signal, path: { run_id: runId } }));
+  if (!isRun(run, runId)) throw new RequestFailed({ offline: false, message: fallback });
+  return run;
 }
 
 /**
@@ -155,16 +178,15 @@ export type RunAction = {
   /** It's only finished once a request that started after the reply, or after losing it, has loaded the run. */
   status: 'sending' | 'checking' | 'finished';
   message: string | null;
+  /** The reply was lost, so the message only says what the run showed afterwards. */
+  uncertain: boolean;
 };
 
 export type RunWatcher = Polling & {
-  cancel: () => void;
-  /** Start a new attempt, but only if the run is still interrupted on this one. */
-  retry: (attemptId: string, start: RetryRunRequest) => void;
+  /** Pass the run exactly as it was shown when the user confirmed. Nothing is sent if it has changed since. */
+  cancel: (confirmed: JobRun) => void;
+  retry: (confirmed: JobRun, start: RetryRunRequest) => void;
 };
-
-/** What to say until the run has been loaded again, and then what the loaded run shows. Null means that it worked. */
-type Reply = { message: string | null; result: (run: JobRun) => string | null };
 
 export type RunArtifact = GetRunArtifactResponse;
 type Part = 'events' | 'attempts' | 'checkpoints' | 'reports' | 'artifact';
@@ -189,60 +211,116 @@ function wasReplaced(before: JobRun, after: JobRun) {
     after.attempt_id !== before.attempt_id || after.state !== before.state || after.updated_at !== before.updated_at));
 }
 
+// ==================== Cancel and retry ====================
+
+/** What to say until the run has been loaded again, and then what that shows. A null result needs no message. */
+type Reply = { message: string | null; uncertain: boolean; result: (run: JobRun) => string | null };
+
+/**
+ * A request that hasn't finished. `after` is the last run request that started before its reply.
+ * Only a later one can show what the reply changed.
+ */
+type Pending = { kind: RunAction['kind']; answered: { reply: Reply; after: number } | null };
+
+/**
+ * Unfinished requests for each run, separate from the page that sent them. Leaving a run, or losing
+ * it for a while, must not allow another request before the first one is finished.
+ */
+const pendingRequests = new WeakMap<Client, Map<string, Pending>>();
+
+/** Counts every request for a run, so requests from different pages can be put in order. */
+let runRequests = 0;
+
+function pendingFor(client: Client) {
+  const found = pendingRequests.get(client) ?? new Map<string, Pending>();
+  pendingRequests.set(client, found);
+  return found;
+}
+
 const replyLost = 'The controller’s reply was lost, so this may have worked. Checking the run…';
+const stateName = (run: JobRun) => `“${stateStatus(run.state, run.kind).label}”`;
+const alreadyEnded = (run: JobRun) => `This run had already ended, so it wasn’t cancelled. Its state is ${stateName(run)}.`;
 
 /** A request that certainly changed nothing. */
-const notDone = (message: string): Reply => ({ message, result: () => message });
+const notDone = (message: string): Reply => ({ message, uncertain: false, result: () => message });
+const done: Reply = { message: null, uncertain: false, result: () => null };
 
-async function sendCancel(client: Client, runId: string): Promise<Reply> {
-  const fallback = 'The run couldn’t be cancelled.';
-  const ended = (run: JobRun) => `This run had already ended, so it wasn’t cancelled. Its state is “${stateStatus(run.state, run.kind).label}”.`;
+/**
+ * The API doesn't say which attempt a request is for. Load the run just before sending, so that an
+ * old page can't change an attempt that it hasn't shown. Returns null if it's safe to send.
+ */
+async function checkFirst(
+  client: Client, confirmed: JobRun, name: string, check: (run: JobRun) => Reply | null,
+): Promise<Reply | null> {
   try {
-    // This isn't stopped when the user leaves the page, because they already confirmed it.
+    const run = await loadRun(client, confirmed.run_id, new AbortController().signal);
+    const reply = check(run);
+    if (reply) return reply;
+    return run.attempt_id === confirmed.attempt_id && !wasReplaced(confirmed, run) ? null
+      : notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
+  } catch (error) {
+    return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
+  }
+}
+
+async function sendCancel(client: Client, confirmed: JobRun): Promise<Reply> {
+  const { run_id } = confirmed;
+  const problem = await checkFirst(client, confirmed, 'cancel request', run => (
+    // Training can continue while the user decides, but cancelling must still do what they were told.
+    run.state === 'cancelled' ? done : !canCancel(run) ? notDone(alreadyEnded(run))
+      : cancelEffect(run) === cancelEffect(confirmed) ? null
+      : notDone('This run has changed, so the cancel request wasn’t sent. Check its current state first.')));
+  if (problem) return problem;
+  const fallback = 'The run couldn’t be cancelled.';
+  try {
+    // Leaving the page doesn't stop this, because the user already confirmed it. A redirect could send it twice.
     const reply = await request(new AbortController().signal, fallback, signal => (
-      cancelRun({ client, signal, path: { run_id: runId } })
+      cancelRun({ client, signal, redirect: 'error', path: { run_id } })
     ));
-    if (reply.run_id !== runId) throw new RequestFailed({ offline: false, message: fallback });
-    return { message: null, result: () => (reply.state === 'cancelled' ? null : ended(reply)) };
+    // The controller always answers with a run that has ended.
+    if (!isRun(reply, run_id) || canCancel(reply)) throw new RequestFailed({ offline: false, message: fallback });
+    return reply.state === 'cancelled' ? done : notDone(alreadyEnded(reply));
   } catch (error) {
     if (error instanceof RequestFailed && error.refused) return notDone(error.message);
     return {
-      message: replyLost,
-      result: run => (run.state === 'cancelled' ? null : run.state === 'succeeded' || run.state === 'failed' ? ended(run)
-        : 'The run hasn’t been cancelled. The request may not have arrived, so you can try again.'),
+      message: replyLost, uncertain: true,
+      result: run => (run.state === 'cancelled' ? null : !canCancel(run) ? alreadyEnded(run)
+        : `The reply to your cancel request was lost. When last checked, the run’s state was ${stateName(run)}, but the request could still arrive and cancel it.`),
     };
   }
 }
 
-async function sendRetry(client: Client, runId: string, attemptId: string, start: RetryRunRequest): Promise<Reply> {
-  const path = { run_id: runId };
-  const { signal: keepGoing } = new AbortController();
-  // A retry doesn't say which attempt it follows. Check just before sending it, so that an old page
-  // can't start another attempt after one that it hasn't shown.
-  try {
-    const run = await request(keepGoing, 'This run could not be loaded.', signal => getRun({ client, signal, path }));
-    if (run.run_id !== runId) throw new RequestFailed({ offline: false, message: 'This run could not be loaded.' });
-    if (run.state !== 'interrupted' || run.attempt_id !== attemptId) {
-      return notDone('This run has changed, so the retry wasn’t sent. Check its current state first.');
-    }
-  } catch (error) {
-    return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The retry wasn’t sent.`);
-  }
+async function sendRetry(client: Client, confirmed: JobRun, start: RetryRunRequest): Promise<Reply> {
+  const { run_id, attempt_id: attemptId } = confirmed;
+  const problem = await checkFirst(client, confirmed, 'retry', run => (
+    // An interrupted run's history only changes when the run is retried, cancelled, or replaced. If it
+    // has the same last event, checkFirst also compares its attempt, state and update time.
+    run.last_sequence === confirmed.last_sequence ? null
+      : notDone('This run has changed, so the retry wasn’t sent. Check its current state first.')));
+  if (problem) return problem;
   const fallback = 'The run couldn’t be retried.';
   try {
-    const reply = await request(keepGoing, fallback, signal => retryRun({ client, signal, path, body: start }));
-    if (reply.run_id !== runId || reply.attempt_id === attemptId) throw new RequestFailed({ offline: false, message: fallback });
-    return { message: null, result: () => null };
+    const reply = await request(new AbortController().signal, fallback, signal => (
+      retryRun({ client, signal, redirect: 'error', path: { run_id }, body: start })
+    ));
+    // The controller always answers with the new attempt, before it can start.
+    if (!isRun(reply, run_id) || reply.attempt_id === attemptId || reply.state !== 'queued') {
+      throw new RequestFailed({ offline: false, message: fallback });
+    }
+    return done;
   } catch (error) {
     if (error instanceof RequestFailed && error.refused) return notDone(error.message);
     // Never send it again automatically. If the first one worked, that could start two attempts.
     return {
-      message: replyLost,
-      result: run => (run.attempt_id !== attemptId ? null
-        : 'A new attempt hasn’t started. The request may not have arrived, so you can try again.'),
+      message: replyLost, uncertain: true,
+      result: run => (run.attempt_id !== attemptId
+        ? `The reply to your retry was lost. The run is now on attempt ${run.attempt_number}, which your retry or another page could have started. Check where it started before you continue.`
+        : `The reply to your retry was lost. When last checked, the run’s state was ${stateName(run)} and no new attempt had started, but the request could still arrive. If you retry again, both requests could start an attempt.`),
     };
   }
 }
+
+// ==================== Following one run ====================
 
 const changesDetails = new Set<RunEvent['payload']['type']>(['state_changed', 'attempt_pinned', 'checkpoint_saved']);
 
@@ -258,43 +336,56 @@ export function watchRun(
   let reloadEvents = false;
   // Reports and artifacts never change once saved, so each one is loaded once.
   let loadedArtifact: string | null = null;
-  // Counts requests for the run. A request that started before a reply can't show what the reply changed.
-  let runRequests = 0;
-  let unchecked: { after: number; reply: Reply } | null = null;
+  const pending = pendingFor(client);
+  /** The result of the last request, until it no longer applies. */
+  let finished: RunAction | null = null;
   let stopped = false;
 
-  function setAction(action: RunAction | null) {
+  function currentAction(): RunAction | null {
+    const current = pending.get(runId);
+    if (!current) return finished;
+    const { kind, answered } = current;
+    return {
+      kind, status: answered ? 'checking' : 'sending', message: answered?.reply.message ?? null,
+      uncertain: answered?.reply.uncertain ?? false,
+    };
+  }
+
+  function showAction() {
     if (stopped) return;
-    snapshot = { ...snapshot, action };
+    snapshot = { ...snapshot, action: currentAction() };
     onChange(snapshot);
   }
 
   async function act(kind: RunAction['kind'], send: () => Promise<Reply>) {
-    if (stopped || (snapshot.action && snapshot.action.status !== 'finished')) return;
-    const sending: RunAction = { kind, status: 'sending', message: null };
-    setAction(sending);
+    if (stopped || pending.has(runId)) return;
+    const current: Pending = { kind, answered: null };
+    pending.set(runId, current);
+    finished = null;
+    showAction();
     const reply = await send();
-    // If the run went missing, this was removed. A late reply must not finish another action.
-    if (snapshot.action !== sending) return;
-    unchecked = { after: runRequests, reply };
-    setAction({ kind, status: 'checking', message: reply.message });
-    polling.wake();
+    current.answered = { reply, after: runRequests };
+    showAction();
+    if (!stopped) polling.wake();
   }
 
-  /** The action to show with a newly loaded run. `number` is that request's place in `runRequests`. */
-  function actionWith(run: JobRun, number: number): RunAction | null {
-    const { action, run: previous } = snapshot;
-    if (!action || action.status === 'sending') return action;
-    if (action.status === 'finished') {
-      // A message about an earlier state doesn't apply to this one.
-      return previous && (run.attempt_id !== previous.attempt_id || run.state !== previous.state) ? null : action;
+  /** Finish a request, or remove an old result, using a newly loaded run. `number` is when it was requested. */
+  function updateAction(run: JobRun, number: number) {
+    const current = pending.get(runId);
+    const previous = snapshot.run;
+    if (current?.answered && number > current.answered.after) {
+      const { reply: { uncertain, result } } = current.answered;
+      const message = result(run);
+      pending.delete(runId);
+      finished = message === null ? null : { kind: current.kind, status: 'finished', message, uncertain };
+      // A refused retry can mean that a checkpoint was removed without any new events.
+      attemptsDue = checkpointsDue = true;
+    } else if (finished && previous) {
+      // A message about an earlier state doesn't apply to this one. A lost request could still
+      // arrive until the run ends or moves to another attempt.
+      const changed = run.state !== previous.state && (!finished.uncertain || !canCancel(run));
+      if (changed || run.attempt_id !== previous.attempt_id) finished = null;
     }
-    if (!unchecked || number <= unchecked.after) return action;
-    const message = unchecked.reply.result(run);
-    unchecked = null;
-    // A refused retry can mean that a checkpoint was removed without any new events.
-    attemptsDue = checkpointsDue = true;
-    return message === null ? null : { ...action, status: 'finished', message };
   }
 
   async function refresh(signal: AbortSignal) {
@@ -457,9 +548,7 @@ export function watchRun(
     const number = runRequests += 1;
     let run: JobRun;
     try {
-      run = await request(signal, fallback, signal => getRun({ client, signal, path }));
-      // An empty response becomes {}, so check that this is the run that was requested.
-      if (run.run_id !== runId) throw new RequestFailed({ offline: false, message: fallback });
+      run = await loadRun(client, runId, signal);
     } catch (error) {
       if (error instanceof RequestFailed && error.code === 'run_not_found') {
         // Don't keep showing an old copy as if this controller still had it. If the run comes
@@ -467,7 +556,9 @@ export function watchRun(
         attemptsDue = checkpointsDue = true;
         reloadEvents = false;
         loadedArtifact = null;
-        publish({ ...emptyRun, missing: true });
+        finished = null;
+        // Any unfinished request is still unfinished if the run comes back.
+        publish({ ...emptyRun, missing: true, history: snapshot.history + 1, action: currentAction() });
       } else {
         publish({ problem: problemFrom(error, fallback) });
       }
@@ -478,9 +569,10 @@ export function watchRun(
     if (previous && (run.attempt_id !== previous.attempt_id || run.worker_active !== previous.worker_active)) {
       attemptsDue = checkpointsDue = true;
     }
-    const action = actionWith(run, number);
+    if (signal.aborted) return;
+    updateAction(run, number);
     publish({
-      run, missing: false, loadedAt: Date.now(), problem: null, action,
+      run, missing: false, loadedAt: Date.now(), problem: null, action: currentAction(),
       detailsReady: snapshot.detailsReady && !attemptsDue && !checkpointsDue && run.last_sequence === previous?.last_sequence,
       ...(previous && wasReplaced(previous, run) ? startReload() : {}),
     });
@@ -504,7 +596,7 @@ export function watchRun(
       stopped = true;
       polling.stop();
     },
-    cancel: () => void act('cancel', () => sendCancel(client, runId)),
-    retry: (attemptId, start) => void act('retry', () => sendRetry(client, runId, attemptId, start)),
+    cancel: confirmed => void act('cancel', () => sendCancel(client, confirmed)),
+    retry: (confirmed, start) => void act('retry', () => sendRetry(client, confirmed, start)),
   };
 }

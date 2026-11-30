@@ -17,6 +17,10 @@ test('control codes are removed, however the output is split', async t => {
     ['\x1bP1$r\x1b\\a\x1b_x\x1b\\b\x1b^y\x1b\\c\x1bXz\x1b\\d', 'abcd'],
     ['\x1b(Bplain\x1b7\x1b8\x1b=', 'plain'],
     ['\x9b31mred\x9b0m\x9d0;title\x9cafter\x85\x80', 'redafter'],
+    // Cancel, substitute and 8-bit control characters end any code, so the text after them is shown.
+    ...['\x1b', '\x1b[3', '\x1b(', '\x1b]0;title', '\x1bPdata', '\x1b]0;title\x1b', '\x9b3', '\x9d0;title'].flatMap(code => (
+      ['\x18', '\x1a', '\x85'].map(end => [`${code}${end}after`, 'after']))),
+    ['\x1b]0;title\x9b31mred', 'red'],
     // A new escape ends an unfinished code.
     ['\x1b[3\x1b[31mred', 'red'],
     ['\x1b]0;title\x1b[31mred', 'red'],
@@ -118,28 +122,62 @@ test('output continues from the last byte, with nothing missing or repeated, and
   assert.equal(server.offsets.length, 6);
 });
 
-test('long output loads without waiting between pages, and a busy worker can’t cause constant requests', async t => {
+test('long output loads in short bursts, and no worker can cause constant requests', async t => {
   const line = `${'x'.repeat(299)}\n`;
   const { server, watcher } = await setup(t, { output: line.repeat(6630) });
-  const output = await watcher.idle();
-  assert.equal(server.offsets.length, Math.ceil(1989000 / server.pageSize));
-  assert.equal(watcher.delays.length, 1);
+  let output = await watcher.idle();
+  assert.deepEqual([server.offsets.length, watcher.delays, watcher.updates.length], [16, [500], 1]);
+  assert.equal(output.trimmed, true);
+  output = await watcher.next();
+  assert.deepEqual([server.offsets.length, watcher.delays], [Math.ceil(1989000 / server.pageSize), [500, 2000]]);
   assert.deepEqual([output.trimmed, output.text], [true, line.repeat(1666)]);
-  // A slow first load still shows progress, but not for every page.
-  assert.equal(watcher.updates.length, 2);
 
   // A short addition fits, but the earlier output is still missing.
   server.output += 'short\n';
   assert.deepEqual([(await watcher.next()).trimmed, watcher.updates.at(-1).text.length], [true, 499806]);
 
   // New output arrives during each request, but it waits after each small page.
-  const requests = server.offsets.length;
+  let requests = server.offsets.length;
   server.next = Array.from({ length: 5 }, () => respond => {
     server.output += line;
     return respond();
   });
   await watcher.next();
   assert.equal(server.offsets.length, requests + 1);
+
+  // Even if every page is full, it pauses after each burst.
+  server.next = Array.from({ length: 96 }, () => (_, request) => {
+    const offset = Number(new URL(request.url).searchParams.get('offset'));
+    return Response.json({ ...ids, offset, next_offset: offset + server.pageSize, text: 'x', complete: false });
+  });
+  for (let burst = 0; burst < 6; burst += 1) {
+    requests = server.offsets.length;
+    await watcher.next();
+    assert.deepEqual([server.offsets.length - requests, watcher.delays.at(-1)], [16, 500]);
+  }
+});
+
+test('missing output is only requested while it could still appear', async t => {
+  const { server, watcher } = await setup(t, { output: null });
+  await watcher.idle();
+  // It's checked before the request, because the output could appear just before the attempt ends.
+  server.next = [respond => {
+    server.live = false;
+    return respond();
+  }];
+  assert.equal((await watcher.next()).missing, true);
+  // A failed request doesn't show that there's no output.
+  server.next = [() => { throw new TypeError('private network details'); }];
+  let output = await watcher.next();
+  assert.deepEqual([output.missing, output.problem.offline, watcher.delays.at(-1)], [false, true, 2000]);
+  void watcher.next().catch(() => {});
+  while (!watcher.updates.at(-1).missing) await delay(5);
+  output = watcher.updates.at(-1);
+  assert.deepEqual([output.missing, output.problem], [true, null]);
+  const requests = server.offsets.length;
+  watcher.polling.wake();
+  await delay(30);
+  assert.deepEqual([requests, server.offsets.length], [4, 4]);
 });
 
 test('a missing, failed or incorrect page never adds or removes text', async t => {

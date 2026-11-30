@@ -1,5 +1,5 @@
 import type { JobRun, RetryRunRequest, RunAttempt, RunCheckpoint, RunEvent } from '../api/generated/runs';
-import { hasEnded, stateChanges } from './run-ui';
+import { hasEnded, isLive, stateChanges } from './run-ui';
 
 /** An interrupted run hasn't finished, so it can still be cancelled. */
 export function canCancel(run: JobRun) {
@@ -16,6 +16,15 @@ export function cancelEffect(run: JobRun) {
     case 'interrupted': return 'You won’t be able to retry it.';
     default: return run.kind === 'sft' ? 'Training stops, and no model is saved.' : 'The test stops, and no result is saved.';
   }
+}
+
+/**
+ * Whether an attempt's worker could still write output. An earlier attempt's worker can still be
+ * stopping. `attempt` is undefined until the attempts load.
+ */
+export function canProduceOutput(run: JobRun, attemptId: string, attempt: RunAttempt | undefined) {
+  if (attemptId === run.attempt_id) return isLive(run);
+  return attempt ? attempt.launched_at !== null && attempt.released_at === null : run.worker_active;
 }
 
 // ==================== Where a retry starts ====================
@@ -41,17 +50,24 @@ export type StartOptions = {
   reason: string | null;
 };
 
+/** Only an attempt that has loaded its starting checkpoint can do these. Saving its settings comes before that. */
+function showsProgress({ payload }: RunEvent) {
+  return payload.type === 'metric' || payload.type === 'checkpoint_saved'
+    // Resuming from the last step records no new measurements, and goes straight to verification.
+    || (payload.type === 'state_changed' && payload.to_state === 'finalizing');
+}
+
 /**
  * Which attempt last failed to start from each checkpoint. `checkpoint_invalid` can also mean that
- * saving a new checkpoint failed, so an attempt that trained any steps didn't refuse its starting one.
+ * saving a new checkpoint failed, so an attempt that got any further didn't refuse its starting one.
  */
 function refusals(attempts: RunAttempt[], events: RunEvent[]) {
-  const trained = new Set(events.flatMap(event => (event.payload.type === 'metric' ? [event.attempt_id] : [])));
+  const started = new Set(events.flatMap(event => (showsProgress(event) ? [event.attempt_id] : [])));
   const refused = new Map<string, number>();
   for (const { attempt_id, number, start_checkpoint_id: start } of attempts) {
     if (!start) continue;
     const error = stateChanges(events, attempt_id).filter(change => change.to_state === 'interrupted').at(-1)?.error;
-    if (trained.has(attempt_id)) refused.delete(start);
+    if (started.has(attempt_id)) refused.delete(start);
     else if (error?.code === 'checkpoint_invalid' || error?.code === 'checkpoint_incompatible') refused.set(start, number);
   }
   return refused;

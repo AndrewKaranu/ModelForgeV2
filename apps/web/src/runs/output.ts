@@ -11,7 +11,9 @@ const longestCutLine = 10_000;
 // The controller sends up to 64 KiB at a time. After a smaller page, wait for more output to be
 // written, so that a busy worker can't cause constant requests.
 const largePage = 32 * 1024;
-const pagesPerUpdate = 16;
+// Then pause before loading more, so that no amount of output can cause constant requests.
+const pagesPerRefresh = 16;
+export const catchUpDelay = 500;
 
 // ==================== Plain text ====================
 
@@ -21,7 +23,8 @@ const pagesPerUpdate = 16;
  *
  * Terminals use a carriage return to write over a line, such as for a progress bar. Here it starts
  * a new line instead, so nothing is hidden. An unfinished title or link code ends with its line,
- * so it can't hide the rest of the output.
+ * so it can't hide the rest of the output. The characters that cancel a code in a terminal, and
+ * 8-bit control characters, end one here too.
  */
 export function plainText(): (text: string) => string {
   let mode: 'text' | 'escape' | 'escape-end' | 'sequence' | 'string' | 'string-escape' = 'text';
@@ -30,6 +33,11 @@ export function plainText(): (text: string) => string {
 
   /** Whether this character is part of a control code. */
   function isControl(character: string, code: number): boolean {
+    if (code === 0x18 || code === 0x1a) {
+      mode = 'text';
+      return true;
+    }
+    if (code >= 0x80 && code <= 0x9f) mode = 'text';
     if (mode === 'string-escape') {
       if (character === '\\') {
         mode = 'text';
@@ -40,7 +48,7 @@ export function plainText(): (text: string) => string {
     }
     if (mode === 'string') {
       if (code === 0x1b) mode = 'string-escape';
-      else if (code === 0x07 || code === 0x9c) mode = 'text';
+      else if (code === 0x07) mode = 'text';
       else if (character === '\n' || character === '\r') {
         mode = 'text';
         return false;
@@ -123,11 +131,12 @@ export const emptyOutput: Output = {
 };
 
 /**
- * Follow one attempt's raw output until it's complete or stopped. It can include dataset text and
- * local paths, so only start this when the user asks, and never save the text.
+ * Follow one attempt's raw output until it's complete, there can't be any, or it's stopped. It can
+ * include dataset text and local paths, so only start this when the user asks, and never save the
+ * text. `expected` says whether the attempt could still produce output.
  */
 export function watchOutput(
-  client: Client, runId: string, attemptId: string, live: () => boolean, onChange: (output: Output) => void,
+  client: Client, runId: string, attemptId: string, expected: () => boolean, onChange: (output: Output) => void,
   wait: Wait = pause,
 ): Polling {
   const fallback = 'The training output could not be loaded.';
@@ -135,13 +144,14 @@ export function watchOutput(
   let output = emptyOutput;
   // This counts bytes in the saved output, not characters.
   let offset = 0;
+  let moreToLoad = false;
 
   async function refresh(signal: AbortSignal) {
-    const publish = () => {
-      if (!signal.aborted) onChange(output);
-    };
+    // Check this first. If the attempt has already finished, missing output can't appear later.
+    const canAppear = expected();
+    moreToLoad = false;
     try {
-      for (let pages = 1; ; pages += 1) {
+      for (let pages = 1; pages <= pagesPerRefresh; pages += 1) {
         const page = await request(signal, fallback, signal => getRunAttemptOutput({
           client, signal, path: { run_id: runId, attempt_id: attemptId }, query: { offset },
         }));
@@ -158,19 +168,20 @@ export function watchOutput(
           text: kept, trimmed: output.trimmed || kept.length < text.length, missing: false,
           complete: page.complete, loadedAt: Date.now(), problem: null,
         };
-        if (page.complete || read < largePage) break;
-        if (pages % pagesPerUpdate === 0) publish();
+        moreToLoad = !page.complete && read >= largePage;
+        if (!moreToLoad) break;
       }
     } catch (error) {
       output = offset === 0 && error instanceof RequestFailed && error.code === 'output_not_found'
         ? { ...emptyOutput, missing: true, loadedAt: Date.now() }
-        : { ...output, problem: problemFrom(error, fallback) };
+        : { ...output, missing: false, problem: problemFrom(error, fallback) };
     }
-    publish();
-    // Complete output never changes.
-    if (output.complete) polling.stop();
+    if (!signal.aborted) onChange(output);
+    if (output.complete || (output.missing && !canAppear)) polling.stop();
   }
 
-  const polling = startPolling(refresh, () => (output.problem || live() ? liveDelay : idleDelay), wait);
+  const polling = startPolling(refresh, () => (
+    output.problem ? liveDelay : moreToLoad ? catchUpDelay : expected() ? liveDelay : idleDelay
+  ), wait);
   return polling;
 }
