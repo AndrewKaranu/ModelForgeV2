@@ -19,6 +19,7 @@ from modelforge.dataset_import_api import (
     ImportStatus,
     PublishImportRequest,
 )
+from modelforge.training_contracts import DatasetVersionRef
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,6 +171,23 @@ class DatasetImportApiTests(TestCase):
         self.service.rejection_report.assert_not_awaited()
         self.service.import_status.assert_not_awaited()
         self.assertEqual(manifest.sources[0].artifact, ArtifactRef.from_bytes(SOURCE.read_bytes()))
+
+    def test_version_reference_matches_the_run_contract(self):
+        ref = DatasetVersionRef.model_validate_json(json.dumps(FIXTURE["publishedVersionRef"]))
+        manifest = DatasetManifest.model_validate_json(json.dumps(FIXTURE["publishedVersion"]))
+        self.assertEqual(ref.manifest, ArtifactRef.from_bytes(manifest.model_dump_json().encode("utf-8")))
+
+        self.service.dataset_version_ref.return_value = ref
+        response = self.client.get(f"{VERSION}/ref")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), FIXTURE["publishedVersionRef"])
+        self.service.dataset_version_ref.assert_awaited_once_with("returns", "returns-v1")
+        self.service.dataset_version.assert_not_awaited()
+
+        runs = json.loads((ROOT / "contracts/runs.openapi.json").read_text(encoding="utf-8"))
+        schemas = self.client.get("/openapi.json").json()["components"]["schemas"]
+        for name in ("ArtifactRef", "DatasetVersionRef"):
+            self.assertEqual(schemas[name], runs["components"]["schemas"][name])
 
     def test_dataset_routes_require_an_injected_service(self):
         with TestClient(create_app()) as default_client:

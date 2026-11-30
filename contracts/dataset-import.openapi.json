@@ -354,6 +354,30 @@
         "title": "DatasetSource",
         "type": "object"
       },
+      "DatasetVersionRef": {
+        "additionalProperties": false,
+        "description": "An exact committed dataset version, pinned by its manifest bytes.",
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version_id",
+          "manifest"
+        ],
+        "title": "DatasetVersionRef",
+        "type": "object"
+      },
       "DatasetVersionRowsPage": {
         "additionalProperties": false,
         "properties": {
@@ -1498,6 +1522,68 @@
           }
         },
         "summary": "Dataset Version",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/{dataset_id}/versions/{version_id}/ref": {
+      "get": {
+        "description": "Return the exact reference to use for this version in a training request.",
+        "operationId": "getDatasetVersionRef",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetVersionRef"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Dataset Version Ref",
         "tags": [
           "datasets"
         ]

@@ -1409,6 +1409,91 @@ class ApiTests(TrainingTestCase):
                              (422, "config_invalid", 1))
             self.assertEqual(refused.json()["issues"][0]["field_path"], ["train_dataset"])
 
+    def import_dataset(self, client):
+        source = ROOT / "docs/tasks/fixtures/mf-001b-mixed-conversations.jsonl"
+        staged = client.post("/api/datasets/imports", files={"file": (source.name, source.read_bytes())})
+        self.assertEqual(staged.status_code, 202, staged.text)
+        route = f"/api/datasets/imports/{staged.json()['import_id']}"
+        self.wait(lambda: client.get(route).json()["state"] == "ready")
+        published = client.post(
+            f"{route}/publish", json={"name": "Returns", "allow_excluded_rows": True},
+            headers={"Idempotency-Key": "publish"},
+        )
+        self.assertEqual(published.status_code, 201, published.text)
+        return published.json()
+
+    def version_ref(self, client, dataset_id, version_id):
+        response = client.get(f"/api/datasets/{dataset_id}/versions/{version_id}/ref")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def submit_datasets(self, client, key, train, validation=None):
+        return client.post("/api/runs", headers={"Idempotency-Key": key}, json={"kind": "sft", "sft": {
+            "schema_version": 1, "method": "sft_lora",
+            "recipe": {"recipe_id": RECIPE.recipe_id, "recipe_version": RECIPE.recipe_version},
+            "train_dataset": train, "validation_dataset": validation,
+        }})
+
+    def train_datasets(self, client, key, train, validation=None):
+        """Submit a run, wait until it succeeds, and check that it used exactly these references."""
+        created = self.submit_datasets(client, key, train, validation)
+        self.assertEqual(created.status_code, 201, created.text)
+        route = f"/api/runs/{created.json()['run_id']}"
+
+        def ended():
+            run = client.get(route).json()
+            return run if run["state"] in ENDED and not run["worker_active"] else None
+
+        run = self.wait(ended)
+        self.assertEqual((run["state"], run["error"]), ("succeeded", None))
+        attempts = client.get(f"{route}/attempts").json()["attempts"]
+        self.assertEqual(len(attempts), 1)
+        for config in (run["request"]["sft"], attempts[0]["resolved_config"]):
+            self.assertEqual((config["train_dataset"], config["validation_dataset"]), (train, validation))
+
+    def test_an_imported_dataset_can_be_trained_using_only_http(self):
+        with TestClient(build_local_app(setup(self.control))) as client:
+            published = self.import_dataset(client)
+            ref = self.version_ref(client, published["dataset_id"], published["version_id"])
+            self.train_datasets(client, "imported", ref)
+
+    def test_existing_datasets_can_be_chosen_from_the_list(self):
+        # These datasets were saved before this controller started.
+        saved = [self.request.sft.train_dataset, self.request.sft.validation_dataset]
+        with TestClient(build_local_app(setup(self.control))) as client:
+            listed = client.get("/api/datasets").json()["datasets"]
+            refs = {item["dataset_id"]: self.version_ref(client, item["dataset_id"], item["latest_version_id"])
+                    for item in listed}
+            self.assertEqual(refs, {ref.dataset_id: ref.model_dump(mode="json") for ref in saved})
+            train, validation = (refs[ref.dataset_id] for ref in saved)
+            self.train_datasets(client, "existing", train, validation)
+
+    def test_each_version_of_a_dataset_has_its_own_reference(self):
+        with TestClient(build_local_app(setup(self.control))) as client:
+            first = self.import_dataset(client)
+            dataset_id = first["dataset_id"]
+            first_ref = self.version_ref(client, dataset_id, first["version_id"])
+            # Imports always create a new dataset, so add its second version directly.
+            self.store.publish(DatasetManifest.model_validate_json(json.dumps({
+                **first, "version_id": "second", "version_number": 2, "parent_version_id": first["version_id"],
+                "name": "Returns, second version",
+            })))
+
+            listed = {item["dataset_id"]: item for item in client.get("/api/datasets").json()["datasets"]}
+            latest_id = listed[dataset_id]["latest_version_id"]
+            self.assertEqual(latest_id, "second")
+            latest = client.get(f"/api/datasets/{dataset_id}/versions/{latest_id}").json()
+            second_ref = self.version_ref(client, dataset_id, latest_id)
+            # An older version is found through its child, and its reference never changes.
+            self.assertEqual(self.version_ref(client, dataset_id, latest["parent_version_id"]), first_ref)
+            self.assertNotEqual(first_ref["manifest"], second_ref["manifest"])
+
+            for ref in (first_ref, second_ref):
+                self.train_datasets(client, ref["version_id"], ref)
+            mixed = self.submit_datasets(client, "mixed", {**first_ref, "manifest": second_ref["manifest"]})
+            self.assertEqual((mixed.status_code, mixed.json()["code"]), (422, "config_invalid"))
+            self.assertEqual(mixed.json()["issues"][0]["field_path"], ["train_dataset"])
+
     def test_a_normal_install_cannot_start_training(self):
         self.plan(train={"kill": True})
         run = self.finish(self.submit())

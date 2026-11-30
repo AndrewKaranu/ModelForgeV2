@@ -230,6 +230,14 @@
       "size_bytes": 1360
     }
   },
+  "publishedVersionRef": {
+    "dataset_id": "returns",
+    "version_id": "returns-v1",
+    "manifest": {
+      "sha256": "e5ff9054cb9985ba2d9a49859035e64dc2c465c08df6e43b4d8db69d81d975b0",
+      "size_bytes": 698
+    }
+  },
   "datasets": {
     "datasets": [
       {

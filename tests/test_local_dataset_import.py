@@ -62,6 +62,16 @@ class LocalDatasetImportTests(TestCase):
             headers={"Idempotency-Key": key},
         )
 
+    def assert_stored_ref(self, client, manifest):
+        """Check that the route returns the checksum and size of the manifest file on disk."""
+        ids = {key: manifest[key] for key in ("dataset_id", "version_id")}
+        response = client.get(f"{DATASETS}/{ids['dataset_id']}/versions/{ids['version_id']}/ref")
+        self.assertEqual(response.status_code, 200, response.text)
+        store = client.app.state.dataset_imports.store
+        with store.artifacts.open(store.get_version_ref(**ids)) as stream:
+            stored = ArtifactRef.from_bytes(stream.read())
+        self.assertEqual(response.json(), {**ids, "manifest": stored.model_dump()})
+
     def test_shared_fixture_preview_and_restart_reopen_the_exact_commit(self):
         with TestClient(self.make_app()) as client:
             route = self.start(client)
@@ -115,6 +125,7 @@ class LocalDatasetImportTests(TestCase):
             for field in ("dataset_id", "version_id"):
                 self.assertEqual(recovered.json()[field], published[field])
             self.assertEqual(restarted.get(version).json(), published)
+            self.assert_stored_ref(restarted, published)
             self.assertEqual(restarted.get(f"{version}/rows").json()["rows"], accepted)
             second_page = restarted.get(f"{version}/rows", params={"offset": 1, "limit": 1}).json()
             self.assertEqual(second_page, {"rows": accepted[1:], "next_offset": None})
@@ -187,7 +198,17 @@ class LocalDatasetImportTests(TestCase):
             version = f"{DATASETS}/{committed['dataset_id']}/versions/{committed['version_id']}"
             self.assertEqual(client.get(f"{version}/rejections").content, b"")
             self.assertEqual(client.get(f"{IMPORTS}/missing").json()["code"], "import_not_found")
-            self.assertEqual(client.get(f"{DATASETS}/missing/versions/missing").json()["code"], "dataset_version_not_found")
+            other_route = self.start(client, ALPACA.read_bytes(), filename=ALPACA.name)
+            self.wait_for_validation(client, other_route)
+            other = self.publish(client, other_route, "other").json()
+            for dataset_id, version_id in (
+                ("missing", "missing"), ("missing", committed["version_id"]),
+                (committed["dataset_id"], "missing"), (committed["dataset_id"], other["version_id"]),
+            ):
+                for suffix in ("", "/ref"):
+                    with self.subTest(dataset_id=dataset_id, version_id=version_id, suffix=suffix):
+                        response = client.get(f"{DATASETS}/{dataset_id}/versions/{version_id}{suffix}")
+                        self.assertEqual((response.status_code, response.json()["code"]), (404, "dataset_version_not_found"))
 
     def test_input_limit_and_unavailable_upload_storage(self):
         app = self.make_app()
@@ -288,6 +309,7 @@ class LocalDatasetImportTests(TestCase):
         with TestClient(self.make_app()) as upgraded:
             path = f"{DATASETS}/{manifest['dataset_id']}/versions/{manifest['version_id']}"
             self.assertEqual(upgraded.get(path).json(), manifest)
+            self.assert_stored_ref(upgraded, manifest)
             with upgraded.app.state.dataset_imports.store.connection() as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
                 self.assertEqual(db.execute("SELECT count(*) FROM dataset_imports").fetchone(), (0,))

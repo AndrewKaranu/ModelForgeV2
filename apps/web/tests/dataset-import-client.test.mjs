@@ -41,6 +41,8 @@ test('the browser client reads rejection reports and reopens a previously saved 
           return Response.json(fixture.alreadyPublished, { status: 409 });
         case versionPath:
           return Response.json(fixture.publishedVersion);
+        case `${versionPath}/ref`:
+          return Response.json(fixture.publishedVersionRef);
         default:
           throw new Error(`Unexpected request ${path}`);
       }
@@ -71,6 +73,8 @@ test('the browser client reads rejection reports and reopens a previously saved 
   };
   const version = await sdk.getDatasetVersion(versionOptions);
   assert.deepEqual(version.data, fixture.publishedVersion);
+  const ref = await sdk.getDatasetVersionRef(versionOptions);
+  assert.deepEqual(ref.data, fixture.publishedVersionRef);
   const savedReport = await browser.readDatasetVersionRejections(versionOptions);
   assert.equal(savedReport.data, report);
 });
