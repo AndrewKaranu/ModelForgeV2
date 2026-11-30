@@ -37,10 +37,25 @@ MATCHING = {
     "g4": "g4-reference", "g5": "g4-reference", "g12-output": "g4-reference", "g6-supervisor": "g3",
     "g6-finished": "g3", "g8": "g3", "g9-original": "g3",
 }
+# Attempts that must be refused before training: their error, starting step, whether a worker was
+# launched, and the problems in their preflight report. None means there's no report.
 REFUSED = {
-    "g1-no-compiler": "worker_incompatible", "g1-no-headers": "worker_incompatible",
-    "g9-source": "checkpoint_incompatible", "g9-package": "worker_incompatible", "g9-details": "checkpoint_incompatible",
+    ("g1-no-compiler", 1): ("worker_incompatible", 0, True, ["compiler_missing"]),
+    ("g1-no-headers", 1): ("worker_incompatible", 0, True, ["python_headers_missing"]),
+    ("g7-busy", 1): ("worker_incompatible", 0, True, ["gpu_busy"]),
+    ("g8", 2): ("checkpoint_invalid", 20, False, None),
+    ("g9-source", 2): ("checkpoint_incompatible", 20, True, []),
+    ("g9-package", 2): ("worker_incompatible", 20, True, ["runtime_mismatch"]),
+    ("g9-details", 2): ("checkpoint_incompatible", 20, False, None),
 }
+# Attempts that started training, then were stopped on purpose. G8 and G9 all use the same one.
+STOPPED = {
+    ("g5", 1): "worker_disconnected", ("g6-supervisor", 1): "worker_disconnected",
+    ("g7-cancelled", 1): "cancelled_by_user",
+    **{(label, 1): "runtime_error" for label in ("g8", "g9-source", "g9-package", "g9-details", "g9-original")},
+}
+# G9 changed only this package's version, in a copy of one checkpoint's manifest.
+CHANGED_PACKAGE, CHANGED_VERSION = "peft", "0.0.1"
 
 
 def load(path):
@@ -88,6 +103,10 @@ class Run:
         return {metric.step: getattr(metric, name) for metric in self.payloads("metric", attempt)
                 if getattr(metric, name) is not None}
 
+    def newest_checkpoint(self, attempt):
+        """The last checkpoint this attempt saved."""
+        return self.payloads("checkpoint_saved", attempt.attempt_id)[-1]
+
     @property
     def adapter(self):
         return next(file.artifact for file in self.model.files if file.path == "adapter_model.safetensors")
@@ -114,7 +133,9 @@ class AcceptanceEvidenceTests(TestCase):
     def test_every_output_belongs_to_the_attempt_that_made_it(self):
         for label, run in self.runs.items():
             with self.subTest(label):
-                validate_run_events(run.events)
+                self.assertEqual(validate_run_events(run.events), run.run.state)
+                last_change = run.payloads("state_changed")[-1]
+                self.assertEqual((last_change.to_state, last_change.error), (run.run.state, run.run.error))
                 self.assertEqual({event.run_id for event in run.events}, {run.run.run_id})
                 attempts = {attempt.attempt_id: attempt for attempt in run.attempts}
                 self.assertLessEqual({event.attempt_id for event in run.events}, set(attempts))
@@ -122,15 +143,20 @@ class AcceptanceEvidenceTests(TestCase):
 
                 saved = {payload.checkpoint_id: payload for payload in run.payloads("checkpoint_saved")}
                 self.assertEqual(set(saved), {checkpoint.checkpoint_id for checkpoint in run.checkpoints})
+                changed = [checkpoint.checkpoint_id for checkpoint in run.checkpoints
+                           if checkpoint.manifest != saved[checkpoint.checkpoint_id].manifest]
+                # G9 changed one checkpoint's details in a copy. Another test checks exactly what changed.
+                self.assertEqual(changed, [run.attempts[-1].start_checkpoint_id] if label == "g9-details" else [])
+                self.assertEqual(set(run.manifests), set(saved))
                 for checkpoint in run.checkpoints:
-                    if label == "g9-details" and checkpoint.manifest != saved[checkpoint.checkpoint_id].manifest:
-                        # G9 changed this checkpoint's details in a copy, and it was refused.
-                        continue
                     manifest, owner = run.manifests[checkpoint.checkpoint_id], attempts[checkpoint.attempt_id]
+                    # This includes the changed manifest, which has its own stored checksum.
                     self.assertEqual(checkpoint.manifest, ArtifactRef.from_bytes(manifest.model_dump_json().encode()))
-                    self.assertEqual(checkpoint.manifest, saved[checkpoint.checkpoint_id].manifest)
                     self.assertEqual((manifest.run_id, manifest.attempt_id, manifest.global_step),
                                      (run.run.run_id, checkpoint.attempt_id, checkpoint.global_step))
+                    if checkpoint.checkpoint_id in changed:
+                        self.assertFalse(can_resume(manifest, owner.resolved_config, owner.runtime))
+                        continue
                     self.assertEqual(manifest.runtime, owner.runtime)
                     self.assertTrue(can_resume(manifest, owner.resolved_config, owner.runtime))
 
@@ -168,16 +194,81 @@ class AcceptanceEvidenceTests(TestCase):
                 steps = max(run.losses())
                 self.assertEqual(sorted(run.losses(attempt=last.attempt_id)), list(range(start.global_step + 1, steps + 1)))
 
+    def test_every_failed_attempt_has_the_expected_error(self):
+        # A later attempt can succeed, so a run's final state doesn't show every failure.
+        found = {}
+        for label, run in self.runs.items():
+            numbers = {attempt.attempt_id: attempt.number for attempt in run.attempts}
+            for event in run.events:
+                if event.payload.type == "state_changed" and event.payload.error is not None:
+                    self.assertNotIn((label, numbers[event.attempt_id]), found)
+                    error = event.payload.error
+                    found[label, numbers[event.attempt_id]] = (event.payload.to_state, error.code, error.retryable)
+        expected = {**{key: value[0] for key, value in REFUSED.items()}, **STOPPED}
+        self.assertEqual(found, {
+            key: ("cancelled", code, False) if code == "cancelled_by_user" else ("interrupted", code, True)
+            for key, code in expected.items()
+        })
+        # Every other attempt finished its run.
+        for label, run in self.runs.items():
+            finished = [attempt.number for attempt in run.attempts if (label, attempt.number) not in expected]
+            self.assertEqual(finished, [len(run.attempts)] if run.run.state == "succeeded" else [], label)
+
     def test_refused_attempts_never_trained(self):
-        for label, code in REFUSED.items():
+        for (label, number), (_, start_step, launched, issues) in REFUSED.items():
             with self.subTest(label):
                 run = self.runs[label]
-                last = run.attempts[-1]
-                self.assertEqual((run.run.state, run.run.error.code), ("interrupted", code))
-                self.assertIsNone(last.resolved_config)
-                for kind in ("attempt_pinned", "metric", "checkpoint_saved"):
-                    self.assertEqual(run.payloads(kind, last.attempt_id), [])
-                self.assertEqual(last.launched_at is None, label == "g9-details")
+                attempt = run.attempts[number - 1]
+                self.assertEqual(attempt.number, number)
+                self.assertEqual((attempt.launched_at is not None, attempt.resolved_config, attempt.runtime),
+                                 (launched, None, None))
+                if start_step == 0:
+                    self.assertIsNone(attempt.start_checkpoint_id)
+                else:
+                    # It tried the newest checkpoint from the stopped attempt, and used nothing in its place.
+                    newest = run.newest_checkpoint(run.attempts[0])
+                    self.assertEqual((attempt.start_checkpoint_id, newest.global_step), (newest.checkpoint_id, start_step))
+
+                # Only state changes and a preflight result, so there are no saved values, metrics, or checkpoints.
+                kinds = [event.payload.type for event in run.events if event.attempt_id == attempt.attempt_id]
+                preflight = [] if issues is None else ["preflight_completed"]
+                self.assertEqual(kinds, ["state_changed", "state_changed", *preflight, "state_changed"])
+                self.assertEqual([change.to_state for change in run.payloads("state_changed", attempt.attempt_id)],
+                                 ["queued", "validating", "interrupted"])
+                report = run.preflight.get(f"preflight-{number}")
+                if issues is None:
+                    self.assertIsNone(report)
+                else:
+                    self.assertEqual(([issue.code for issue in report.worker_issues], report.dataset_issues, report.passed),
+                                     (issues, (), not issues))
+
+    def test_preflight_reports_match_their_events(self):
+        for label, run in self.runs.items():
+            with self.subTest(label):
+                reports = {}
+                for attempt in run.attempts:
+                    for completed in run.payloads("preflight_completed", attempt.attempt_id):
+                        reports[f"preflight-{attempt.number}"] = completed
+                self.assertEqual(set(run.preflight), set(reports))
+                for name, completed in reports.items():
+                    report = run.preflight[name]
+                    self.assertEqual(completed.report, ArtifactRef.from_bytes(report.model_dump_json().encode()))
+                    self.assertEqual((completed.passed, completed.worker_issues), (report.passed, report.worker_issues))
+                    attempt = run.attempts[int(name.removeprefix("preflight-")) - 1]
+                    self.assertEqual((report.run_id, report.attempt_id), (run.run.run_id, attempt.attempt_id))
+
+    def test_g9_changed_only_one_package_version(self):
+        run, original_run = self.runs["g9-details"], self.runs["g9-original"]
+        changed_id = run.attempts[-1].start_checkpoint_id
+        (event,) = [payload for payload in run.payloads("checkpoint_saved") if payload.checkpoint_id == changed_id]
+        changed, original = run.manifests[changed_id], original_run.manifests[changed_id]
+        # The original is exactly what the checkpoint's event recorded, in both copies of the run.
+        self.assertEqual(event.manifest, ArtifactRef.from_bytes(original.model_dump_json().encode()))
+        self.assertIn(event, original_run.payloads("checkpoint_saved"))
+        expected = original.model_dump(mode="json")
+        self.assertNotEqual(expected["runtime"]["packages"][CHANGED_PACKAGE], CHANGED_VERSION)
+        expected["runtime"]["packages"][CHANGED_PACKAGE] = CHANGED_VERSION
+        self.assertEqual(changed.model_dump(mode="json"), expected)
 
     def test_a_cancelled_run_publishes_nothing_more(self):
         cancelled, queued = self.runs["g7-cancelled"], self.runs["g7-queued"]
@@ -185,7 +276,6 @@ class AcceptanceEvidenceTests(TestCase):
         self.assertEqual(cancelled.events[-1].payload.to_state, "cancelled")
         self.assertLessEqual(cancelled.attempts[0].released_at, queued.attempts[0].launched_at)
         busy = self.runs["g7-busy"]
-        self.assertEqual([issue.code for issue in busy.preflight["preflight-1"].worker_issues], ["gpu_busy"])
         self.assertEqual((len(busy.attempts), busy.run.state), (2, "succeeded"))
 
     def test_the_standard_run_matches_mf003a(self):

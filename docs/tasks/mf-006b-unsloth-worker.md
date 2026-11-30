@@ -642,16 +642,18 @@ The [evidence folder](evidence/mf-006b) has the results, run events, checkpoint 
 
 `tests/test_mf006b_evidence.py` rechecks the saved data:
 - Every check used the same commit and scripts, and the scripts in the repository are the ones that ran.
-- Every saved checkpoint and model belongs to the attempt that made it. Manifests match their stored checksums, except for the one that G9 changed on purpose.
-- Interrupted runs match uninterrupted ones, retries start from the right checkpoint, and refused attempts never trained. G3 matches MF-003a.
+- Every saved checkpoint, model, and preflight report belongs to the attempt that made it, and matches its stored checksum. This includes the manifest that G9 changed on purpose. Only its PEFT version differs from the original.
+- Every failed attempt has exactly the expected error, even if a later attempt succeeded. There are no others. Each run's final state matches its events.
+- Refused attempts have the expected starting checkpoint and preflight problems, and never trained. Only the expected ones launched a worker.
+- Interrupted runs match uninterrupted ones, and retries start from the right checkpoint. G3 matches MF-003a.
 - Every successful run used the same prompt in training and inference.
 - There are no local paths, tokens, tracebacks, or fixture message text longer than 20 characters.
 
 **A test first failed on the real evidence.** `collect.py` sorts JSON keys. That changed the order of the packages in each manifest, so 19 runs didn't match their stored checksums. I compared one stored manifest with its copy, and only the key order was different. The test now restores the worker's package order, but still needs the exact stored checksum. The rehearsal missed this because its stand-in had only one package. The scripts and results didn't change.
 
-**The tests catch all 40 deliberate changes to the real evidence,** and pass on the unchanged evidence. The changes include wrong owners, losses, adapters, prompts, and limits. They also include single changes inside manifests, missing or failed checks, another commit or script version, and private data.
+**At `dbb7e0f`, the tests caught all 40 deliberate changes to the real evidence,** and passed on the unchanged evidence. [The first review](#first-review-of-dbb7e0f) found gaps that these changes didn't cover. The changes include wrong owners, losses, adapters, prompts, and limits. They also include single changes inside manifests, missing or failed checks, another commit or script version, and private data.
 
-**Full suite, on macOS:** all 433 Python tests pass in 444 seconds, including the 10 evidence tests. Regenerating the fixtures and API schemas changed nothing. No test processes were left running. PR 5 adds only evidence, tests, and docs, so the app code on its branch is the same as on `e8a82de`. Linux CI hadn't run when this was written.
+**Full suite at `dbb7e0f`, on macOS:** all 433 Python tests pass in 444 seconds, including its 10 evidence tests. Regenerating the fixtures and API schemas changed nothing. No test processes were left running. PR 5 adds only evidence, tests, and docs, so the app code on its branch is the same as on `e8a82de`. Linux CI hadn't run when this was written.
 
 ### Limits
 
@@ -660,4 +662,17 @@ The [evidence folder](evidence/mf-006b) has the results, run events, checkpoint 
 - These aren't tested: a full WSL2 shutdown, fp16, other GPUs, or the exact `uv run` controller command in the development guide. This session didn't download the model again, but the first GPU session did. The old padding and cut-prompt bugs weren't reproduced with real Unsloth.
 - As in the first GPU session, `adapter_config.json` can list the same modules in a different order. Don't use its checksum to compare models.
 
-Next action: review PR 5. Andrew decides when to merge it and close issue 13. The session folders on the PC use about 56 GB in total, including the first session's. Don't delete them without Andrew's approval.
+### First review of `dbb7e0f`
+
+Both findings were gaps in the evidence tests, not problems with the GPU results. I reproduced both on a copy of the real evidence before changing the tests. Each change still passed all 10 tests.
+
+| Finding | Fix |
+|---|---|
+| **P2:** the tests skipped every check on G9's changed manifest. Putting the original manifest back still passed, even though it didn't match its stored checksum. | Only the checkpoint that G9 tried to resume from can differ from its event. Its changed manifest must match its stored checksum, run, attempt, and step, and must not be resumable. A new test checks the original against its event's checksum. Only the PEFT version can differ between the two. |
+| **P3:** G8's refused retry wasn't checked, because a later attempt succeeded. Changing its error still passed. | G8's second attempt must target the newest checkpoint from its first attempt. It must end with `checkpoint_invalid` without launching a worker. Its events can only be three state changes, so it can't have any metrics or checkpoints. |
+
+**The second problem affected more than G8.** Apart from some preflight problems, the tests mostly checked each run's final result. They didn't check the errors from the stopped attempts in G5 and G6, the stopped first attempt in G8 and G9, or the attempt that found the GPU busy. They also didn't check which problem the reports for G1 and G9's package change found. The tests now list every failed attempt and its exact error, so a changed, missing, or extra error fails. They also compare preflight reports with their stored checksums, and final states with the events.
+
+**Results, on macOS:** all 13 evidence tests pass on the unchanged evidence, 3 more than before. **They catch all 68 deliberate changes:** both of the reviewer's, 26 related ones, and the 40 earlier ones. In eight of the new changes, the checksum was updated to match, and the content checks still caught them. Only the evidence tests and this record changed. The GPU evidence, its scripts, and the app didn't change, so no GPU checks need to run again. The rest of the Python tests weren't rerun, because this change doesn't affect them. CI hasn't run on it yet.
+
+Next action: review these fixes. Andrew decides when to merge PR 5 and close issue 13. The session folders on the PC use about 56 GB in total, including the first session's. Don't delete them without Andrew's approval.
