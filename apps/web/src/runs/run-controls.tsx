@@ -30,6 +30,7 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const openers = useRef<Partial<Record<Kind, HTMLButtonElement | null>>>({});
   const { action } = snapshot;
   const busy = action !== null && action.status !== 'finished';
+  const { historyChecked } = snapshot;
   const allowed = { cancel: canCancel(run), retry: canRetry(run) };
   // It closes if the run moves on, such as after a change in another tab. Its text never changes
   // while it's open, so a click can't confirm something that it didn't say when the click started.
@@ -52,7 +53,8 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const toggle = (kind: Kind) => {
     if (open === kind) setOpened(null);
     // Otherwise, a panel opened now could be confirmed before its user sees what the first request did.
-    else if (!busy) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, effect: cancelEffect(run), sent: false });
+    // The run and its activity must also be from one history, because that's what the user confirms.
+    else if (!busy && historyChecked) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, effect: cancelEffect(run), sent: false });
   };
   const send = (request: () => void) => {
     if (!opened || opened.sent) return;
@@ -63,7 +65,7 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const opener = (kind: Kind, label: string, style: string) => allowed[kind] && (
     <Opener
       onButton={button => { openers.current[kind] = button; }} heading={heading}
-      className={`button ${style}`} expanded={open === kind} busy={busy} onClick={() => toggle(kind)}
+      className={`button ${style}`} expanded={open === kind} disabled={busy || !historyChecked} onClick={() => toggle(kind)}
     >{label}</Opener>
   );
   return (
@@ -82,7 +84,11 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
         />
       )}
       {/* These are next to the button that was pressed, so they're visible on a small screen. */}
-      <p className="control-progress" role="status">{busy ? action.message ?? progressText[action.kind] : ''}</p>
+      <p className="control-progress" role="status">{
+        busy ? action.message ?? progressText[action.kind]
+          : historyChecked || !(allowed.cancel || allowed.retry) ? ''
+          : 'You can cancel or retry this run once its activity has loaded.'
+      }</p>
       {busy && action.warning && <p className="notice">{action.warning}</p>}
       {action?.status === 'finished' && (
         <p className={action.uncertain ? 'notice' : 'error-banner'} role="alert">{action.message}</p>
@@ -92,9 +98,9 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
 }
 
 /** A button that opens a panel. If it's removed while it has focus, move the focus to the run's name. */
-function Opener({ onButton, heading, className, expanded, busy, onClick, children }: {
+function Opener({ onButton, heading, className, expanded, disabled, onClick, children }: {
   onButton: (button: HTMLButtonElement | null) => void; heading: RefObject<HTMLHeadingElement | null>;
-  className: string; expanded: boolean; busy: boolean; onClick: () => void; children: ReactNode;
+  className: string; expanded: boolean; disabled: boolean; onClick: () => void; children: ReactNode;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -108,7 +114,7 @@ function Opener({ onButton, heading, className, expanded, busy, onClick, childre
     // Only when it's added or removed.
   }, []);
   return (
-    <button ref={button} className={className} aria-expanded={expanded} aria-disabled={busy} onClick={onClick}>{children}</button>
+    <button ref={button} className={className} aria-expanded={expanded} aria-disabled={disabled} onClick={onClick}>{children}</button>
   );
 }
 
@@ -123,6 +129,18 @@ function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose,
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
+  // What this button would do now. Null means nothing.
+  const offer = busy || blocked !== null ? null : confirm;
+  // What it would have done when the current press started. Undefined means that there's no press,
+  // such as when a screen reader clicks it.
+  const pressed = useRef<string | null | undefined>(undefined);
+  const press = () => { pressed.current = offer; };
+  const click = () => {
+    const started = pressed.current;
+    pressed.current = undefined;
+    // It can change during a press, which must not confirm something new.
+    if (offer !== null && (started === undefined || started === offer)) onConfirm();
+  };
   return (
     <section
       className="panel control-panel" aria-labelledby={id}
@@ -136,7 +154,9 @@ function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose,
         <button
           className={`button ${style}`} aria-disabled={busy || blocked !== null}
           aria-describedby={blocked ? `${id}-blocked` : undefined}
-          onClick={() => { if (!busy && blocked === null) onConfirm(); }}
+          onPointerDown={press}
+          onKeyDown={event => { if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) press(); }}
+          onClick={click}
         >{confirm}</button>
         {/* Once it's sent, closing the panel doesn't stop it. */}
         <button className="button button-secondary" onClick={onClose}>{busy ? 'Close' : keep}</button>

@@ -11,7 +11,7 @@ import type { Polling, Wait } from '../polling';
 import { connectionLost, errorCode, requestError } from '../requests';
 import type { FailedRequest } from '../requests';
 import { cancelEffect, canCancel } from './controls';
-import { isLive, isRunState, stateStatus } from './run-ui';
+import { canMove, isLive, isRunState, stateStatus } from './run-ui';
 
 export const liveDelay = 2000;
 export const idleDelay = 10000;
@@ -182,6 +182,11 @@ export type RunSnapshot = {
   checkpointsLoaded: boolean;
   /** The events, attempts and checkpoints all match the loaded run, so it's safe to choose where a retry starts. */
   detailsReady: boolean;
+  /**
+   * The run was loaded between two reads of the same activity, so they're from one history. False
+   * until that's checked, and after the history is replaced.
+   */
+  historyChecked: boolean;
   /** Increases when the history was replaced. Anything loaded separately must then be loaded again. */
   history: number;
   /** The latest cancel or retry, until it has worked or no longer applies. */
@@ -220,7 +225,7 @@ type Part = 'events' | 'attempts' | 'checkpoints' | 'reports' | 'artifact';
 export const emptyRun: RunSnapshot = {
   run: null, missing: false, loadedAt: null, problem: null,
   events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], checkpointsLoaded: false,
-  detailsReady: false, history: 0, action: null, reports: {}, artifact: null, outdated: {},
+  detailsReady: false, historyChecked: false, history: 0, action: null, reports: {}, artifact: null, outdated: {},
 };
 
 /** The history doesn't belong to this run, isn't in order, or doesn't continue from the events already loaded. */
@@ -306,9 +311,17 @@ async function loadSince(
   throw new RequestFailed({ offline: false, message: fallback });
 }
 
-/** A state change must have a known state, because the run's current state is worked out from these. */
+const eventTypes: ReadonlySet<unknown> = new Set<RunEvent['payload']['type']>([
+  'state_changed', 'preflight_completed', 'attempt_pinned', 'metric', 'log', 'checkpoint_saved', 'artifact_ready',
+]);
+
+/**
+ * The run's current state is worked out from these, so each one needs a known type, and a state
+ * change needs a known state.
+ */
 function isNextEvent(event: RunEvent, runId: string, sequence: number) {
   return event?.run_id === runId && event.sequence === sequence && isObject(event.payload)
+    && eventTypes.has(event.payload.type)
     && (event.payload.type !== 'state_changed' || isRunState(event.payload.to_state));
 }
 
@@ -326,15 +339,19 @@ async function checkFirst(
 ): Promise<Reply | null> {
   const last = shown.events.at(-1);
   const changed = notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
+  const tooLate = notDone(`This run took too long to check. Wait for the page to catch up, then confirm again. The ${name} wasn’t sent.`);
   // This covers every request. A late answer must not be used either.
   const limit = AbortSignal.timeout(checkTimeLimit);
+  const started = performance.now();
+  // A busy page can delay the timer, so check the time too.
+  const isLate = () => limit.aborted || performance.now() - started >= checkTimeLimit;
   try {
-    if (shown.outdated.events || last?.sequence !== confirmed.last_sequence) {
+    if (!shown.historyChecked || shown.outdated.events || last?.sequence !== confirmed.last_sequence) {
       return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
     }
     const run = await loadRun(client, confirmed.run_id, limit);
     const since = await loadSince(client, confirmed.run_id, last, limit);
-    limit.throwIfAborted();
+    if (isLate()) return tooLate;
     if (!since || wasReplaced(confirmed, run) || [run, ...since].some(item => item.attempt_id !== confirmed.attempt_id)) {
       return changed;
     }
@@ -345,16 +362,14 @@ async function checkFirst(
       // The loaded run must agree with the events that came before it.
       if (sequence === run.last_sequence + 1 && state !== run.state) return changed;
       if (payload.type === 'state_changed') {
-        if (payload.from_state !== state) return changed;
+        if (payload.from_state !== state || !canMove(state, payload.to_state)) return changed;
         state = payload.to_state;
       }
     }
     if (run.last_sequence === confirmed.last_sequence + since.length && state !== run.state) return changed;
     return check({ ...confirmed, state, last_sequence: confirmed.last_sequence + since.length });
   } catch (error) {
-    if (limit.aborted) {
-      return notDone(`This run took too long to check. Wait for the page to catch up, then confirm again. The ${name} wasn’t sent.`);
-    }
+    if (isLate()) return tooLate;
     return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
   }
 }
@@ -411,8 +426,9 @@ async function sendRetry(
     // Never send it again automatically. If the first one worked, that could start two attempts.
     return {
       message: replyLost, uncertain: true,
-      result: run => (run.attempt_id !== attemptId
-        ? `The reply to your retry was lost. When last checked, the run was on attempt ${run.attempt_number}, which your retry or another page could have started. Check where it started before you continue. If your retry didn’t start it, the original request could still arrive and start another attempt.`
+      result: run => (!canCancel(run)
+        ? `The reply to your retry was lost. When last checked, the run had ended on attempt ${run.attempt_number}. Its state is ${stateName(run)}, so the request can’t start another attempt.`
+        : run.attempt_id !== attemptId ? `The reply to your retry was lost. When last checked, the run was on attempt ${run.attempt_number}, which your retry or another page could have started. Check where it started before you continue. If your retry didn’t start it, the original request could still arrive and start another attempt.`
         : `The reply to your retry was lost. When last checked, the run’s state was ${stateName(run)} and no new attempt had started, but the request could still arrive. If you retry again, both requests could start an attempt.`),
     };
   }
@@ -497,7 +513,8 @@ export function watchRun(
     if (!canCancel(run)) lost.delete(runId);
   }
 
-  async function refresh(signal: AbortSignal) {
+  /** `again` is true when this is checking the history that it has just loaded. */
+  async function refresh(signal: AbortSignal, again = false) {
     const publish = (change: Partial<RunSnapshot>) => {
       if (signal.aborted) return;
       snapshot = { ...snapshot, ...change };
@@ -514,7 +531,7 @@ export function watchRun(
       reloadEvents = attemptsDue = checkpointsDue = true;
       loadedArtifact = null;
       return {
-        history: snapshot.history + 1, detailsReady: false,
+        history: snapshot.history + 1, detailsReady: false, historyChecked: false,
         outdated: { events: problem, attempts: problem, checkpoints: problem, reports: problem, artifact: problem },
       };
     };
@@ -653,6 +670,9 @@ export function watchRun(
       }
     }
 
+    const hasAllEvents = (run: JobRun) => (
+      !reloadEvents && !snapshot.outdated.events && snapshot.eventsLoaded && snapshot.events.length === run.last_sequence);
+
     const fallback = 'This run could not be loaded.';
     const number = runRequests += 1;
     let run: JobRun;
@@ -675,6 +695,9 @@ export function watchRun(
     }
 
     const previous = snapshot.run;
+    const hadAllEvents = previous !== null && hasAllEvents(previous);
+    // This run can also show that the history was replaced, so remember this before it's published.
+    const { history } = snapshot;
     if (previous && (run.attempt_id !== previous.attempt_id || run.worker_active !== previous.worker_active)) {
       attemptsDue = checkpointsDue = true;
     }
@@ -686,6 +709,13 @@ export function watchRun(
       ...(previous && wasReplaced(previous, run) ? startReload() : {}),
     });
     await loadEvents(run.last_sequence);
+    if (!snapshot.historyChecked && hasAllEvents(run)) {
+      // A backup could be restored after the run was loaded, so this activity could be from another
+      // history. Load the run again, then check that its activity continues from this. That puts
+      // the run between two reads of one history. Training can continue while this happens.
+      if (hadAllEvents && history === snapshot.history) publish({ historyChecked: true });
+      else if (!again && !signal.aborted) return refresh(signal, true);
+    }
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();
     const ready = !reloadEvents && !attemptsDue && !checkpointsDue && snapshot.events.length === run.last_sequence;
@@ -694,9 +724,9 @@ export function watchRun(
     if (!signal.aborted) await loadArtifact(run);
   }
 
-  const polling = startPolling(refresh, () => {
+  const polling = startPolling(signal => refresh(signal), () => {
     if (snapshot.missing) return idleDelay;
-    const unfinished = !snapshot.run || snapshot.problem || Object.keys(snapshot.outdated).length;
+    const unfinished = !snapshot.run || snapshot.problem || !snapshot.historyChecked || Object.keys(snapshot.outdated).length;
     return unfinished || (snapshot.run && isLive(snapshot.run)) ? liveDelay : idleDelay;
   }, wait);
   return {

@@ -24,7 +24,7 @@ export const catchUpDelay = 500;
  * Terminals use a carriage return to write over a line, such as for a progress bar. Here it starts
  * a new line instead, so nothing is hidden. An unfinished title or link code ends with its line,
  * so it can't hide the rest of the output. The characters that cancel a code in a terminal, and
- * 8-bit control characters, end one here too.
+ * 8-bit control characters, end one here too. Other control characters don't.
  */
 export function plainText(): (text: string) => string {
   let mode: 'text' | 'escape' | 'escape-end' | 'sequence' | 'string' | 'string-escape' = 'text';
@@ -58,6 +58,9 @@ export function plainText(): (text: string) => string {
     if (code === 0x1b) {
       mode = 'escape';
       return true;
+    }
+    if (mode !== 'text' && (code < 0x20 || code === 0x7f) && character !== '\n' && character !== '\r') {
+      return character !== '\t';
     }
     if (mode === 'escape') {
       if (character === '[') mode = 'sequence';

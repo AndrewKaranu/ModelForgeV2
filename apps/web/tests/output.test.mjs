@@ -21,6 +21,9 @@ test('control codes are removed, however the output is split', async t => {
     ...['\x1b', '\x1b[3', '\x1b(', '\x1b]0;title', '\x1bPdata', '\x1b]0;title\x1b', '\x9b3', '\x9d0;title'].flatMap(code => (
       ['\x18', '\x1a', '\x85'].map(end => [`${code}${end}after`, 'after']))),
     ['\x1b]0;title\x9b31mred', 'red'],
+    // Other control characters don't end a code. A tab inside one is still shown, as in a terminal.
+    ['\x1b[3\x071mred', 'red'], ['\x1b\x07[31mred', 'red'], ['\x1b(\x00Bred', 'red'], ['\x1b[3\x7f\x081mred', 'red'],
+    ['\x1b[3\t1mred', '\tred'],
     // A new escape ends an unfinished code.
     ['\x1b[3\x1b[31mred', 'red'],
     ['\x1b]0;title\x1b[31mred', 'red'],

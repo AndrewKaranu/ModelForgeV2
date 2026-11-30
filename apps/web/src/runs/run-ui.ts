@@ -51,6 +51,18 @@ const states: Record<RunState, { label: string; tone: Tone }> = {
   interrupted: { label: 'Interrupted', tone: 'warning' },
 };
 
+/** The controller's own rules. */
+const transitions: Record<RunState, readonly RunState[]> = {
+  queued: ['validating', 'failed', 'cancelled'],
+  validating: ['running', 'failed', 'cancelled', 'interrupted'],
+  running: ['finalizing', 'failed', 'cancelled', 'interrupted'],
+  finalizing: ['succeeded', 'failed', 'cancelled', 'interrupted'],
+  interrupted: ['queued', 'failed', 'cancelled'],
+  succeeded: [], failed: [], cancelled: [],
+};
+
+export const canMove = (from: RunState, to: RunState) => transitions[from].includes(to);
+
 export function isRunState(state: unknown): state is RunState {
   return typeof state === 'string' && Object.hasOwn(states, state);
 }

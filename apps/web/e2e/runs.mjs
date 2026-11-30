@@ -108,6 +108,8 @@ async function allEvents(api, runId) {
 const summary = (page, name) => page.locator('.run-summary > div').filter({ has: page.getByText(name, { exact: true }) });
 const state = page => page.locator('.run-summary .run-badge');
 const titles = page => page.locator('.activity .activity-title').allTextContents();
+/** Wait until the run can be changed, once its history has been checked. `press` doesn't wait for this. */
+const controlsReady = page => page.locator('.run-controls-buttons > .button[aria-disabled="false"]').first().waitFor();
 const stage = (page, name) => page.locator('.stages li').filter({ hasText: name });
 
 /** Serve the shared example responses instead of the controller's runs. */
@@ -632,6 +634,7 @@ test('cancelling needs confirmation, and keyboard users never lose their place',
   await state(page).getByText('Running', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Retry run' }).count(), 0);
 
+  await controlsReady(page);
   await opener.focus();
   await page.keyboard.press('Enter');
   await page.getByText('The test stops, and no result is saved.', { exact: false }).waitFor();
@@ -708,8 +711,8 @@ test('a retry whose reply is lost starts one attempt, and an old page can’t st
   let loads = 0;
   await old.route(`**/api/runs/${runId}`, async route => {
     loads += 1;
-    // Only the first copy is old.
-    if (loads === 1) {
+    // The first copy is old, and so is the one that checks its history.
+    if (loads <= 2) {
       const response = await route.fetch();
       const current = await response.json();
       return route.fulfill({ json: { ...current, attempt_id: 'an-older-attempt', attempt_number: 1 } });
@@ -762,7 +765,7 @@ test('one confirmation sends one request, even if a key is held or the mouse is 
   const refused = page.locator('.run-controls [role=alert]').getByText('Refused.');
 
   // Screen readers need the empty region to exist before its first update.
-  await opener.waitFor();
+  await controlsReady(page);
   const progress = page.locator('.run-controls').getByRole('status');
   assert.deepEqual([await progress.count(), await progress.textContent()], [1, '']);
 
@@ -868,6 +871,7 @@ test('closing the panel during a cancel doesn’t lose the keyboard’s place', 
     await held.promise;
     await route.continue();
   });
+  await controlsReady(page);
   await page.getByRole('button', { name: 'Cancel run', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Yes, cancel run' }).press('Enter');
   await page.getByText('Cancelling the run…').waitFor();
@@ -885,6 +889,78 @@ test('closing the panel during a cancel doesn’t lose the keyboard’s place', 
   await state(page).getByText('Cancelled', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Cancel run', exact: true }).waitFor({ state: 'detached' });
   assert.equal(await focused(), 'CPU test run');
+  assert.deepEqual(errors, []);
+});
+
+test('a press only confirms what the button said and allowed when the press started', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  for (const way of ['Space', 'mouse']) {
+    const page = await open();
+    const { saved } = await serveSaved(page, 'g8', interruptedG8);
+    let posts = 0;
+    await page.route('**/retry', route => {
+      posts += 1;
+      return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+    });
+    const held = Promise.withResolvers();
+    await page.route('**/checkpoints*', async route => {
+      await held.promise;
+      await route.fallback();
+    });
+    await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+    await page.getByRole('button', { name: 'Retry run' }).click();
+    const loading = page.getByRole('button', { name: 'Start attempt 2', exact: true });
+    assert.equal(await loading.getAttribute('aria-disabled'), 'true');
+    if (way === 'Space') {
+      await loading.focus();
+      await page.keyboard.down('Space');
+    } else {
+      const box = await loading.boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.down();
+    }
+    // The button becomes available, and says something else, during the press.
+    held.resolve();
+    const ready = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
+    await ready.waitFor();
+    if (way === 'Space') await page.keyboard.up('Space');
+    else {
+      // The panel has grown, so follow the button.
+      const box = await ready.boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.up();
+    }
+    await delay(500);
+    assert.equal(posts, 0, way);
+    // A new press works, and so does a click without one, as from a screen reader.
+    if (way === 'Space') await ready.press('Space');
+    else await ready.evaluate(button => button.click());
+    await page.getByText('Refused.', { exact: true }).waitFor();
+    assert.equal(posts, 1, way);
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('no panel opens until the run and its activity have been checked together', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  const held = Promise.withResolvers();
+  await page.route('**/events*', async route => {
+    await held.promise;
+    await route.fallback();
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  // An ordinary click would wait until the button is enabled.
+  await opener.click({ force: true });
+  await page.getByText('You can cancel or retry this run once its activity has loaded.').waitFor();
+  assert.deepEqual([await opener.getAttribute('aria-disabled'), await page.locator('.control-panel').count()], ['true', 0]);
+  held.resolve();
+  await controlsReady(page);
+  await opener.click();
+  await page.getByRole('heading', { name: 'Cancel this run?' }).waitFor();
   assert.deepEqual(errors, []);
 });
 
