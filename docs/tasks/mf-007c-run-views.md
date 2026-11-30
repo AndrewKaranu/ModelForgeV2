@@ -3,7 +3,7 @@
 Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) is in review. PR 4 hasn't started, and needs Andrew's approval.
 
 Owner/tool: Claude Code
-Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, is next.
+Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, did the ninth review.
 Milestone: first complete experiment
 Dependencies: MF-006a and MF-006b (both merged)
 Issue: [issue 14](https://github.com/AndrewKaranu/ModelForgeV2/issues/14)
@@ -145,17 +145,17 @@ The API already had routes for cancel, retry and training output. [The API PR](m
 
 ### Cancel and retry
 
-Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run, or before its activity has loaded and agrees with it. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Once it's sent, its second button says **Close** instead of **Keep run**, because closing the panel doesn't stop the request. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, that action isn't allowed any more, or a cancel would now do something else. Its description of what a cancel does never changes while it's open, so a click can't confirm something that it didn't say when the click started. When a press starts, the confirm button remembers its exact choice and whether it was available. For a retry, that's the checkpoint's ID, because two checkpoints can be from the same step. The press does nothing if either has changed. This covers pointers, touch and keys. Clicks with no press, such as from a screen reader, still work, even after a press that was abandoned.
+Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run, or before its activity has loaded and agrees with it. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Once it's sent, its second button says **Close** instead of **Keep run**, because closing the panel doesn't stop the request. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, that action isn't allowed any more, or a cancel would now do something else. Its description of what a cancel does never changes while it's open, so a click can't confirm something that it didn't say when the click started. When a press starts, the confirm button remembers its exact choice and whether it was available. For a retry, that's the checkpoint's ID, because two checkpoints can be from the same step. The press does nothing if either has changed. This covers pointers, touch and keys. Each key and pointer is tracked separately, so one that ends never forgets another that's still held. Clicks with no press, such as from a screen reader, still work, even after a press that was abandoned.
 
 [`run-data.ts`](../../apps/web/src/runs/run-data.ts) sends the requests, because it already knows when each copy of the run was requested:
 
-- **One at a time:** unfinished requests are tracked for each run, separately from the page. If the run goes missing for a while, or the user leaves and comes back within the app, nothing else can be sent until the first request has finished. Leaving the page doesn't stop a confirmed request. Reloading the app, or opening it in another tab, starts with no unfinished requests.
+- **One at a time:** unfinished requests are tracked for each run, separately from the page. If the run goes missing for a while, or the user leaves and comes back within the app, nothing else can be sent until the first request has finished. Leaving the page doesn't stop a confirmed request. If the user comes back before its reply arrives, the new page checks the result as soon as it does. Reloading the app, or opening it in another tab, starts with no unfinished requests.
 - **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state, and a closed page can't finish a request. The page never changes the run's state by itself. Every copy of a run must have all the fields that these decisions and the pages use, including nested ones, with a known state. Anything less is a loading problem.
 - **Already ended:** the API also returns success for a run that has already succeeded or failed. The page says that the run wasn't cancelled.
 - **Refused or unknown:** only the controller's own error codes that prove nothing changed count as refused, and the page shows its reason. Any other failure, such as a lost or partial reply, an unknown error or a storage error, means that the change may have been saved. The page says so, then loads the run. It describes what the run shows, but never says that the request worked or failed, or why a run ended. A cancel reply only counts for the same attempt, and a retry reply only counts if it's the next attempt of the same run. **It never sends a request again by itself**, and it refuses redirects, because a browser repeats the request after some of them.
 - **Late requests:** each request names one attempt and event, so it can't affect a newer attempt, even if it arrives late. If two retries name the same event, only one can start an attempt. After a lost reply, the page warns that the request could still arrive, until the run has changed so that it can't apply. The page then says so, and keeps that message until the next attempt or the end of the run. It's removed if another request of the same kind works. An older copy of the run never changes what it says. Like unfinished requests, these messages don't depend on the page. They stay if the user leaves and comes back within the app, the run goes missing for a while, or a later request is refused or still pending.
 - **What was shown:** each request sends the attempt and the whole last event that were on the page when the user confirmed. The controller decides whether they still apply. There's no separate check before sending, because the run could change after it.
-- **A run and its activity:** these are loaded separately, so a backup could be restored in between. The page could then show an old run with the restored activity. The controller alone can't tell, because the event would be right. So the page only pairs them when the activity is complete and its last event has the run's attempt and number, and its last state change has the run's state and error. Every change to these is saved with an event, so the event then stands for everything about the run that the decision relies on, whichever history the run came from. Only a pair can be confirmed. If they don't agree, both load again within 2 seconds. While new activity loads, or if it fails to load, the last pair can still be used, as long as the run is on the same attempt and in the same state. The controller still checks it. A replaced or missing history removes the pair.
+- **A run and its activity:** these are loaded separately, so a backup could be restored in between. The page could then show an old run with the restored activity. The controller alone can't tell, because the event would be right. So the page only pairs them when the activity is complete and its last event has the run's attempt and number, and its last state change has the run's state and error. Every change to these is saved with an event, so the event then stands for everything about the run that the decision relies on, whichever history the run came from. Only a pair can be confirmed. If they don't agree, everything is marked as out of date and loaded again within 2 seconds, even if the run stays the same. While new activity loads, or if it fails to load, the last pair can still be used, as long as the run is on the same attempt and in the same state. The controller still checks it. A replaced or missing history removes the pair.
 
 ### Where a retry starts
 
@@ -336,16 +336,16 @@ Codex reviews PR 2. PR 3 needs Andrew's approval before it starts.
 
 ## PR 3 verification
 
-I ran these on macOS on 2026-11-30, on the code in `406471c`, which includes the API PR. Only this record has changed since then. Generation ran in the API PR's worktree, on the same Python code, schemas, fixtures and clients.
+I ran these on macOS on 2026-11-30, on the code in `f5993ea`, which includes the API PR. Generation and the 43 faults ran on earlier code, as described below. Only this record has changed since then. The client was generated in the API PR's worktree before the ninth review's fixes. Those fixes don't change the schemas or fixtures, which I exported again, and Gemini also generated the same client.
 
 | Check | Result |
 |---|---|
-| Python suite | 454 tests pass |
+| Python suite | 457 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 112 pass. There are fewer than before, because the tests for the removed checks are gone. |
+| Node tests | 114 pass. There are fewer than before, because the tests for the removed checks are gone. |
 | Browser tests (Chromium) | 50 pass. No workers were left running. |
 | Schemas, fixtures and client generation | Generating them again changes nothing |
-| Deliberate faults | 43 of 43 caught after the eighth review's fixes, including 15 for the API PR. Earlier results are [below](#deliberate-faults-2). |
+| Deliberate faults | 43 of 43 caught after the eighth review's fixes, including 15 for the API PR, and 20 of 20 after the ninth, including 7 for the API PR. Earlier results are [below](#deliberate-faults-2). |
 | **Back** in Chrome | The restored page shows no output and requests none |
 
 Before the API PR, the Python suite passed with 436 tests on `e7534a9`. Earlier fault results, after each review's fixes: 84 of 84 after the first, 17 of 17 after the second, 8 of 8 after the third, 19 of 19 after the fourth, 20 of 20 after the fifth, 11 of 11 after the sixth, and 21 of 21 after the seventh.
@@ -397,9 +397,11 @@ I reran the held-key fault, the test gap and the faults for the changed comparis
 
 **After the eighth review's fixes**, I ran 43 faults in parallel: 15 for the API PR, 19 for the Node tests and 9 for the browser tests. Earlier faults for the removed checks no longer apply. The first run caught 36. The other seven were test gaps, not bugs. Three were in the API's tests, and [its record](mf-006a-durable-jobs.md#cancel-and-retry) lists them. In the Node tests, nothing covered a last event from another attempt, checking again soon when the run isn't active, or a lost cancel or retry when another attempt looks the same. I added tests and reran those seven, and all were caught. I didn't rerun the other 36, because only tests had changed. The unchanged code passed in every copy before and after each run.
 
+**After the ninth review's fixes**, I ran 20 faults for the changed code in parallel: 7 for the API PR, 4 for the Node tests and 9 for the browser tests. All 20 were caught the first time. The unchanged code passed in every copy before and after.
+
 ### Checks by hand
 
-These were done before the first review, except for the Chrome check, which ran again after the eighth review's fixes. Headless Chromium doesn't restore pages after **Back**, so a test there can't show this problem. I used the installed Chrome with a temporary profile and page restoring turned on. On `521f24c`, the restored page showed the output and requested more. With the fix, Chrome still restored the page, but it showed no output and requested none. A browser test that runs in CI checks that the text is gone before the `pagehide` event finishes.
+These were done before the first review, except for the Chrome check, which ran again after the ninth review's fixes. Headless Chromium doesn't restore pages after **Back**, so a test there can't show this problem. I used the installed Chrome with a temporary profile and page restoring turned on. On `521f24c`, the restored page showed the output and requested more. With the fix, Chrome still restored the page, but it showed no output and requested none. A browser test that runs in CI checks that the text is gone before the `pagehide` event finishes.
 
 
 I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a failed retry, the cancel panel and example output. A script found no visible text below 4.5:1 and no sideways scrolling, and there were no unexpected console errors. The tests also check the retry panel for sideways scrolling at 768, 375 and 320 px. I found two problems and fixed both. The retry error appeared above the panel, away from the button on a phone. The Output tab was cut off at 375 px, so the tabs now wrap. I checked the first fix again on the 375 px screenshot, but didn't look at the wrapped tabs.
@@ -409,14 +411,14 @@ I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a 
 - **Restored backups:** a backup that includes the last event shown has the same history up to then, so it counts as the same run. A request can still change it, but only in the way that the user confirmed. A late request could also apply again if a backup brings back the attempt and event that it named. The page can't know that, so it may already have said that the request couldn't apply.
 - **Reloads and other tabs:** these don't know about unfinished or lost requests. They can't cause extra attempts, because each request names what was shown.
 - **Checkpoint lists:** these are loaded separately, and the controller doesn't compare them with what was shown. A retry names an exact checkpoint, which must still be available and belong to the run. Its files are checked before they're used.
-- **Abandoned key presses:** if the browser never reports that Space was released, such as after switching to another app, the next click from a screen reader can be ignored once. It never confirms something else.
+- **Abandoned key presses:** if the browser never reports that Space was released, such as after switching to another app, clicks from a screen reader can be ignored if the choice has changed since. This lasts until that key is released again or the panel is reopened. They never confirm something else.
 - **GPU:** nothing in PR 3 has run on a GPU. V1–V7 are in PR 4.
 - **Output:** the page has to read all of the output to reach the end, so very long output takes longer to open. I tested about 2 MB. Loading also pauses for half a second after about every 1 MB. While output over 500,000 characters is still growing, text can move if the user has scrolled up. If only an output file is replaced, the page can't tell. A replaced run history hides the output.
 - **Browsers:** Safari, Firefox, Windows and real screen readers haven't been tested.
 
 ### Next action
 
-Gemini 4 Neon reviews this PR and the API PR. Andrew then reviews both before they're merged together, the API first. PR 4 needs Andrew's approval before it starts.
+A new review checks the ninth review's fixes in this PR and the API PR. Andrew then reviews both before they're merged together, the API first. PR 4 needs Andrew's approval before it starts.
 
 ## Review
 
@@ -540,4 +542,16 @@ I found and fixed two related problems. A later request that was refused replace
 
 Andrew then chose to make the controller check what the user saw, instead of adding more checks to the page. That's a separate API PR, which this one is on top of. It replaces several of the earlier fixes above: loading and checking the run and its events before sending, the 10-second limit, the second load of each history, the copy of the controller's state rules, and keeping each lost-request warning until the run ends.
 
-Gemini 4 Neon, through Cursor, needs to review both PRs. It didn't write any of the code.
+**Ninth review, of `fb6dcc7`, with the API PR at `e32d13f`:** Gemini 4 Neon, through Cursor, reviewed both PRs. It hadn't written any of the code. The review was complete. Its verdict was "changes needed" for this PR, and "ready with minor notes" for the API PR. CI had passed on both commits. I reproduced all seven findings there. [The API PR's record](mf-006a-durable-jobs.md#cancel-and-retry) has its two, and these are the other five:
+
+| Finding | Fix |
+|---|---|
+| P2: while Space was held, releasing another key made the page forget that press. Releasing Space could then confirm a choice that had changed or become available. | Track each key separately. |
+| P2: if a run and its activity didn't agree, neither was marked as out of date. If the run then stayed the same, its activity was never loaded again, so the controls stayed unavailable. | Mark both as out of date and load everything again. |
+| P3: if a mouse press was released somewhere else, a click from assistive technology that looks like a mouse click could be ignored. | Forget a pointer that's released away from the button. |
+| P3: after a lost reply, the result looked certain if the run had ended. | Keep it marked as uncertain. |
+| P3: if the user left a run and came back during a request, its result could take 10 seconds to appear. | Tell the open page when the reply arrives. |
+
+I also found that cancelling one pointer forgot another that was still held, and reproduced it on `fb6dcc7`. Each pointer is now tracked separately too. An older history test used a run and event that disagreed, which the real controller never saves, so I corrected its data.
+
+A new review needs to check these fixes.
