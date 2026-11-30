@@ -68,6 +68,7 @@ function Checks({ run, snapshot, attemptId, number }: { run: JobRun; snapshot: R
     const { worker, rows, other } = issues(check.report);
     body = (
       <>
+        {snapshot.outdated.reports && <p className="notice">{snapshot.outdated.reports.message} These results may be out of date.</p>}
         <p className="detail-note">
           {check.status === 'passed' ? 'The checks passed.' : 'The checks found problems, so training didn’t start.'}
           {' '}Finished <Time at={check.report.created_at} />.

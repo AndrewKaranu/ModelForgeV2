@@ -225,19 +225,20 @@ Codex checks the review changes. PR 2 needs Andrew's approval before it starts.
 
 ## PR 2 verification
 
-I ran these on macOS on 2026-11-30, on uncommitted changes based on `58fa4f7`. Every check ran on the final code, except the checks by hand, which were done before the last few test changes.
+I ran these on macOS on 2026-11-30. The Python suite ran before the first commit, `8c4fa64`. No Python code has changed since. The other checks ran again after the review changes. The checks by hand were done before the review changes.
 
 | Check | Result |
 |---|---|
 | Python suite | 436 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 55 pass |
+| Node tests | 61 pass |
 | Browser tests (Chromium) | 34 pass. No workers were left running. |
 | Schema exports and client generation | Nothing changed |
-| Deliberate faults | 102 of 104 caught by the expected test. The other 2 make the test run hang. |
+| Deliberate faults | 110 of 112 caught by the expected test. The other 2 make the test run hang. |
 
 ### What the new tests cover
 
+- **Chart and Checks components** (`run-views.test.mjs`): the real components rendered to HTML in Node. They cover a 150,000-step run on both scales, a one-step run, a zero loss, and saved check results that may be out of date.
 - **Chart path** (`metrics.test.mjs`): G8, G5 and the 900-step run, broken links, mismatched starting steps, loops, several retries, separate evaluation events, missing values, gaps in lines, thinning, axis ticks and number formatting.
 - **Settings, checks and checkpoints** (`details.test.mjs`): requested and used values, every source, unknown settings, an unreadable request, every check state, grouped problems, checkpoint order and starting points, and file sizes.
 - **Loading** (`run-data.test.mjs`): reports and models load once, as each is saved, and failures are retried without new events. A report or model from another run or attempt is never shown, and a model is removed when the run no longer has one. Shorter histories are tested both within the same attempt and back to an earlier one.
@@ -249,9 +250,11 @@ I ran these on macOS on 2026-11-30, on uncommitted changes based on `58fa4f7`. E
 
 ### Deliberate faults
 
-I added 53 faults to the 51 from PR 1, for 104 in all. I made them one at a time in a separate copy, after checking that the unchanged code passed there. Each was valid code, and the copy was restored after each one. The new faults covered the chart's path, merging, thinning, axis and number format, reports, models, settings, checks, checkpoints, tab routes, and the kept history change.
+I added 53 faults to the 51 from PR 1, for 104 in all. After the review, I added 8 more for the fixes, for 112. I made them one at a time in a separate copy, after checking that the unchanged code passed there. Each was valid code, and the copy was restored after each one. The new faults covered the chart's path, merging, thinning, axis and number format, reports, models, settings, checks, checkpoints, tab routes, and the kept history change.
 
 The first runs found two test gaps. The kept history change also catches a shorter history that goes back to an earlier attempt, and a replaced attempt with the same number. That hid two older rules. A shorter history within the **same** attempt, and a different attempt with a higher number and the same event count, still need them. I added tests for both cases.
+
+Two of the review faults were wrong at first. One changed only the linear-scale code, but the long test run used the log scale. I added a long run with a zero, which stays on a linear scale. The other changed the reports in place, so a later update still showed them. I rewrote it to collect the reports and show them only at the end, as the reviewed code did. Both are now caught. I ran all 112 faults once, then reran the 8 review faults after fixing those two.
 
 Two faults remove a check that keeps the search through earlier attempts finite. With either one, the chart's loop test never finishes, so the run stops at its time limit. These faults are detected, but by the time limit, not by a named test. I didn't add an unreachable guard just to turn this into a named failure.
 
@@ -287,6 +290,8 @@ Codex reviews PR 2. PR 3 needs Andrew's approval before it starts.
 
 ## Review
 
+### PR 1
+
 Codex reviewed `956a092` and reported two problems. I reproduced and fixed both. The new browser tests fail on a build of `956a092` and pass with the fixes.
 
 | Finding | Fix |
@@ -295,3 +300,19 @@ Codex reviewed `956a092` and reported two problems. I reproduced and fixed both.
 | P3: a complete response with invalid JSON said that the controller couldn't be reached. | Show a general loading error. Dropped connections keep the old message. This also affects the dataset pages. |
 
 While fixing the P2 finding, I found two related bugs, and I fixed them too. A longer restored history was added to the end of the old one. A history that changed between pages could also be mixed. Codex hasn't checked these changes yet.
+
+### PR 2
+
+Codex reviewed `8c4fa64` and reported five problems. I reproduced each one with a test that failed on that commit, then fixed it. The chart and Checks tests render the real React components to HTML in Node.
+
+| Finding | Fix |
+|---|---|
+| P2: if a later report failed to load, a report that had already loaded was lost and never loaded again. A restored history with no reports also stayed marked as out of date. | Show each report as soon as it loads. Clear the out-of-date mark once every report has loaded, including when there are none. |
+| P2: the chart passed every measurement to `Math.min` and `Math.max` at once, which breaks very long runs. Codex saw this at 70,000 steps in Chromium. Node allows about twice as many arguments, so the test uses 150,000 steps. | Find the lowest and highest values in one loop. |
+| P3: saved check results that were reloading didn't say they might be out of date. | Show the reload problem beside them. |
+| P3: a training line with one point drew nothing. The saved one-step `limit-short` run showed an empty chart. | Draw a marker for a one-point line. Points on longer lines still have no markers. |
+| P3: on a log scale, a loss of zero was drawn at the height of the lowest positive value. | Don't offer a log scale when any loss is zero. |
+
+CI also failed on `8c4fa64`. After clicking the CPU run in the list, a browser test waited for any "Succeeded" badge. The list has one too, so on CI's slower machine the wait could finish before the run page appeared. The test then found no tabs. This was a test bug, not an app bug. I couldn't reproduce it on macOS, even with the browser's CPU slowed 20 times. The test now waits for the run page's own badge and tab links, and other waits on run pages use the run page's badge too.
+
+Codex hasn't checked these changes yet.

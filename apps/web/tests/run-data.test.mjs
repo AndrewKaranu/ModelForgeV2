@@ -514,6 +514,32 @@ test('reports and the model load once, as each one is saved', async t => {
   assert.equal(controller.count(/preflight|artifact/), 0);
 });
 
+test('a report that loaded is kept when a later one fails', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved } = gpuController('g5');
+  const [first, second] = saved.attempts;
+  controller.replace(new RegExp(`${second.attempt_id}/preflight`), failure(503, 'run_storage_unavailable', 'Run storage is unavailable.'));
+  const watcher = watchRun(controller);
+  const failed = await watcher.idle();
+  assert.deepEqual([Object.keys(failed.reports), failed.outdated.reports.message], [[first.attempt_id], 'Run storage is unavailable.']);
+  controller.requests = [];
+  const recovered = await watcher.next();
+  assert.deepEqual([recovered.reports, recovered.outdated], [saved.reports, {}]);
+  // Only the report that failed is loaded again.
+  assert.deepEqual(controller.requests.filter(name => name.includes('preflight')), [`/api/runs/${saved.run.run_id}/attempts/${second.attempt_id}/preflight`]);
+});
+
+test('a restored history without any reports isn’t left marked as out of date', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g5');
+  const watcher = watchRun(controller);
+  assertComplete(await watcher.idle(), saved);
+  // Older data was restored, from before the first attempt's checks finished.
+  upTo(saved.events.findIndex(event => event.payload.type === 'preflight_completed'));
+  const after = await watcher.next();
+  assert.deepEqual([after.outdated, after.artifact], [{}, null]);
+});
+
 test('reports and the model that fail to load are tried again, even without new events', async t => {
   const { watchRun } = await setup(t);
   const { controller, saved } = gpuController('g8');

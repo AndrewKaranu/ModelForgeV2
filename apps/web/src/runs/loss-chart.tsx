@@ -28,6 +28,25 @@ export function linearTicks(top: number, count = 4) {
   return ticks;
 }
 
+/**
+ * The lowest and highest values, and the lowest above zero. This uses a loop, because passing a
+ * long run's values to Math.min at once exceeds the browser's limit on arguments.
+ */
+export function extent(values: Iterable<number | null>) {
+  let count = 0;
+  let low = Infinity;
+  let high = -Infinity;
+  let lowPositive = Infinity;
+  for (const value of values) {
+    if (value === null) continue;
+    count += 1;
+    if (value < low) low = value;
+    if (value > high) high = value;
+    if (value > 0 && value < lowPositive) lowPositive = value;
+  }
+  return { count, low, high, lowPositive };
+}
+
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
@@ -70,15 +89,20 @@ export function LossChart({ path, numbers }: { path: MetricPath; numbers: Map<st
     const thinned = (key: 'loss' | 'evalLoss') => lines(points, key).map(series => thin(series, mostPoints));
     return { loss: thinned('loss'), evalLoss: thinned('evalLoss') };
   }, [points]);
-  const values = points.flatMap(point => [point.loss, point.evalLoss]).filter((value): value is number => value !== null);
-  // A logarithmic scale can't show zero. Losses often fall by several orders of magnitude, which a
-  // linear scale flattens near zero, so a wide range starts on a log scale.
-  const positive = values.filter(value => value > 0);
-  const canLog = positive.length > 0;
-  const wide = positive.length > 1 && Math.max(...positive) / Math.min(...positive) > 100;
+  const range = useMemo(() => extent(function* measurements() {
+    for (const point of points) {
+      yield point.loss;
+      yield point.evalLoss;
+    }
+  }()), [points]);
+  // A logarithmic scale can't show zero, so it isn't offered when any loss is zero. Losses often
+  // fall by several orders of magnitude, which a linear scale flattens near zero, so a wide range
+  // starts on a log scale.
+  const canLog = range.count > 0 && range.low > 0;
+  const wide = canLog && range.high / range.low > 100;
   const useLog = (log ?? wide) && canLog;
 
-  if (!values.length) return null;
+  if (!range.count) return null;
   const firstStep = points[0].step;
   const lastStep = points[points.length - 1].step;
   const plotWidth = width - margin.left - margin.right;
@@ -88,13 +112,13 @@ export function LossChart({ path, numbers }: { path: MetricPath; numbers: Map<st
   let y: (value: number) => number;
   let ticks: number[];
   if (useLog) {
-    const low = Math.floor(Math.log10(Math.min(...positive)));
-    const high = Math.max(low + 1, Math.ceil(Math.log10(Math.max(...positive))));
+    const low = Math.floor(Math.log10(range.low));
+    const high = Math.max(low + 1, Math.ceil(Math.log10(range.high)));
     ticks = Array.from({ length: high - low + 1 }, (_, index) => 10 ** (low + index));
     if (ticks.length > 7) ticks = ticks.filter((_, index) => index % Math.ceil(ticks.length / 6) === 0 || index === ticks.length - 1);
-    y = value => margin.top + plotHeight - ((Math.log10(Math.max(value, 10 ** low)) - low) / (high - low)) * plotHeight;
+    y = value => margin.top + plotHeight - ((Math.log10(value) - low) / (high - low)) * plotHeight;
   } else {
-    ticks = linearTicks(Math.max(...values));
+    ticks = linearTicks(range.high);
     const top = ticks[ticks.length - 1] || 1;
     y = value => margin.top + plotHeight - (value / top) * plotHeight;
   }
@@ -161,6 +185,10 @@ export function LossChart({ path, numbers }: { path: MetricPath; numbers: Map<st
             </g>
           ))}
           {drawn.loss.map((series, at) => <path key={at} className="chart-line line-loss" d={pathFor(series)} />)}
+          {/* A line with one point has nothing to stroke, so it gets a marker instead. */}
+          {drawn.loss.filter(series => series.points.length === 1).map(({ points: [point] }) => (
+            <circle key={point.step} className="chart-dot dot-loss" cx={x(point.step)} cy={y(point.value)} r={4} />
+          ))}
           {drawn.evalLoss.map((series, at) => <path key={at} className="chart-line line-eval" d={pathFor(series)} />)}
           {drawn.evalLoss.flatMap(series => series.points).map(point => (
             <circle key={point.step} className="chart-dot dot-eval" cx={x(point.step)} cy={y(point.value)} r={4} />

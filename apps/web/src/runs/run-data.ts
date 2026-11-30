@@ -287,18 +287,19 @@ export function watchRun(
       const fallback = 'Some check results could not be loaded.';
       const due = new Set(snapshot.events.flatMap(event => (
         event.payload.type === 'preflight_completed' && !loadedReports.has(event.attempt_id) ? [event.attempt_id] : [])));
-      if (!due.size) return;
       try {
-        const reports = { ...snapshot.reports };
         for (const attemptId of due) {
           const report = await request(signal, fallback, signal => (
             getRunAttemptPreflight({ client, signal, path: { run_id: runId, attempt_id: attemptId } })
           ));
           if (report.run_id !== runId || report.attempt_id !== attemptId) throw new WrongHistory();
-          reports[attemptId] = report;
+          // Show each report as it loads, so a later failure can't lose it.
+          publish({ reports: { ...snapshot.reports, [attemptId]: report } });
+          if (signal.aborted) return;
           loadedReports.add(attemptId);
         }
-        publish({ reports, ...setOutdated('reports') });
+        // Every report is loaded, including when a restored history has none to load.
+        if (snapshot.outdated.reports) publish(setOutdated('reports'));
       } catch (error) {
         publish(setOutdated('reports', problemFrom(error, fallback)));
       }

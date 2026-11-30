@@ -373,9 +373,11 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   // The list finds the new run without reloading the page.
   await page.getByRole('link', { name: /CPU test run/ }).click({ timeout: 15000 });
   await page.waitForURL(`${origin}/#/runs/${shortId}`, { waitUntil: 'commit' });
-  await page.locator('.run-badge').getByText('Succeeded', { exact: true }).waitFor();
+  // The run list has its own "Succeeded" badge, which can still be showing just after the click.
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
   // A CPU test result is never shown as a model.
   const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Result' }).waitFor();
   assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['Overview', 'Settings', 'Result']);
   await tabs.getByRole('link', { name: 'Result' }).click();
   await page.getByText('This is a CPU test result, not a trained model.', { exact: false }).waitFor();
@@ -397,11 +399,11 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   assert.deepEqual((await titles(page)).toReversed().slice(0, before.length), before);
 
   await server.start();
-  await page.locator('.run-badge').getByText('Interrupted', { exact: true }).waitFor();
+  await state(page).getByText('Interrupted', { exact: true }).waitFor();
   await page.getByText('This run can be retried.').waitFor();
   assert.equal(await page.getByTestId('outdated').count(), 0);
   const other = await open(`#/runs/${runId}`);
-  await other.locator('.run-badge').getByText('Interrupted', { exact: true }).waitFor();
+  await state(other).getByText('Interrupted', { exact: true }).waitFor();
   const events = await allEvents(api, runId);
   for (const tab of [page, other]) {
     await until(async () => (await titles(tab)).length === Math.min(events.length, 100), 'all the activity');
@@ -419,7 +421,7 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   await api(`/runs/${runId}/retry`, { method: 'POST' });
   await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor({ timeout: 15000 });
   assert.equal(await page.getByRole('heading', { name: /^Stages/ }).textContent(), 'Stages Attempt 2');
-  await page.locator('.run-badge').getByText('Running', { exact: true }).waitFor();
+  await state(page).getByText('Running', { exact: true }).waitFor();
   assert.equal(await page.locator('.run-outcome').count(), 0);
   assert.deepEqual(errors, []);
 });
@@ -561,7 +563,7 @@ test('training that continues without its controller is shown correctly', { time
   assert.equal(await state(page).textContent(), 'Training');
 
   await server.start();
-  await page.locator('.run-badge').getByText('Succeeded', { exact: true }).waitFor();
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
   await summary(page, 'Worker').getByText('The worker has stopped').waitFor({ timeout: 20000 });
   await page.getByText('Attempt 1 · Step 6 of 30').waitFor();
   assert.equal(await page.locator('.attempts button').count(), 1);
