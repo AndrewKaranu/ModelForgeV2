@@ -158,7 +158,8 @@ test('a long run loads in order, one page at a time, with nothing missing', asyn
   assertComplete(snapshot, saved);
   assert.equal(saved.events.length, 916);
   assert.deepEqual(controller.requests.filter(name => name.includes('/events')).map(name => Number(/after=(\d+)/.exec(name)[1])),
-    range(0, 9).map(page => page * 100));
+    // Each page after the first starts with the last known event, so it adds 99.
+    range(0, 9).map(page => page * 99));
   assert.equal(controller.mostActive, 1);
   // The run appears first, then each page of events is added in order.
   assert.deepEqual([watcher.updates[0].run.run_id, watcher.updates[0].events], [saved.run.run_id, []]);
@@ -217,7 +218,8 @@ test('a controller restart keeps the last state, then continues from the same ev
   upTo(saved.events.length);
   controller.requests = [];
   assertComplete(await watcher.next(), saved);
-  assert.match(controller.requests[1], /after=40&/);
+  // It starts with event 40, to check that it's still the same.
+  assert.match(controller.requests[1], /after=39&/);
   assert.deepEqual(watcher.delays.slice(0, 4), [2000, 2000, 2000, 2000]);
   for (const update of watcher.updates) assert.deepEqual(sequences(update.events), range(1, update.events.length));
 });
@@ -252,16 +254,18 @@ for (const [name, change] of Object.entries(badPages)) {
     const watcher = watchRun(controller);
     await watcher.idle();
     upTo(saved.events.length);
-    const bad = async respond => {
-      const page = await respond().json();
-      return Response.json({ ...page, events: change(page.events, saved) });
+    const bad = async (respond, request) => {
+      const { events, ...page } = await respond().json();
+      // Keep the event that's already known, so that only the new ones are wrong.
+      const known = request.url.includes('after=0&') ? 0 : 1;
+      return Response.json({ ...page, events: [...events.slice(0, known), ...change(events.slice(known), saved)] });
     };
     // First, every copy is bad. The old activity stays, and is marked as out of date.
     controller.replace(/events/, bad, 2);
     controller.requests = [];
     const during = await watcher.next();
     assert.deepEqual(controller.requests.filter(request => request.includes('events')).map(request => /after=\d+/.exec(request)[0]),
-      ['after=20', 'after=0']);
+      ['after=19', 'after=0']);
     assert.deepEqual(during.events, saved.events.slice(0, 20));
     assert.match(during.outdated.events.message, /isn’t complete/);
     assert.equal(watcher.delays.at(-1), 2000);
@@ -297,6 +301,95 @@ test('if the history gets shorter, all of it is replaced at once', async t => {
   const after = await watcher.next();
   assert.deepEqual(after.events, controller.events);
   for (const update of watcher.updates.slice(start)) assert([saved.events.length, 30].includes(update.events.length));
+});
+
+/** Replace every event after `shared`, as if the data was restored from a backup and the run then continued. */
+function restore(controller, shared, attemptId) {
+  controller.events = controller.events.map(event => (event.sequence <= shared ? event
+    : { ...event, at: '2030-01-01T00:00:00Z', attempt_id: attemptId ?? event.attempt_id }));
+}
+
+const isPartOf = (events, history) => JSON.stringify(events) === JSON.stringify(history.slice(0, events.length));
+
+const replacedRuns = {
+  'another attempt': ({ run }) => ({ ...run, attempt_id: 'restored' }),
+  'another state': ({ run }) => ({ ...run, state: 'finalizing' }),
+  'another update time': ({ run }) => ({ ...run, updated_at: '2030-01-01T00:00:00Z' }),
+};
+for (const [name, change] of Object.entries(replacedRuns)) {
+  test(`a replaced history with the same number of events is loaded again (${name})`, async t => {
+    const { watchRun } = await setup(t);
+    const { controller, saved } = gpuController('g5');
+    const watcher = watchRun(controller);
+    assertComplete(await watcher.idle(), saved);
+    const retry = saved.events.findIndex(event => event.payload.from_state === 'interrupted');
+    controller.run = change(controller);
+    restore(controller, retry, controller.run.attempt_id);
+    controller.attempts = controller.attempts.map(attempt => (
+      attempt.number === 2 ? { ...attempt, attempt_id: controller.run.attempt_id } : attempt));
+    const start = watcher.updates.length;
+
+    // Nothing else loads at first. Everything from the old history stays, and is marked as out of date.
+    controller.replace(/events|attempts|checkpoints/, offline, 3);
+    const during = await watcher.next();
+    assert.deepEqual(during.events, saved.events);
+    assert.deepEqual(Object.keys(during.outdated).sort(), ['attempts', 'checkpoints', 'events']);
+    assert.equal(watcher.delays.at(-1), 2000);
+
+    const after = await watcher.next();
+    assertComplete(after, controller);
+    assert.equal(after.attempts.at(-1).attempt_id, controller.run.attempt_id);
+    // The old activity is never shown as current beside the new run, not even at first.
+    for (const update of watcher.updates.slice(start)) {
+      if (!isPartOf(update.events, controller.events)) assert(update.outdated.events);
+    }
+  });
+}
+
+test('a replaced history with more events is never added to the old one', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g5', 60);
+  controller.pageSize = 10;
+  const watcher = watchRun(controller);
+  const { events: old } = await watcher.idle();
+  upTo(saved.events.length);
+  restore(controller, 40);
+  const after = await watcher.next();
+  assertComplete(after, controller);
+  for (const { events } of watcher.updates) assert(isPartOf(events, old) || isPartOf(events, controller.events));
+  // The old activity is marked as out of date while the new copy loads.
+  assert(watcher.updates.some(({ events, outdated }) => events.length === 60 && outdated.events && outdated.attempts));
+});
+
+test('a history that changes between pages is never mixed', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved } = gpuController('g5');
+  controller.pageSize = 10;
+  controller.replace(/events/, respond => respond());
+  controller.replace(/events/, respond => {
+    restore(controller, 5);
+    return respond();
+  });
+  const watcher = watchRun(controller);
+  assertComplete(await watcher.idle(), controller);
+  for (const { events } of watcher.updates) assert(isPartOf(events, saved.events) || isPartOf(events, controller.events));
+});
+
+test('new events, including a retry, never reload the whole history', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, saved, upTo } = gpuController('g5', 1);
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  controller.requests = [];
+  for (let last = 2; last <= saved.events.length; last += 1) {
+    upTo(last);
+    const { events, outdated } = await watcher.next();
+    assert.deepEqual([events.length, outdated], [last, {}]);
+  }
+  // Each request starts from the last known event, to check that it's still the same.
+  assert.deepEqual(controller.requests.filter(name => name.includes('/events')).map(name => Number(/after=(\d+)/.exec(name)[1])),
+    range(0, saved.events.length - 2));
+  assert(watcher.updates.every(update => !Object.keys(update.outdated).length));
 });
 
 for (const part of ['attempts', 'checkpoints']) {
@@ -384,6 +477,28 @@ test('if a missing run comes back without its activity, its attempts and checkpo
   assert.deepEqual([back.events, Object.keys(back.outdated)], [[], ['events']]);
   assert.deepEqual([back.attempts.length, back.checkpoints.length], [saved.attempts.length, saved.checkpoints.length]);
   assertComplete(await watcher.next(), saved);
+});
+
+test('invalid JSON is a loading problem, not a lost connection', async t => {
+  const { watchRun, watchRuns } = await setup(t);
+  const { controller } = gpuController('g3');
+  controller.runs = [controller.run];
+  const invalid = () => new Response('{"private": ', { headers: { 'Content-Type': 'application/json' } });
+  controller.replace(/runs\/[^/]+$/, invalid);
+  controller.replace(/runs\?/, invalid);
+  assert.deepEqual((await watchRun(controller).idle()).problem, { offline: false, message: 'This run could not be loaded.' });
+  assert.deepEqual((await watchRuns(controller).idle()).problem, { offline: false, message: 'Runs could not be loaded.' });
+  // The body stops before it's complete.
+  const dropped = () => new Response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('{"runs": '));
+      stream.error(new TypeError('private network details'));
+    },
+  }), { headers: { 'Content-Type': 'application/json' } });
+  controller.replace(/runs\?/, dropped);
+  const { problem } = await watchRuns(controller).idle();
+  assert.equal(problem.offline, true);
+  assert.doesNotMatch(problem.message, /private/);
 });
 
 test('an empty or incorrect run response is never shown', async t => {

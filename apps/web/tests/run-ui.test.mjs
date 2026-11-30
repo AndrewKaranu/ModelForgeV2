@@ -168,6 +168,8 @@ test('request errors never show raw browser errors', async t => {
   // A connection can drop after a successful response starts.
   assert.equal(requestError({ error: new TypeError('private details'), response: new Response('') }, 'Fallback'),
     controllerUnavailable);
+  // But if all of it arrived and it isn't valid JSON, the controller did answer.
+  assert.equal(requestError({ error: new SyntaxError('private details'), response: new Response('') }, 'Fallback'), 'Fallback');
   // A browser timeout has a code too, but it's a number.
   const timeout = new DOMException('private details', 'TimeoutError');
   assert.equal(typeof timeout.code, 'number');

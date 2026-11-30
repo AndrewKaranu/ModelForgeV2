@@ -88,7 +88,7 @@ function RunHeader({ run, snapshot, loadedAt }: { run: JobRun; snapshot: RunSnap
       <dl className="panel run-summary">
         <div>
           <dt>{run.kind === 'sft' ? 'Training' : 'Test'}</dt>
-          <dd><Badge {...state} /> <span>Attempt {run.attempt_number}{steps && ` · ${steps}`}</span></dd>
+          <dd><Badge {...state} /> <span>Attempt {run.attempt_number}{steps && ` · ${steps}`}{steps && snapshot.outdated.events && ' (may be out of date)'}</span></dd>
         </div>
         {worker && (
           <div>
@@ -137,7 +137,8 @@ function StageList({ run, snapshot, attemptId, number }: {
           </li>
         ))}
       </ol>
-      {!snapshot.eventsLoaded && !snapshot.outdated.events && <p className="side-note">Loading history…</p>}
+      {snapshot.outdated.events ? <p className="side-note">These stages may be out of date.</p>
+        : !snapshot.eventsLoaded && <p className="side-note">Loading history…</p>}
     </section>
   );
 }

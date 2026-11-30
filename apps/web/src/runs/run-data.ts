@@ -129,8 +129,18 @@ export const emptyRun: RunSnapshot = {
   events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], outdated: {},
 };
 
-/** The history doesn't belong to this run, or isn't in order. */
+/** The history doesn't belong to this run, isn't in order, or doesn't continue from the events already loaded. */
 class WrongHistory extends Error {}
+
+/**
+ * Whether the run's history was replaced, such as by restoring older data. Events are never removed,
+ * and these values only change when an event is added. A longer history can't be checked this way,
+ * so readEvents checks that it continues from the last loaded event.
+ */
+function wasReplaced(before: JobRun, after: JobRun) {
+  return after.last_sequence < before.last_sequence || (after.last_sequence === before.last_sequence && (
+    after.attempt_id !== before.attempt_id || after.state !== before.state || after.updated_at !== before.updated_at));
+}
 
 const changesDetails = new Set<RunEvent['payload']['type']>(['state_changed', 'attempt_pinned', 'checkpoint_saved']);
 
@@ -156,21 +166,36 @@ export function watchRun(
       return { outdated: problem ? { ...outdated, [part]: problem } : outdated };
     };
 
-    /** Load events after a position, up to a known event. Report each page only after checking it. */
-    async function readEvents(after: number, last: number, onPage: (events: RunEvent[]) => void) {
-      let position = after;
+    /** Keep the old information until it's replaced, but mark all of it as out of date. */
+    const startReload = (): Partial<RunSnapshot> => {
+      const problem = { offline: false, message: 'This run’s history changed. Loading it again.' };
+      reloadEvents = attemptsDue = checkpointsDue = true;
+      return { outdated: { events: problem, attempts: problem, checkpoints: problem } };
+    };
+
+    /** Load the events after a known one, up to `last`. Report each page only after checking it. */
+    async function readEvents(known: RunEvent | undefined, last: number, onPage: (events: RunEvent[]) => void) {
+      let previous = known;
+      let position = known?.sequence ?? 0;
       while (position < last) {
+        // Saved events never change. Each page starts with the previous event, so if that's
+        // different, this page is from another history.
+        const after = previous ? position - 1 : 0;
         const page = await request(signal, 'Some activity could not be loaded.', signal => (
-          listRunEvents({ client, signal, path, query: { after: position, limit: pageSize } })
+          listRunEvents({ client, signal, path, query: { after, limit: pageSize } })
         ));
-        if (!Array.isArray(page.events) || !page.events.length) throw new WrongHistory();
-        for (const event of page.events) {
+        if (!Array.isArray(page.events)) throw new WrongHistory();
+        if (previous && JSON.stringify(page.events[0]) !== JSON.stringify(previous)) throw new WrongHistory();
+        const events = previous ? page.events.slice(1) : page.events;
+        if (!events.length) throw new WrongHistory();
+        for (const event of events) {
           position += 1;
           if (event.run_id !== runId || event.sequence !== position) throw new WrongHistory();
+          previous = event;
         }
         // Newer events can arrive after the run was loaded. Leave them for the next refresh, so
         // that the run and its events always agree.
-        onPage(page.events.filter(event => event.sequence <= last));
+        onPage(events.filter(event => event.sequence <= last));
       }
     }
 
@@ -181,19 +206,19 @@ export function watchRun(
       try {
         if (!reloadEvents) {
           try {
-            await readEvents(snapshot.events.length, last, events => {
+            await readEvents(snapshot.events.at(-1), last, events => {
               addDetails(events);
               publish({ events: [...snapshot.events, ...events] });
             });
           } catch (error) {
             if (!(error instanceof WrongHistory)) throw error;
-            reloadEvents = true;
+            publish(startReload());
           }
         }
         if (reloadEvents) {
           // Keep showing the old activity until a complete replacement is ready.
           const events: RunEvent[] = [];
-          await readEvents(0, last, page => events.push(...page));
+          await readEvents(undefined, last, page => events.push(...page));
           reloadEvents = false;
           attemptsDue = checkpointsDue = true;
           publish({ events });
@@ -263,9 +288,10 @@ export function watchRun(
     if (previous && (run.attempt_id !== previous.attempt_id || run.worker_active !== previous.worker_active)) {
       attemptsDue = checkpointsDue = true;
     }
-    // Saved events are never removed, so this is a different history.
-    if (run.last_sequence < snapshot.events.length) reloadEvents = true;
-    publish({ run, missing: false, loadedAt: Date.now(), problem: null });
+    publish({
+      run, missing: false, loadedAt: Date.now(), problem: null,
+      ...(previous && wasReplaced(previous, run) ? startReload() : {}),
+    });
     await loadEvents(run.last_sequence);
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();

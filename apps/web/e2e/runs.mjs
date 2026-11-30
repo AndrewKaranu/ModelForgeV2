@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,6 +29,7 @@ async function start(t, { training = false } = {}) {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const folder = await mkdtemp(join(tmpdir(), 'modelforge-runs-browser-'));
+  const data = join(folder, 'data');
   const control = join(folder, 'control');
   await mkdir(control);
   await writeFile(join(control, 'plan.json'), '{}');
@@ -36,7 +38,7 @@ async function start(t, { training = false } = {}) {
   const app = training ? ['--app-dir', join(root, 'tests'), 'sft_controller:create'] : undefined;
   let worker;
   const server = {
-    start: async () => { worker = await controller(python, join(folder, 'data'), port, origin, { app, env }); },
+    start: async () => { worker = await controller(python, data, port, origin, { app, env }); },
     stop: signal => stop(worker, signal),
   };
   const api = async (path, options) => {
@@ -67,7 +69,7 @@ async function start(t, { training = false } = {}) {
     await page.goto(`${origin}/${path}`);
     return page;
   };
-  return { origin, control, server, api, open, errors };
+  return { origin, data, control, server, api, open, errors };
 }
 
 async function submit(api, key, request) {
@@ -277,6 +279,98 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   assert.equal(await page.getByRole('heading', { name: /^Stages/ }).textContent(), 'Stages Attempt 2');
   await page.locator('.run-badge').getByText('Running', { exact: true }).waitFor();
   assert.equal(await page.locator('.run-outcome').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('activity from before a restored backup is never shown as current', { timeout: 90000 }, async t => {
+  const { origin, data, server, api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 20 });
+  await until(async () => (await api(`/runs/${runId}`)).last_sequence > 4, 'the first steps');
+  await server.stop('SIGKILL');
+  await server.start();
+  await until(async () => (await api(`/runs/${runId}`)).state === 'interrupted', 'the interruption');
+  await server.stop();
+  await cp(data, `${data}-backup`, { recursive: true });
+
+  const retry = async () => {
+    await server.start();
+    await api(`/runs/${runId}/retry`, { method: 'POST' });
+    await until(async () => (await api(`/runs/${runId}`)).state === 'succeeded', 'the retry');
+    return { run: await api(`/runs/${runId}`), events: await allEvents(api, runId) };
+  };
+  const old = await retry();
+  const page = await open(`#/runs/${runId}`);
+  const times = () => page.locator('.activity time').evaluateAll(items => items.map(item => item.dateTime));
+  const expected = ({ events }) => events.filter(event => event.payload.type !== 'metric')
+    .map(event => new Date(event.at).toISOString()).toReversed();
+  await until(async () => JSON.stringify(await times()) === JSON.stringify(expected(old)), 'the old activity');
+
+  // The browser is offline while the backup is restored and the run is retried again.
+  await page.route('**/api/**', route => route.abort());
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByTestId('outdated').waitFor();
+  await server.stop();
+  await rm(data, { recursive: true });
+  await cp(`${data}-backup`, data, { recursive: true });
+  const restored = await retry();
+  assert.deepEqual([restored.run.last_sequence, restored.run.state], [old.run.last_sequence, old.run.state]);
+  assert.notEqual(restored.run.attempt_id, old.run.attempt_id);
+  assert.notDeepEqual(expected(restored), expected(old));
+
+  // Back online, the old activity is marked as out of date until all of the new activity is ready.
+  const held = Promise.withResolvers();
+  await page.unroute('**/api/**');
+  await page.route('**/events*', async route => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.getByText('This run’s history changed. Loading it again. This list may be out of date.').first().waitFor();
+  await page.getByText('These stages may be out of date.').waitFor();
+  assert.equal(await page.getByTestId('outdated').count(), 0);
+  assert.deepEqual(await times(), expected(old));
+  held.resolve();
+  await until(async () => JSON.stringify(await times()) === JSON.stringify(expected(restored)), 'the restored activity');
+  await page.getByText(/may be out of date/).first().waitFor({ state: 'detached' });
+  assert.equal(page.url(), `${origin}/#/runs/${runId}`);
+  assert.deepEqual(errors, []);
+});
+
+test('invalid JSON and a dropped connection have different messages', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  // A proxy in front of the real controller can damage a response in ways that page.route can't.
+  let damage = null;
+  const proxy = createServer(async (request, response) => {
+    const list = /^\/api\/(runs|datasets)\?/.test(request.url);
+    if (list && damage) {
+      const body = '{"private": ';
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': damage === 'invalid' ? body.length : 1000 });
+      if (damage === 'invalid') response.end(body);
+      else response.write(body, () => setTimeout(() => response.destroy(), 100));
+      return;
+    }
+    const result = await fetch(`${origin}${request.url}`);
+    response.writeHead(result.status, { 'Content-Type': result.headers.get('Content-Type') ?? 'text/plain' });
+    response.end(Buffer.from(await result.arrayBuffer()));
+  });
+  proxy.listen(0, '127.0.0.1');
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  await until(() => proxy.listening, 'the proxy');
+  const page = await open();
+  const unreachable = 'Could not reach the local controller. Start it or wait for it to reconnect, then retry.';
+  for (const [path, message] of [['runs', 'Runs could not be loaded.'], ['data', 'Datasets could not be loaded.']]) {
+    for (const [kind, expected] of [['invalid', message], ['dropped', unreachable]]) {
+      damage = kind;
+      await page.goto('about:blank');
+      await page.goto(`http://127.0.0.1:${proxy.address().port}/#/${path}`);
+      const alert = page.locator('.inline-error');
+      await alert.waitFor();
+      assert.equal(await alert.locator('span').textContent(), expected, `${path}, ${kind}`);
+    }
+  }
+  // The pages still load once the responses are normal again.
+  damage = null;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.locator('.inline-error').waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 });
 

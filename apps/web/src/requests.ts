@@ -8,9 +8,12 @@ export function errorMessage(error: unknown, fallback: string) {
     : fallback;
 }
 
-/** Whether there's no complete response. The connection can drop after a successful response starts. */
-export function connectionLost({ response }: FailedRequest) {
-  return !response || response.ok;
+/**
+ * Whether there's no complete response. The connection can drop after a successful response starts.
+ * A SyntaxError means all of it arrived, but it isn't valid JSON.
+ */
+export function connectionLost({ error, response }: FailedRequest) {
+  return !response || (response.ok && !(error instanceof SyntaxError));
 }
 
 /** The controller's error code. Browser errors can also have a code, but it's a number. */
