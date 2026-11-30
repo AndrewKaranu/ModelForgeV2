@@ -29,11 +29,11 @@ RUNTIME_PACKAGES = (
     "unsloth", "unsloth_zoo", "torch", "transformers", "trl", "peft",
     "bitsandbytes", "datasets", "accelerate", "xformers", "triton",
 )
-# Source that decides what the model is trained on. The runtime ID covers only the lockfile, and
-# ModelForge is an editable install, so a change here must block resume. MF-006b PR 4 adds the
-# training stage and the model loader.
+# Source that decides how the model is trained, along with the runtime's STAGE_FILE. The runtime ID
+# covers only the lockfile, and ModelForge is an editable install, so a change here must block resume.
 _PACKAGE = Path(__file__).resolve().parent
-TRAINER_SOURCES = (_PACKAGE / "chat_rendering.py", _PACKAGE / "sft_preflight.py")
+TRAINER_SOURCES = tuple(_PACKAGE / name for name in ("chat_rendering.py", "sft_preflight.py", "unsloth_loading.py"))
+STAGE_FILE = "sft_stage.py"
 _COMPILE_SECONDS = 60
 
 
@@ -137,7 +137,7 @@ class RuntimeCheck:
     precision: Precision | None = None
 
 
-def trainer_sha256(sources: Iterable[Path] = TRAINER_SOURCES) -> str:
+def trainer_sha256(sources: Iterable[Path]) -> str:
     """Hash the trainer source by file name and content, ignoring line-ending differences."""
     digest = sha256()
     for path in sorted(sources, key=lambda source: source.name):
@@ -241,9 +241,10 @@ def check_runtime(torch: Any, recipe: ModelRecipe, runtime_dir: Path) -> Runtime
 
     gpu = torch.cuda.get_device_properties(0)
     packages = {name: found for name, found in installed.items() if found is not None}
+    trainer = trainer_sha256((*TRAINER_SOURCES, runtime_dir / STAGE_FILE))
     runtime = RuntimeFingerprint(
         runtime_id=runtime_id,
-        packages={**packages, "python": platform.python_version(), "modelforge_trainer": trainer_sha256()},
+        packages={**packages, "python": platform.python_version(), "modelforge_trainer": trainer},
         cuda_version=built_for,
         driver_version=_driver_version(),
         gpu_name=gpu.name,

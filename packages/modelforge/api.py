@@ -20,7 +20,7 @@ from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
-from .sft_jobs import SftCoordinator, TrainingSetup
+from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,8 +61,9 @@ def create_app(
 
 
 def local_app() -> FastAPI:
-    # MF-006b PR 4 adds the Unsloth stages. Until then, nothing can start training.
-    return build_local_app(None)
+    """Training is available only when MODELFORGE_SFT_RUNTIME names an installed training runtime."""
+    runtime = os.environ.get("MODELFORGE_SFT_RUNTIME")
+    return build_local_app(load_training_setup(Path(runtime).expanduser()) if runtime else None)
 
 
 def build_local_app(setup: TrainingSetup | None) -> FastAPI:
