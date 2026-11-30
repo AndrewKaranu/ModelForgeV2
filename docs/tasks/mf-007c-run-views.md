@@ -145,7 +145,7 @@ The API already had routes for cancel, retry and training output, so PR 3 only c
 
 ### Cancel and retry
 
-Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Once it's sent, its second button says **Close** instead of **Keep run**, because closing the panel doesn't stop the request. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, or that action isn't allowed any more.
+Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run. Each panel can send one request, and closes when that request finishes, so trying again needs a new decision. Once it's sent, its second button says **Close** instead of **Keep run**, because closing the panel doesn't stop the request. Held keys are ignored, and no panel can be opened while a request is unfinished. The panel also closes if the run moves to another attempt, its history is replaced, that action isn't allowed any more, or a cancel would now do something else. Its description of what a cancel does never changes while it's open, so a click can't confirm something that it didn't say when the click started.
 
 [`run-data.ts`](../../apps/web/src/runs/run-data.ts) sends the requests, because it already knows when each copy of the run was requested:
 
@@ -153,7 +153,7 @@ Both open a panel below the run's status, and nothing is sent until the user con
 - **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state, and a closed page can't finish a request. The page never changes the run's state by itself. Every copy of a run must have all the fields that these decisions and the pages use, including nested ones, with a known state. Anything less is a loading problem.
 - **Already ended:** the API also returns success for a run that has already succeeded or failed. The page says that the run wasn't cancelled.
 - **Refused or unknown:** only the controller's own error codes that prove nothing changed count as refused. Any other failure, such as a lost or partial reply, an unknown error or a storage error, means that the change may have been saved. The page says so, then loads the run. It describes what the run shows, but never says that the request worked, failed or is safe to repeat, or why a run ended. A retry reply only counts if it's the next attempt of the same run. These warnings also stay on the page while another request is pending. This stays until the run ends, because the API would apply a late request to whichever attempt is current by then. Like unfinished requests, it doesn't depend on the page. It stays if the user leaves and comes back within the app, the run goes missing for a while, or a later request is refused. **It never sends a request again by itself**, and it refuses redirects, because a browser repeats the request after some of them.
-- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the confirmed run's own last event must also be exactly the same. The run and its activity always come from what was shown together when the user confirmed, never from a newer copy. An older event could also be in a different history, so nothing is sent while activity is still loading or out of date, or if the event can't be checked. The page loads the run, then finishes with one request for that event and everything after it. The controller reads the events in one database query, and saves every change of state or attempt with an event. This shows whether the history was replaced and what has changed since, and ordinary progress doesn't stop a cancel. If it takes several pages, each one starts with the previous page's last event, so they're one history. If the events end before the loaded run does, or don't agree with its state, the history was replaced. Every state change must have a known state. New pages can keep loading for about 10 seconds. If that isn't enough, nothing is sent, and the page asks the user to wait for it to catch up and confirm again. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
+- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the confirmed run's own last event must also be exactly the same. The run and its activity always come from what was shown together when the user confirmed, never from a newer copy. An older event could also be in a different history, so nothing is sent while activity is still loading or out of date, or if the event can't be checked. The page loads the run, then finishes with one request for that event and everything after it. The controller reads the events in one database query, and saves every change of state or attempt with an event. This shows whether the history was replaced and what has changed since, and ordinary progress doesn't stop a cancel. If it takes several pages, each one starts with the previous page's last event, so they're one history. If the events end before the loaded run does, or don't agree with its state, the history was replaced. Every state change must have a known state, and start from the state before it. One 10-second limit covers the whole check. If that isn't enough, nothing is sent, even if a late answer arrives, and the page asks the user to wait for it to catch up and confirm again. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
 
 ### Where a retry starts
 
@@ -177,7 +177,7 @@ Both open a panel below the run's status, and nothing is sent until the user con
 
 ### Accessibility
 
-Opening a panel moves the focus to its heading. Escape or the second button closes it and returns the focus to the button that opened it. If that button is gone, such as after cancelling, the focus moves to the run's name. The confirm button keeps the focus while it's sending. Progress and problems are announced and appear below the panel, next to the button. The progress text's place on the page is always there while the controls are, so screen readers don't miss the first update. New training output isn't announced, but the output box can be scrolled with the keyboard.
+Opening a panel moves the focus to its heading. Escape or the second button closes it and returns the focus to the button that opened it. If that button is gone, or is removed while it has focus, such as after cancelling, the focus moves to the run's name. The confirm button keeps the focus while it's sending. Progress and problems are announced and appear below the panel, next to the button. The progress text's place on the page is always there while the controls are, so screen readers don't miss the first update. New training output isn't announced, but the output box can be scrolled with the keyboard.
 
 ## Ideas and sources
 
@@ -340,10 +340,10 @@ I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none 
 |---|---|
 | Python suite | 436 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 112 pass |
-| Browser tests (Chromium) | 42 pass. No workers were left running. |
+| Node tests | 113 pass |
+| Browser tests (Chromium) | 44 pass. No workers were left running. |
 | Schema exports and client generation | Both schemas and all 32 client files are identical |
-| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, 8 of 8 after the third, 19 of 19 after the fourth, and 20 of 20 after the fifth |
+| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, 8 of 8 after the third, 19 of 19 after the fourth, 20 of 20 after the fifth, and 11 of 11 after the sixth |
 | **Back** in Chrome | The restored page shows no output and requests none |
 
 Client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
@@ -385,6 +385,8 @@ I reran the held-key fault, the test gap and the faults for the changed comparis
 **After the fourth review's fixes**, I ran 19 faults for the changed code, and all were caught by the expected tests. Some replaced earlier faults. After that run, I only added a test that the page shows the warning.
 
 **After the fifth review's fixes**, I ran 19 Node faults and 2 browser faults. 17 were caught. Two were test gaps, so I added tests. One timed out, even alone, because rejecting every `null` stops most tests from finishing. I ran only the test that should catch it, and it did. The last one made no visible difference: a run with a null `sft` gives the same loading error with or without that check, but TypeScript needs the check. I didn't count that fault, which leaves 20, and all are caught. The old test for leaving the page passed even when the page kept requesting output. The new test fails.
+
+**After the sixth review's fixes**, I ran 12 faults, and 6 were missed the first time. Four showed that my new tests were too weak, so I improved them. One showed that nothing tested an earlier fix, which stops a panel from opening while a request is pending, so I added that. For the last, I'd named the wrong test. After those changes, 11 were caught. The other, moving the focus after every update, made no difference, probably because React puts it back. I didn't count that fault, and corrected a comment that was wrong about it.
 
 ### Checks by hand
 
@@ -491,4 +493,14 @@ I found and fixed two related problems. A later request that was refused replace
 | P3: a lost-retry warning could give an old attempt as the current one. | Say "when last checked". |
 | P3: the test for leaving the page couldn't count more than one output request. | Count every request that the page sends. |
 
-A new review needs to check these fixes.
+
+**Sixth review, of `ca0c9ab`:** this one failed with a provider error before it reached a verdict, so it isn't a complete review. All its standard checks had passed, including 112 Node tests and 42 browser tests. Its saved notes had four problems. I reproduced all four on `ca0c9ab`.
+
+| Problem | Fix |
+|---|---|
+| P1: if a queued run started while the button was held down, the panel's text changed, and the same click still cancelled the run. | Never change what the panel says a cancel does. Close it if that would be different. |
+| P3: if the panel was closed during a cancel, keyboard focus was lost when the cancel finished. | Move the focus to the run's name when the focused button is removed. |
+| P3: each request had its own time limit, so a check could take almost 30 seconds and still send. | Use one 10-second limit for the whole check, and refuse late answers. |
+| P3: a state change that didn't follow the state before it was accepted. The real controller never sends one. | Check each change's earlier state. |
+
+A complete review still needs to check these fixes.

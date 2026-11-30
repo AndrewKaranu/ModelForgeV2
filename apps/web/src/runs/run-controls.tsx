@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode, RefObject } from 'react';
 import type { JobRun, RetryRunRequest } from '../api/generated/runs';
 import { beginning, cancelEffect, canCancel, canRetry, retryRequest, startOptions } from './controls';
@@ -10,8 +10,11 @@ type Kind = RunAction['kind'];
 
 const progressText: Record<Kind, string> = { cancel: 'Cancelling the run…', retry: 'Starting a new attempt…' };
 
-/** What's open. A replaced history needs a new decision, and each panel can send only one request. */
-type Opened = { kind: Kind; attemptId: string; history: number; sent: boolean };
+/**
+ * What's open. A replaced history, or a cancel that would now do something else, needs a new
+ * decision. Each panel can send only one request.
+ */
+type Opened = { kind: Kind; attemptId: string; history: number; effect: string; sent: boolean };
 
 /** Holding a key down repeats it, which would press whichever button has focus again and again. */
 function ignoreHeldKey(event: KeyboardEvent) {
@@ -28,10 +31,12 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const { action } = snapshot;
   const busy = action !== null && action.status !== 'finished';
   const allowed = { cancel: canCancel(run), retry: canRetry(run) };
-  // It closes if the run moves on, such as after a change in another tab. It also closes once its
-  // request finishes, so trying again always needs a new decision.
+  // It closes if the run moves on, such as after a change in another tab. Its text never changes
+  // while it's open, so a click can't confirm something that it didn't say when the click started.
+  // It also closes once its request finishes, so trying again always needs a new decision.
   const open = opened && opened.attemptId === run.attempt_id && opened.history === snapshot.history
-    && allowed[opened.kind] && (busy || !opened.sent) ? opened.kind : null;
+    && allowed[opened.kind] && (opened.sent ? busy : opened.kind === 'retry' || opened.effect === cancelEffect(run))
+    ? opened.kind : null;
 
   const previous = useRef<Kind | null>(null);
   useEffect(() => {
@@ -47,7 +52,7 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   const toggle = (kind: Kind) => {
     if (open === kind) setOpened(null);
     // Otherwise, a panel opened now could be confirmed before its user sees what the first request did.
-    else if (!busy) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, sent: false });
+    else if (!busy) setOpened({ kind, attemptId: run.attempt_id, history: snapshot.history, effect: cancelEffect(run), sent: false });
   };
   const send = (request: () => void) => {
     if (!opened || opened.sent) return;
@@ -56,10 +61,10 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
   };
   const close = () => setOpened(null);
   const opener = (kind: Kind, label: string, style: string) => allowed[kind] && (
-    <button
-      ref={button => { openers.current[kind] = button; }}
-      className={`button ${style}`} aria-expanded={open === kind} aria-disabled={busy} onClick={() => toggle(kind)}
-    >{label}</button>
+    <Opener
+      onButton={button => { openers.current[kind] = button; }} heading={heading}
+      className={`button ${style}`} expanded={open === kind} busy={busy} onClick={() => toggle(kind)}
+    >{label}</Opener>
   );
   return (
     <section className="run-controls" aria-label="Run controls" onKeyDown={ignoreHeldKey}>
@@ -68,7 +73,7 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
         {opener('cancel', 'Cancel run', 'button-secondary')}
       </div>
       {open === 'cancel' && (
-        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(onCancel)} onClose={close} />
+        <CancelPanel effect={opened!.effect} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={() => send(onCancel)} onClose={close} />
       )}
       {open === 'retry' && (
         <RetryPanel
@@ -83,6 +88,27 @@ export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
         <p className={action.uncertain ? 'notice' : 'error-banner'} role="alert">{action.message}</p>
       )}
     </section>
+  );
+}
+
+/** A button that opens a panel. If it's removed while it has focus, move the focus to the run's name. */
+function Opener({ onButton, heading, className, expanded, busy, onClick, children }: {
+  onButton: (button: HTMLButtonElement | null) => void; heading: RefObject<HTMLHeadingElement | null>;
+  className: string; expanded: boolean; busy: boolean; onClick: () => void; children: ReactNode;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const current = button.current;
+    onButton(current);
+    // React runs this before it removes the button, so the button still has focus.
+    return () => {
+      onButton(null);
+      if (current && document.activeElement === current) heading.current?.focus({ preventScroll: true });
+    };
+    // Only when it's added or removed.
+  }, []);
+  return (
+    <button ref={button} className={className} aria-expanded={expanded} aria-disabled={busy} onClick={onClick}>{children}</button>
   );
 }
 
@@ -119,15 +145,15 @@ function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose,
   );
 }
 
-function CancelPanel({ run, busy, blocked, onConfirm, onClose }: {
-  run: JobRun; busy: boolean; blocked: string | null; onConfirm: () => void; onClose: () => void;
+function CancelPanel({ effect, busy, blocked, onConfirm, onClose }: {
+  effect: string; busy: boolean; blocked: string | null; onConfirm: () => void; onClose: () => void;
 }) {
   return (
     <Panel
       title="Cancel this run?" confirm="Yes, cancel run" keep="Keep run" style="button-danger"
       busy={busy} blocked={blocked} onConfirm={onConfirm} onClose={onClose}
     >
-      <p>{cancelEffect(run)} This can’t be undone. A cancelled run can’t be resumed, but its history stays.</p>
+      <p>{effect} This can’t be undone. A cancelled run can’t be resumed, but its history stays.</p>
     </Panel>
   );
 }

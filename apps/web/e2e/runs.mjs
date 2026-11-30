@@ -827,6 +827,67 @@ test('a replaced history closes a retry that was chosen from the old one', { tim
   assert.deepEqual(errors, []);
 });
 
+test('a click never confirms something different from what the panel said when it started', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const queued = data => ({
+    ...interruptedG8(data), events: data.events.slice(0, 1),
+    run: { ...interruptedG8(data).run, state: 'queued', error: null, last_sequence: 1, worker: null },
+  });
+  const { saved } = await serveSaved(page, 'g8', queued);
+  let posts = 0;
+  page.on('request', request => { if (request.method() === 'POST') posts += 1; });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  await opener.click();
+  await page.getByText('This attempt won’t start.', { exact: false }).waitFor();
+  const box = await page.getByRole('button', { name: 'Yes, cancel run' }).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  // The run starts while the button is held down.
+  const started = JSON.parse(await readFile(join(root, 'docs/tasks/evidence/mf-006b/runs/g8.events.jsonl'), 'utf8').then(text => text.split('\n')[1]));
+  saved.events.push(started);
+  Object.assign(saved.run, { state: 'validating', last_sequence: 2, updated_at: '2026-11-30T12:00:00Z' });
+  await state(page).getByText('Running checks', { exact: true }).waitFor();
+  await page.mouse.up();
+  await delay(500);
+  assert.equal(posts, 0);
+  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
+  // Opening it again says what would happen now.
+  await opener.click();
+  await page.getByText('Training stops, and no model is saved.', { exact: false }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('closing the panel during a cancel doesn’t lose the keyboard’s place', { timeout: 60000 }, async t => {
+  const { api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const page = await open(`#/runs/${runId}`, { width: 375, height: 800 });
+  const held = Promise.withResolvers();
+  await page.route('**/cancel', async route => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Yes, cancel run' }).press('Enter');
+  await page.getByText('Cancelling the run…').waitFor();
+  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  assert.equal(await focused(), 'Cancel run');
+  // Another panel can't be opened until it finishes, and page updates don't move the focus.
+  await page.keyboard.press('Enter');
+  await page.getByText(/CPU test step \d+ of 200/).first().waitFor();
+  const steps = await page.locator('.activity > li').count();
+  await until(async () => await page.locator('.activity > li').count() > steps, 'the page to update');
+  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
+  assert.equal(await focused(), 'Cancel run');
+  held.resolve();
+  await state(page).getByText('Cancelled', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await focused(), 'CPU test run');
+  assert.deepEqual(errors, []);
+});
+
 test('an old cancel panel never stops an attempt that it didn’t show', { timeout: 90000 }, async t => {
   const { server, api, open, errors } = await start(t);
   const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });

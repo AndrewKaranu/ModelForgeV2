@@ -17,7 +17,7 @@ export const liveDelay = 2000;
 export const idleDelay = 10000;
 const requestTimeout = 10000;
 const pageSize = 100;
-/** How long to keep loading new activity before a cancel or retry. */
+/** How long the whole check before a cancel or retry can take. */
 const checkTimeLimit = 10000;
 export const runsPerPage = 50;
 
@@ -285,13 +285,14 @@ const done: Reply = { message: null, uncertain: false, result: () => null };
  * last event, so together they're one history. Every change to a run's state or attempt is saved
  * with an event, so the last page shows whether either has changed.
  */
-async function loadSince(client: Client, runId: string, last: RunEvent): Promise<RunEvent[] | null> {
+async function loadSince(
+  client: Client, runId: string, last: RunEvent, signal: AbortSignal,
+): Promise<RunEvent[] | null> {
   const fallback = 'This run’s activity could not be checked.';
   const found = [last];
-  const deadline = Date.now() + checkTimeLimit;
-  while (Date.now() < deadline) {
+  for (;;) {
     const previous = found[found.length - 1];
-    const page = await request(new AbortController().signal, fallback, signal => listRunEvents({
+    const page = await request(signal, fallback, signal => listRunEvents({
       client, signal, path: { run_id: runId }, query: { after: previous.sequence - 1, limit: pageSize },
     }));
     if (!Array.isArray(page.events) || typeof page.has_more !== 'boolean') break;
@@ -301,12 +302,6 @@ async function loadSince(client: Client, runId: string, last: RunEvent): Promise
     found.push(...next);
     if (!page.has_more) return found.slice(1);
     if (!next.length) break;
-    if (Date.now() >= deadline) {
-      throw new RequestFailed({
-        offline: false,
-        message: 'This run’s activity took too long to check. Wait for the page to catch up, then confirm again.',
-      });
-    }
   }
   throw new RequestFailed({ offline: false, message: fallback });
 }
@@ -331,12 +326,15 @@ async function checkFirst(
 ): Promise<Reply | null> {
   const last = shown.events.at(-1);
   const changed = notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
+  // This covers every request. A late answer must not be used either.
+  const limit = AbortSignal.timeout(checkTimeLimit);
   try {
     if (shown.outdated.events || last?.sequence !== confirmed.last_sequence) {
       return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
     }
-    const run = await loadRun(client, confirmed.run_id, new AbortController().signal);
-    const since = await loadSince(client, confirmed.run_id, last);
+    const run = await loadRun(client, confirmed.run_id, limit);
+    const since = await loadSince(client, confirmed.run_id, last, limit);
+    limit.throwIfAborted();
     if (!since || wasReplaced(confirmed, run) || [run, ...since].some(item => item.attempt_id !== confirmed.attempt_id)) {
       return changed;
     }
@@ -346,11 +344,17 @@ async function checkFirst(
     for (const { payload, sequence } of since) {
       // The loaded run must agree with the events that came before it.
       if (sequence === run.last_sequence + 1 && state !== run.state) return changed;
-      if (payload.type === 'state_changed') state = payload.to_state;
+      if (payload.type === 'state_changed') {
+        if (payload.from_state !== state) return changed;
+        state = payload.to_state;
+      }
     }
     if (run.last_sequence === confirmed.last_sequence + since.length && state !== run.state) return changed;
     return check({ ...confirmed, state, last_sequence: confirmed.last_sequence + since.length });
   } catch (error) {
+    if (limit.aborted) {
+      return notDone(`This run took too long to check. Wait for the page to catch up, then confirm again. The ${name} wasn’t sent.`);
+    }
     return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
   }
 }

@@ -1324,12 +1324,12 @@ test('nothing is sent using activity that may be out of date', async t => {
 
 test('the last check needs valid states that agree with the run', async t => {
   const { watchRun } = await setup(t);
-  const attempt = async change => {
+  const attempt = async (change, state = 'interrupted') => {
     const { controller } = gpuController('g8', 20);
     const watcher = watchRun(controller);
     await watcher.idle();
     const confirmed = shown(watcher);
-    controller.move('interrupted', { error: { code: 'runtime_error', message: 'Stopped.', retryable: true } });
+    controller.move(state);
     controller.events = controller.events.with(-1, change(controller.events.at(-1)));
     watcher.expect();
     watcher.polling.cancel(confirmed);
@@ -1340,25 +1340,40 @@ test('the last check needs valid states that agree with the run', async t => {
     assert.deepEqual(posts, [], JSON.stringify(payload));
     assert.match(action.message, /activity could not be checked\. The cancel request wasn’t sent\./, JSON.stringify(payload));
   }
+  // Each change must start from the state before it.
+  for (const from_state of [undefined, 'queued', 'finalizing']) {
+    // Verifying normally allows a cancel, so only the earlier state is wrong here.
+    const result = await attempt(event => ({ ...event, payload: { ...event.payload, from_state } }), 'finalizing');
+    assert.deepEqual(result.posts, [], from_state);
+    assert.match(result.action.message, /^This run has changed/, from_state);
+  }
   // The run is interrupted, but none of its events say so.
   const { posts, action } = await attempt(event => ({ ...event, payload: { type: 'log', stream: 'system', text: 'Text' } }));
   assert.deepEqual(posts, []);
   assert.match(action.message, /^This run has changed/);
 
-  // The same, but another event was added after the run was loaded. It puts the state back.
-  const { controller } = gpuController('g8', 20);
-  const watcher = watchRun(controller);
-  await watcher.idle();
-  const confirmed = shown(watcher);
-  controller.move('interrupted');
-  controller.events = controller.events.with(-1, {
-    ...controller.events.at(-1), payload: { type: 'log', stream: 'system', text: 'Text' },
-  });
-  afterRunCheck(controller, () => controller.move('running'));
-  watcher.expect();
-  watcher.polling.cancel(confirmed);
-  assert.match((await watcher.idle()).action.message, /^This run has changed/);
-  assert.deepEqual(controller.posts, []);
+  // The same, but another event was added after the run was loaded. It's a log line, or puts the state back.
+  for (const later of ['log', 'state_changed']) {
+    const { controller } = gpuController('g8', 20);
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    const confirmed = shown(watcher);
+    const makeLog = () => {
+      controller.events = controller.events.with(-1, {
+        ...controller.events.at(-1), payload: { type: 'log', stream: 'system', text: 'Text' },
+      });
+    };
+    controller.move('interrupted');
+    makeLog();
+    afterRunCheck(controller, () => {
+      controller.move('running');
+      if (later === 'log') makeLog();
+    });
+    watcher.expect();
+    watcher.polling.cancel(confirmed);
+    assert.match((await watcher.idle()).action.message, /^This run has changed/, later);
+    assert.deepEqual(controller.posts, [], later);
+  }
 });
 
 test('any amount of ordinary progress still allows a cancel, within a time limit', async t => {
@@ -1379,21 +1394,58 @@ test('any amount of ordinary progress still allows a cancel, within a time limit
   assert.equal((await watcher.idle()).run.state, 'cancelled');
   assert.equal(controller.posts.length, 1);
 
-  // If it takes too long, nothing is sent.
-  const slow = await start();
-  const now = Date.now;
-  t.after(() => { Date.now = now; });
-  let late = 0;
-  Date.now = () => now() + late;
-  slow.controller.replace(/events\?after=19/, respond => {
-    late = 11000;
-    return respond();
-  });
-  slow.watcher.expect();
-  slow.watcher.polling.cancel(slow.confirmed);
-  const { action } = await slow.watcher.idle();
-  assert.deepEqual(slow.controller.posts, []);
-  assert.equal(action.message, 'This run’s activity took too long to check. Wait for the page to catch up, then confirm again. The cancel request wasn’t sent.');
+  // One time limit covers every request, so nothing is sent if any of them finishes too late.
+  const original = AbortSignal.timeout;
+  t.after(() => { AbortSignal.timeout = original; });
+  for (const late of [/\/runs\/[^/]+$/, /events\?after=19/, /events\?after=2989/]) {
+    const slow = await start();
+    const limit = new AbortController();
+    // The limit for the whole check is set before any request's own limit.
+    AbortSignal.timeout = () => {
+      AbortSignal.timeout = original;
+      return limit.signal;
+    };
+    slow.controller.replace(late, async respond => {
+      const reply = await respond();
+      limit.abort();
+      return reply;
+    });
+    slow.watcher.expect();
+    slow.watcher.polling.cancel(slow.confirmed);
+    const { action } = await slow.watcher.idle();
+    assert.deepEqual(slow.controller.posts, [], String(late));
+    assert.equal(action.message,
+      'This run took too long to check. Wait for the page to catch up, then confirm again. The cancel request wasn’t sent.', String(late));
+  }
+});
+
+test('a request that’s still waiting stops when the whole check runs out of time', async t => {
+  const { watchRun } = await setup(t);
+  const original = AbortSignal.timeout;
+  t.after(() => { AbortSignal.timeout = original; });
+  for (const stuck of [/\/runs\/[^/]+$/, /events/]) {
+    const { controller } = gpuController('g8', 20);
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    const limit = new AbortController();
+    AbortSignal.timeout = () => {
+      AbortSignal.timeout = original;
+      return limit.signal;
+    };
+    let waiting = false;
+    controller.replace(stuck, (_, request) => new Promise((_, reject) => {
+      waiting = true;
+      request.signal.addEventListener('abort', () => reject(request.signal.reason));
+    }));
+    watcher.polling.cancel(shown(watcher));
+    await until(() => waiting);
+    watcher.expect();
+    limit.abort();
+    // Its own limit is 10 seconds, which is longer than `until` waits.
+    await until(() => watcher.updates.at(-1).action?.status !== 'sending');
+    assert.match((await watcher.idle()).action.message, /^This run took too long to check\./, String(stuck));
+    assert.deepEqual(controller.posts, [], String(stuck));
+  }
 });
 
 test('nothing is sent if the history that was shown can’t be checked', async t => {
