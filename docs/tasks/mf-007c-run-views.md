@@ -1,6 +1,6 @@
 # MF-007c Run and model views
 
-Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) is in review. PRs 3 and 4 haven't started, and each needs Andrew's approval.
+Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) is in review. PR 4 hasn't started, and needs Andrew's approval.
 
 Owner/tool: Claude Code
 Reviewer: Codex
@@ -11,6 +11,8 @@ Base commit for PR 1: `4c8d417`
 Branch for PR 1: `mf-007c-pr1-run-views`
 Base commit for PR 2: `58fa4f7`
 Branch for PR 2: `mf-007c-pr2-run-details`
+Base commit for PR 3: `e7534a9`
+Branch for PR 3: `mf-007c-pr3-run-controls`, in the main checkout
 
 ## Outcome
 
@@ -31,11 +33,13 @@ Andrew decided these on 2026-11-29:
 | PR | Work | Status |
 |---|---|---|
 | 1 | Run list, live updates, separate statuses, stages, attempts, the current error and activity | Merged |
-| 2 | Loss chart, settings, checks, checkpoints and the model page | In review |
-| 3 | Training output, cancel and retry | Not approved |
+| 2 | Loss chart, settings, checks, checkpoints and the model page | Merged |
+| 3 | Training output, cancel and retry | In review. Andrew approved it on 2026-11-30. |
 | 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | Not approved. Its GPU session needs separate approval. |
 
 PR 4 can't merge until V1–V7 pass on its final code. Those checks complete issue 14's acceptance criteria.
+
+**PR 3 doesn't include** the start form, output downloads, API changes or GPU work. Like PRs 1 and 2, it adds no dependencies and doesn't change Python code, lockfiles, migrations, generated files, the trainer or MF-006b's evidence.
 
 **PR 2 doesn't include** training output, cancel, retry, the start form, model downloads, API changes or GPU work. Like PR 1, it adds no dependencies and doesn't change lockfiles, migrations, generated files, the trainer or MF-006b's evidence.
 
@@ -134,6 +138,46 @@ These load in the same refresh as the rest of the run. There's no second polling
 ### Changes found in the worktree
 
 After PR 46's last push, uncommitted changes appeared in this worktree. Claude Code didn't write them. They mark old activity as out of date immediately when a restored history has a different attempt at the same or a lower attempt number, even if it has more events. Ordinary retries always increase the attempt number. This fixes the limit noted in PR 1's review. Andrew chose to include them in PR 2. They were reviewed and tested like the rest of this PR, and the deliberate faults cover them.
+
+## How PR 3 works
+
+The API already had routes for cancel, retry and training output, so PR 3 only changes the web app.
+
+### Cancel and retry
+
+Both open a panel below the run's status, and nothing is sent until the user confirms. **Cancel run** is available until a run succeeds, fails or is cancelled, so it includes interrupted runs. **Retry run** is only available for interrupted runs. Neither can be confirmed while the page can't load the run. The panel closes if the run moves to another attempt, or to a state where that action isn't allowed.
+
+[`run-data.ts`](../../apps/web/src/runs/run-data.ts) sends the requests, because it already knows when each copy of the run was requested:
+
+- **One at a time:** nothing else can be sent until the current request has finished. Leaving the page doesn't stop a confirmed request, and its reply can't change another page.
+- **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state. The page never changes the run's state by itself.
+- **Already ended:** the API also returns success for a run that has already succeeded or failed. The page says that the run wasn't cancelled.
+- **Refused or unknown:** a 4xx reply or `training_unavailable` means nothing changed, so the page shows the controller's reason. After a lost reply, an unusable reply or any other server error, the change may still have been saved. The page says so, loads the run and shows what it finds. **It never sends a request again by itself.** The user can try again if the run hasn't changed.
+- **Old pages:** the retry API doesn't say which attempt it follows. Just before it sends a retry, the page loads the run again. It sends nothing unless the run is still interrupted on the attempt that was shown.
+
+### Where a retry starts
+
+[`controls.ts`](../../apps/web/src/runs/controls.ts) lists the run's available checkpoints, newest first, and the beginning. CPU test runs always start from the beginning.
+
+- **Exact start:** the page sends the chosen checkpoint's ID or `beginning`, and never `latest`. The button names the step.
+- **Suggestion:** it's the same start as `latest` would use: the current attempt's newest available checkpoint, or else where that attempt started. A checkpoint from an attempt the user skipped is never suggested. If the attempt's starting checkpoint was removed, nothing is suggested.
+- **Refused checkpoints:** if the last attempt to try the suggested checkpoint was refused, the user has to choose. This is what happened in G8, where `latest` would have used the same damaged checkpoint again. The checkpoint is marked but can still be chosen, because the problem may have been fixed, or only the worker's copy was damaged. `checkpoint_invalid` can also mean that saving a new checkpoint failed. A checkpoint is therefore only marked if the attempt recorded no measurements. The mark is removed after a later attempt trains from it.
+- **No silent changes:** a start can only be confirmed when the loaded events, attempts and checkpoints all match the run. The suggestion is chosen once. If that checkpoint is then removed, the user has to choose again. After every reply, the attempts and checkpoints load again, because removing files adds no event.
+- **What's removed:** the panel says that a new attempt's checkpoints can replace older ones, even from later steps. The limit applies to the whole run, and counts the most recently saved.
+- **A worker that's still stopping:** the run can still be retried. The panel says that the new attempt will wait.
+
+### Training output
+
+`#/runs/{run_id}/output` shows one attempt's raw output. CPU test runs have no Output tab.
+
+- **Private until opened:** a warning says that it can include dataset text and local file paths. Nothing is requested until the user chooses **Show training output**. Hiding it, changing tabs or attempts, leaving the page, or a replaced history removes the text and stops the requests. It must then be opened again. It's only kept in memory.
+- **Loading:** [`output.ts`](../../apps/web/src/runs/output.ts) continues from `next_offset`, which counts bytes. Each page must match the run, attempt and offset. It stops when `complete` is true. It loads large pages without waiting, but waits after a page smaller than 32 KiB, so a busy worker can't cause constant requests. If a request fails, the text stays, and the page shows the problem and when the text was loaded. `output_not_found` says whether the attempt could still produce output.
+- **Plain text:** control codes are removed, even when a page ends partway through one. An unfinished title or link code ends at the end of its line, so it can't hide the rest. A carriage return starts a new line, so every progress update is kept on its own line. HTML is shown as text.
+- **Long output:** the page keeps the last 500,000 characters and says when earlier output isn't shown. It follows new output unless the user has scrolled up.
+
+### Accessibility
+
+Opening a panel moves the focus to its heading. Escape or the second button closes it and returns the focus to the button that opened it. If that button is gone, such as after cancelling, the focus moves to the run's name. The confirm button keeps the focus while it's sending. Progress and problems are announced and appear below the panel, next to the button. New training output isn't announced, but the output box can be scrolled with the keyboard.
 
 ## Ideas and sources
 
@@ -287,6 +331,56 @@ I used the read-only preview with the 13 examples and nine real MF-006b runs. I 
 ### Next action
 
 Codex reviews PR 2. PR 3 needs Andrew's approval before it starts.
+
+## PR 3 verification
+
+I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none of PR 3's changes to the web app, and PR 3 doesn't change any Python code.
+
+| Check | Result |
+|---|---|
+| Python suite | 436 tests pass |
+| Typecheck and build | Pass |
+| Node tests | 84 pass |
+| Browser tests (Chromium) | 38 pass. No workers were left running. |
+| Schema exports and client generation | Both schemas and all 32 client files are identical |
+| Deliberate faults | 58 of 58 caught, after fixing the gaps below |
+
+Client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
+
+### What the new tests cover
+
+- **Retry choices** (`controls.test.mjs`): which states allow each action, G8 before and after its checkpoint was refused, skipped and removed checkpoints, and which failures count as a refused checkpoint. The real retry panel is also rendered to HTML.
+- **Cancel and retry** (`run-data.test.mjs`): the fake controller now follows the real rules for both. Tests cover an old refresh that finishes after the reply, double clicks, runs that had already ended, lost and unusable replies, an unreachable controller, refusals, old pages, leaving the page, late replies, and when a start can be confirmed.
+- **Output** (`output.test.mjs`): control codes split at every position, byte positions, long output, busy workers, missing, failed and wrong pages, hiding during a request, and the hidden first view.
+- **Browser** (`e2e/runs.mjs`):
+  1. Cancelling a real CPU run with the keyboard. Nothing is sent before it's confirmed, two presses send one request, and the focus is never lost.
+  2. A real retry that's saved but loses its reply. Only one attempt starts. A page that still shows an older attempt sends nothing.
+  3. G8's saved data. The chosen checkpoint is removed while the details reload. Nothing can be confirmed, and nothing replaces it.
+  4. The real supervisor with stand-in stages. The newest checkpoint is damaged and refused, as in G8, and the user chooses an earlier one. Both requests and both saved starting checkpoints are checked. Output continues after a forced controller stop and matches the API. It's hidden again after changing attempts or tabs, HTML is plain text, and only the opened attempts' output is requested. Nothing is stored in the browser.
+
+### Deliberate faults
+
+I made the faults one at a time in a separate copy. The unchanged code passed before and after. The first run had 57 faults. It caught 47 and missed 10:
+
+- **Two changed code that did nothing:** faster checks while waiting for a result, and clearing a pending reply when the run goes missing. I removed both lines, so these faults no longer apply.
+- **Eight were test gaps:** an old refresh counted as a new one, a 200 reply that can't be read counted as refused, a retry wasn't checked for a cancelled run, a closed page could send a request, a start could be confirmed while details were loading (two faults), control codes split between pages, and the note about earlier output disappeared. The first test for an old refresh could never fail. I fixed or added tests for all eight.
+
+I then ran those eight again, with three new faults for the browser tests. Ten were caught. The 200 reply was still missed, because my fake reply had no `Content-Type`, so the client didn't read it as JSON. I fixed that in both tests that used it, and the fault was caught. The other 47 weren't run again. After they were caught, the only changes to app code were a wrapped line and the two removed lines.
+
+### Checks by hand
+
+I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a failed retry, the cancel panel and example output. A script found no visible text below 4.5:1 and no sideways scrolling, and there were no unexpected console errors. The tests also check the retry panel for sideways scrolling at 768, 375 and 320 px. I found two problems and fixed both. The retry error appeared above the panel, away from the button on a phone. The Output tab was cut off at 375 px, so the tabs now wrap. I checked the first fix again on the 375 px screenshot, but didn't look at the wrapped tabs.
+
+### Limits
+
+- **Retry timing:** the API doesn't check which attempt a retry follows. The page checks just before sending, but another tab could still retry in between, and that attempt could be interrupted before this retry arrives. A request that timed out could also arrive late. The controller refuses it unless the run is interrupted again. Closing this gap needs an API change, such as an expected attempt ID. PR 3 doesn't change the API.
+- **GPU:** nothing in PR 3 has run on a GPU. V1–V7 are in PR 4.
+- **Output:** the page has to read all of the output to reach the end, so very long output takes longer to open. I tested about 2 MB. While output over 500,000 characters is still growing, text can move if the user has scrolled up. If only an output file is replaced, the page can't tell. A replaced run history hides the output.
+- **Browsers:** Safari, Firefox, Windows and real screen readers haven't been tested.
+
+### Next action
+
+Codex reviews PR 3. Andrew then reviews it before it's merged. PR 4 needs Andrew's approval before it starts.
 
 ## Review
 

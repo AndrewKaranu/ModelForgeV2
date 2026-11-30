@@ -1,0 +1,184 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
+import type { JobRun, RetryRunRequest } from '../api/generated/runs';
+import { beginning, cancelEffect, canCancel, canRetry, retryRequest, startOptions } from './controls';
+import type { StartOption } from './controls';
+import type { RunAction, RunSnapshot } from './run-data';
+import { Time } from './status';
+
+type Kind = RunAction['kind'];
+
+const progressText: Record<Kind, string> = { cancel: 'Cancelling the run…', retry: 'Starting a new attempt…' };
+
+/** Cancel or retry the run. Both need a second step, and neither is ever sent automatically. */
+export function RunControls({ run, snapshot, heading, onCancel, onRetry }: {
+  run: JobRun; snapshot: RunSnapshot; heading: RefObject<HTMLHeadingElement | null>;
+  onCancel: () => void; onRetry: (attemptId: string, start: RetryRunRequest) => void;
+}) {
+  const [opened, setOpened] = useState<{ kind: Kind; attemptId: string } | null>(null);
+  const openers = useRef<Partial<Record<Kind, HTMLButtonElement | null>>>({});
+  const { action } = snapshot;
+  const busy = action !== null && action.status !== 'finished';
+  const allowed = { cancel: canCancel(run), retry: canRetry(run) };
+  // It closes if the run moves on, such as after a change in another tab.
+  const open = opened && opened.attemptId === run.attempt_id && allowed[opened.kind] ? opened.kind : null;
+
+  const previous = useRef<Kind | null>(null);
+  useEffect(() => {
+    const closed = previous.current;
+    previous.current = open;
+    // Closing removes the focused button. Don't move focus if it's already somewhere else.
+    if (closed && !open && document.activeElement === document.body) {
+      (openers.current[closed] ?? heading.current)?.focus({ preventScroll: true });
+    }
+  }, [open, heading]);
+
+  if (!allowed.cancel && !allowed.retry && !action) return null;
+  const toggle = (kind: Kind) => setOpened(open === kind ? null : { kind, attemptId: run.attempt_id });
+  const close = () => setOpened(null);
+  const opener = (kind: Kind, label: string, style: string) => allowed[kind] && (
+    <button
+      ref={button => { openers.current[kind] = button; }}
+      className={`button ${style}`} aria-expanded={open === kind} onClick={() => toggle(kind)}
+    >{label}</button>
+  );
+  return (
+    <section className="run-controls" aria-label="Run controls">
+      <div className="run-controls-buttons">
+        {opener('retry', 'Retry run', 'button-primary')}
+        {opener('cancel', 'Cancel run', 'button-secondary')}
+      </div>
+      {open === 'cancel' && (
+        <CancelPanel run={run} busy={busy} blocked={connectionProblem(snapshot)} onConfirm={onCancel} onClose={close} />
+      )}
+      {open === 'retry' && (
+        <RetryPanel key={run.attempt_id} run={run} snapshot={snapshot} busy={busy} onConfirm={onRetry} onClose={close} />
+      )}
+      {/* These are next to the button that was pressed, so they're visible on a small screen. */}
+      <p className="control-progress" role="status">{busy ? action.message ?? progressText[action.kind] : ''}</p>
+      {action?.status === 'finished' && <p className="error-banner" role="alert">{action.message}</p>}
+    </section>
+  );
+}
+
+const connectionProblem = ({ problem }: RunSnapshot) => (
+  problem ? 'You can continue once the page has loaded the run again.' : null);
+
+/** A step that needs confirming. `blocked` says why it can't be confirmed yet. */
+function Panel({ title, confirm, style, busy, blocked, keep, onConfirm, onClose, children }: {
+  title: string; confirm: string; style: string; busy: boolean; blocked: string | null; keep: string;
+  onConfirm: () => void; onClose: () => void; children: ReactNode;
+}) {
+  const id = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <section
+      className="panel control-panel" aria-labelledby={id}
+      onKeyDown={event => { if (event.key === 'Escape') onClose(); }}
+    >
+      <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+      {children}
+      {blocked && <p className="notice" id={`${id}-blocked`}>{blocked}</p>}
+      <div className="run-controls-buttons">
+        {/* A disabled button would lose keyboard focus, so this one stays focusable and does nothing. */}
+        <button
+          className={`button ${style}`} aria-disabled={busy || blocked !== null}
+          aria-describedby={blocked ? `${id}-blocked` : undefined}
+          onClick={() => { if (!busy && blocked === null) onConfirm(); }}
+        >{confirm}</button>
+        <button className="button button-secondary" onClick={onClose}>{keep}</button>
+      </div>
+    </section>
+  );
+}
+
+function CancelPanel({ run, busy, blocked, onConfirm, onClose }: {
+  run: JobRun; busy: boolean; blocked: string | null; onConfirm: () => void; onClose: () => void;
+}) {
+  return (
+    <Panel
+      title="Cancel this run?" confirm="Yes, cancel run" keep="Keep run" style="button-danger"
+      busy={busy} blocked={blocked} onConfirm={onConfirm} onClose={onClose}
+    >
+      <p>{cancelEffect(run)} This can’t be undone. A cancelled run can’t be resumed, but its history stays.</p>
+    </Panel>
+  );
+}
+
+export function RetryPanel({ run, snapshot, busy, onConfirm, onClose }: {
+  run: JobRun; snapshot: RunSnapshot; busy: boolean;
+  onConfirm: (attemptId: string, start: RetryRunRequest) => void; onClose: () => void;
+}) {
+  const name = useId();
+  const { attempts, checkpoints, events, detailsReady } = snapshot;
+  const { options, suggested, reason } = startOptions(run, attempts, checkpoints, events);
+  // Undefined until the suggestion is known. After that, only the user changes it, so the starting
+  // point can't change just before they confirm it.
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  if (chosen === undefined && detailsReady) setChosen(suggested);
+  const start = options.find(option => option.id === chosen);
+  const removed = detailsReady && typeof chosen === 'string' && !start;
+
+  const blocked = connectionProblem(snapshot)
+    ?? (!detailsReady ? 'Loading the latest attempts and checkpoints…'
+      : removed ? 'The checkpoint you chose is no longer available. Choose where to start.'
+      : !start ? `${reason ? `${reason} ` : ''}Choose where to start.`
+      : null);
+  const attempt = `Start attempt ${run.attempt_number + 1}`;
+  return (
+    <Panel
+      title="Retry this run" keep="Close" style="button-primary" busy={busy} blocked={blocked} onClose={onClose}
+      confirm={!start ? attempt : start.id === beginning ? `${attempt} from the beginning` : `${attempt} from step ${start.step}`}
+      onConfirm={() => { if (start) onConfirm(run.attempt_id, retryRequest(start.id)); }}
+    >
+      <p>This starts a new attempt in the same run, with the same request. Earlier attempts stay in its history.</p>
+      {run.worker_active && <p>The previous worker is still stopping. The new attempt waits until it has stopped.</p>}
+      {run.kind === 'cpu_test' ? <p>CPU test runs always start from the beginning.</p> : chosen !== undefined && (
+        <>
+          <fieldset className="start-options" disabled={busy}>
+            <legend>Start from</legend>
+            {options.map(option => (
+              <label key={option.id}>
+                <input
+                  type="radio" name={name} value={option.id} checked={option.id === chosen}
+                  onChange={() => setChosen(option.id)}
+                />
+                <StartDetails option={option} suggested={option.id === suggested} />
+              </label>
+            ))}
+          </fieldset>
+          {options.length > 1 && (
+            <p>
+              A run keeps only its most recently saved checkpoints. As the new attempt saves more, older ones are
+              removed, even if they’re from later steps.
+            </p>
+          )}
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function StartDetails({ option, suggested }: { option: StartOption; suggested: boolean }) {
+  if (option.id === beginning) {
+    return (
+      <span>
+        <strong>The beginning{suggested && ' (suggested)'}</strong>
+        <small>Trains every step again</small>
+      </span>
+    );
+  }
+  return (
+    <span>
+      <strong>Step {option.step}{suggested && ' (suggested)'}</strong>
+      <small>
+        {option.attempt === null ? 'Unknown attempt' : `Attempt ${option.attempt}`}
+        {option.savedAt && <> · Saved <Time at={option.savedAt} /></>}
+      </small>
+      {option.refusedBy !== null && (
+        <small className="start-refused">Attempt {option.refusedBy} couldn’t start from this checkpoint</small>
+      )}
+    </span>
+  );
+}

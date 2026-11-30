@@ -1,0 +1,96 @@
+import type { JobRun, RetryRunRequest, RunAttempt, RunCheckpoint, RunEvent } from '../api/generated/runs';
+import { hasEnded, stateChanges } from './run-ui';
+
+/** An interrupted run hasn't finished, so it can still be cancelled. */
+export function canCancel(run: JobRun) {
+  return !hasEnded(run) || run.state === 'interrupted';
+}
+
+export function canRetry(run: JobRun) {
+  return run.state === 'interrupted';
+}
+
+export function cancelEffect(run: JobRun) {
+  switch (run.state) {
+    case 'queued': return 'This attempt won’t start.';
+    case 'interrupted': return 'You won’t be able to retry it.';
+    default: return run.kind === 'sft' ? 'Training stops, and no model is saved.' : 'The test stops, and no result is saved.';
+  }
+}
+
+// ==================== Where a retry starts ====================
+
+/** Stands for step 0 among checkpoint IDs, which are never blank. */
+export const beginning = '';
+
+export type StartOption = {
+  /** A checkpoint ID, or `beginning`. */
+  id: string;
+  step: number;
+  /** The attempt that saved it, if it's known. */
+  attempt: number | null;
+  savedAt: string | null;
+  /** The latest attempt that couldn't start from it, unless a later one could. */
+  refusedBy: number | null;
+};
+
+export type StartOptions = {
+  options: StartOption[];
+  /** Null means that the user has to choose. `reason` says why. */
+  suggested: string | null;
+  reason: string | null;
+};
+
+/**
+ * Which attempt last failed to start from each checkpoint. `checkpoint_invalid` can also mean that
+ * saving a new checkpoint failed, so an attempt that trained any steps didn't refuse its starting one.
+ */
+function refusals(attempts: RunAttempt[], events: RunEvent[]) {
+  const trained = new Set(events.flatMap(event => (event.payload.type === 'metric' ? [event.attempt_id] : [])));
+  const refused = new Map<string, number>();
+  for (const { attempt_id, number, start_checkpoint_id: start } of attempts) {
+    if (!start) continue;
+    const error = stateChanges(events, attempt_id).filter(change => change.to_state === 'interrupted').at(-1)?.error;
+    if (trained.has(attempt_id)) refused.delete(start);
+    else if (error?.code === 'checkpoint_invalid' || error?.code === 'checkpoint_incompatible') refused.set(start, number);
+  }
+  return refused;
+}
+
+/**
+ * Where a new attempt can start. The suggestion matches the controller's `latest`, except that it
+ * never suggests a checkpoint that was refused. `attempts` must be oldest first, and `checkpoints`
+ * newest first, as they are in a snapshot.
+ */
+export function startOptions(
+  run: JobRun, attempts: RunAttempt[], checkpoints: RunCheckpoint[], events: RunEvent[],
+): StartOptions {
+  const start: StartOption = { id: beginning, step: 0, attempt: null, savedAt: null, refusedBy: null };
+  if (run.kind === 'cpu_test') return { options: [start], suggested: beginning, reason: null };
+
+  const numbers = new Map(attempts.map(attempt => [attempt.attempt_id, attempt.number]));
+  const refused = refusals(attempts, events);
+  const available = checkpoints.filter(checkpoint => checkpoint.available);
+  const options = [...available.map(checkpoint => ({
+    id: checkpoint.checkpoint_id, step: checkpoint.global_step, attempt: numbers.get(checkpoint.attempt_id) ?? null,
+    savedAt: checkpoint.created_at, refusedBy: refused.get(checkpoint.checkpoint_id) ?? null,
+  })), start];
+
+  const current = attempts.find(attempt => attempt.attempt_id === run.attempt_id);
+  if (!current) return { options, suggested: null, reason: null };
+  const id = available.find(checkpoint => checkpoint.attempt_id === run.attempt_id)?.checkpoint_id
+    ?? current.start_checkpoint_id ?? beginning;
+  const option = options.find(item => item.id === id);
+  if (!option) {
+    return { options, suggested: null, reason: `The checkpoint that attempt ${current.number} started from was removed.` };
+  }
+  if (option.refusedBy !== null) {
+    return { options, suggested: null, reason: `Attempt ${option.refusedBy} couldn’t start from the step ${option.step} checkpoint.` };
+  }
+  return { options, suggested: id, reason: null };
+}
+
+/** Always name the exact starting point. `latest` could start somewhere the user didn't see. */
+export function retryRequest(id: string): RetryRunRequest {
+  return id === beginning ? { start_from: 'beginning' } : { start_from: 'checkpoint', checkpoint_id: id };
+}

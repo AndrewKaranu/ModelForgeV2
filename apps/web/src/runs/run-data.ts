@@ -1,35 +1,45 @@
 import {
-  getRun, getRunArtifact, getRunAttemptPreflight, listRunAttempts, listRunCheckpoints, listRunEvents, listRuns,
+  cancelRun, getRun, getRunArtifact, getRunAttemptPreflight, listRunAttempts, listRunCheckpoints, listRunEvents,
+  listRuns, retryRun,
 } from '../api/generated/runs';
 import type {
-  GetRunArtifactResponse, JobRun, PreflightReport, RunAttempt, RunCheckpoint, RunEvent,
+  GetRunArtifactResponse, JobRun, PreflightReport, RetryRunRequest, RunAttempt, RunCheckpoint, RunEvent,
 } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { pause, startPolling } from '../polling';
 import type { Polling, Wait } from '../polling';
 import { connectionLost, errorCode, requestError } from '../requests';
 import type { FailedRequest } from '../requests';
-import { isLive } from './run-ui';
+import { isLive, stateStatus } from './run-ui';
 
-const liveDelay = 2000;
-const idleDelay = 10000;
+export const liveDelay = 2000;
+export const idleDelay = 10000;
 const requestTimeout = 10000;
 const pageSize = 100;
 export const runsPerPage = 50;
 
 export type Problem = { offline: boolean; message: string };
 
-class RequestFailed extends Error {
-  constructor(readonly problem: Problem, readonly code: string | null = null) {
+export class RequestFailed extends Error {
+  constructor(
+    readonly problem: Problem, readonly code: string | null = null,
+    /** The controller definitely did nothing. After any other failure, a change may still have been made. */
+    readonly refused = false,
+  ) {
     super(problem.message);
   }
+}
+
+function wasRefused({ response }: FailedRequest, code: string | null) {
+  // Other server errors can happen after the change was saved.
+  return response !== undefined && !response.ok && (response.status < 500 || code === 'training_unavailable');
 }
 
 /**
  * Send one request with a time limit. Any failure becomes a RequestFailed with a message that's
  * safe to show. Once stopped, it sends nothing else, even if an earlier response arrives late.
  */
-async function request<Data>(
+export async function request<Data>(
   signal: AbortSignal, fallback: string,
   send: (signal: AbortSignal) => Promise<FailedRequest & { data?: Data }>,
 ): Promise<Data> {
@@ -41,12 +51,13 @@ async function request<Data>(
     throw new RequestFailed({ offline: false, message: fallback });
   }
   if (result.data !== undefined) return result.data;
+  const code = errorCode(result);
   throw new RequestFailed(
-    { offline: connectionLost(result), message: requestError(result, fallback) }, errorCode(result),
+    { offline: connectionLost(result), message: requestError(result, fallback) }, code, wasRefused(result, code),
   );
 }
 
-function problemFrom(error: unknown, fallback: string): Problem {
+export function problemFrom(error: unknown, fallback: string): Problem {
   return error instanceof RequestFailed ? error.problem : { offline: false, message: fallback };
 }
 
@@ -124,6 +135,13 @@ export type RunSnapshot = {
   attemptsLoaded: boolean;
   /** Newest first. */
   checkpoints: RunCheckpoint[];
+  checkpointsLoaded: boolean;
+  /** The events, attempts and checkpoints all match the loaded run, so it's safe to choose where a retry starts. */
+  detailsReady: boolean;
+  /** Increases when the history was replaced. Anything loaded separately must then be loaded again. */
+  history: number;
+  /** The latest cancel or retry, until it has worked or no longer applies. */
+  action: RunAction | null;
   /** Each attempt's full preflight report, once its checks have finished. Event payloads can be shortened. */
   reports: Partial<Record<string, PreflightReport>>;
   /** The current attempt's model or CPU test result. */
@@ -132,13 +150,29 @@ export type RunSnapshot = {
   outdated: Partial<Record<Part, Problem>>;
 };
 
+export type RunAction = {
+  kind: 'cancel' | 'retry';
+  /** It's only finished once a request that started after the reply, or after losing it, has loaded the run. */
+  status: 'sending' | 'checking' | 'finished';
+  message: string | null;
+};
+
+export type RunWatcher = Polling & {
+  cancel: () => void;
+  /** Start a new attempt, but only if the run is still interrupted on this one. */
+  retry: (attemptId: string, start: RetryRunRequest) => void;
+};
+
+/** What to say until the run has been loaded again, and then what the loaded run shows. Null means that it worked. */
+type Reply = { message: string | null; result: (run: JobRun) => string | null };
+
 export type RunArtifact = GetRunArtifactResponse;
 type Part = 'events' | 'attempts' | 'checkpoints' | 'reports' | 'artifact';
 
 export const emptyRun: RunSnapshot = {
   run: null, missing: false, loadedAt: null, problem: null,
-  events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], reports: {}, artifact: null,
-  outdated: {},
+  events: [], eventsLoaded: false, attempts: [], attemptsLoaded: false, checkpoints: [], checkpointsLoaded: false,
+  detailsReady: false, history: 0, action: null, reports: {}, artifact: null, outdated: {},
 };
 
 /** The history doesn't belong to this run, isn't in order, or doesn't continue from the events already loaded. */
@@ -155,12 +189,67 @@ function wasReplaced(before: JobRun, after: JobRun) {
     after.attempt_id !== before.attempt_id || after.state !== before.state || after.updated_at !== before.updated_at));
 }
 
+const replyLost = 'The controller’s reply was lost, so this may have worked. Checking the run…';
+
+/** A request that certainly changed nothing. */
+const notDone = (message: string): Reply => ({ message, result: () => message });
+
+async function sendCancel(client: Client, runId: string): Promise<Reply> {
+  const fallback = 'The run couldn’t be cancelled.';
+  const ended = (run: JobRun) => `This run had already ended, so it wasn’t cancelled. Its state is “${stateStatus(run.state, run.kind).label}”.`;
+  try {
+    // This isn't stopped when the user leaves the page, because they already confirmed it.
+    const reply = await request(new AbortController().signal, fallback, signal => (
+      cancelRun({ client, signal, path: { run_id: runId } })
+    ));
+    if (reply.run_id !== runId) throw new RequestFailed({ offline: false, message: fallback });
+    return { message: null, result: () => (reply.state === 'cancelled' ? null : ended(reply)) };
+  } catch (error) {
+    if (error instanceof RequestFailed && error.refused) return notDone(error.message);
+    return {
+      message: replyLost,
+      result: run => (run.state === 'cancelled' ? null : run.state === 'succeeded' || run.state === 'failed' ? ended(run)
+        : 'The run hasn’t been cancelled. The request may not have arrived, so you can try again.'),
+    };
+  }
+}
+
+async function sendRetry(client: Client, runId: string, attemptId: string, start: RetryRunRequest): Promise<Reply> {
+  const path = { run_id: runId };
+  const { signal: keepGoing } = new AbortController();
+  // A retry doesn't say which attempt it follows. Check just before sending it, so that an old page
+  // can't start another attempt after one that it hasn't shown.
+  try {
+    const run = await request(keepGoing, 'This run could not be loaded.', signal => getRun({ client, signal, path }));
+    if (run.run_id !== runId) throw new RequestFailed({ offline: false, message: 'This run could not be loaded.' });
+    if (run.state !== 'interrupted' || run.attempt_id !== attemptId) {
+      return notDone('This run has changed, so the retry wasn’t sent. Check its current state first.');
+    }
+  } catch (error) {
+    return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The retry wasn’t sent.`);
+  }
+  const fallback = 'The run couldn’t be retried.';
+  try {
+    const reply = await request(keepGoing, fallback, signal => retryRun({ client, signal, path, body: start }));
+    if (reply.run_id !== runId || reply.attempt_id === attemptId) throw new RequestFailed({ offline: false, message: fallback });
+    return { message: null, result: () => null };
+  } catch (error) {
+    if (error instanceof RequestFailed && error.refused) return notDone(error.message);
+    // Never send it again automatically. If the first one worked, that could start two attempts.
+    return {
+      message: replyLost,
+      result: run => (run.attempt_id !== attemptId ? null
+        : 'A new attempt hasn’t started. The request may not have arrived, so you can try again.'),
+    };
+  }
+}
+
 const changesDetails = new Set<RunEvent['payload']['type']>(['state_changed', 'attempt_pinned', 'checkpoint_saved']);
 
 /** Keep one run up to date until stopped. It reports nothing after that, even if a request finishes late. */
 export function watchRun(
   client: Client, runId: string, onChange: (snapshot: RunSnapshot) => void, wait: Wait = pause,
-): Polling {
+): RunWatcher {
   const path = { run_id: runId };
   let snapshot = emptyRun;
   // These stay true until they load, even if nothing else changes.
@@ -169,6 +258,44 @@ export function watchRun(
   let reloadEvents = false;
   // Reports and artifacts never change once saved, so each one is loaded once.
   let loadedArtifact: string | null = null;
+  // Counts requests for the run. A request that started before a reply can't show what the reply changed.
+  let runRequests = 0;
+  let unchecked: { after: number; reply: Reply } | null = null;
+  let stopped = false;
+
+  function setAction(action: RunAction | null) {
+    if (stopped) return;
+    snapshot = { ...snapshot, action };
+    onChange(snapshot);
+  }
+
+  async function act(kind: RunAction['kind'], send: () => Promise<Reply>) {
+    if (stopped || (snapshot.action && snapshot.action.status !== 'finished')) return;
+    const sending: RunAction = { kind, status: 'sending', message: null };
+    setAction(sending);
+    const reply = await send();
+    // If the run went missing, this was removed. A late reply must not finish another action.
+    if (snapshot.action !== sending) return;
+    unchecked = { after: runRequests, reply };
+    setAction({ kind, status: 'checking', message: reply.message });
+    polling.wake();
+  }
+
+  /** The action to show with a newly loaded run. `number` is that request's place in `runRequests`. */
+  function actionWith(run: JobRun, number: number): RunAction | null {
+    const { action, run: previous } = snapshot;
+    if (!action || action.status === 'sending') return action;
+    if (action.status === 'finished') {
+      // A message about an earlier state doesn't apply to this one.
+      return previous && (run.attempt_id !== previous.attempt_id || run.state !== previous.state) ? null : action;
+    }
+    if (!unchecked || number <= unchecked.after) return action;
+    const message = unchecked.reply.result(run);
+    unchecked = null;
+    // A refused retry can mean that a checkpoint was removed without any new events.
+    attemptsDue = checkpointsDue = true;
+    return message === null ? null : { ...action, status: 'finished', message };
+  }
 
   async function refresh(signal: AbortSignal) {
     const publish = (change: Partial<RunSnapshot>) => {
@@ -186,7 +313,10 @@ export function watchRun(
       const problem = { offline: false, message: 'This run’s history changed. Loading it again.' };
       reloadEvents = attemptsDue = checkpointsDue = true;
       loadedArtifact = null;
-      return { outdated: { events: problem, attempts: problem, checkpoints: problem, reports: problem, artifact: problem } };
+      return {
+        history: snapshot.history + 1, detailsReady: false,
+        outdated: { events: problem, attempts: problem, checkpoints: problem, reports: problem, artifact: problem },
+      };
     };
 
     /** Load the events after a known one, up to `last`. Report each page only after checking it. */
@@ -276,7 +406,7 @@ export function watchRun(
         }, checkpoint => checkpoint.checkpoint_id);
         if (checkpoints.some(checkpoint => checkpoint.run_id !== runId)) throw new WrongHistory();
         checkpointsDue = false;
-        publish({ checkpoints, ...setOutdated('checkpoints') });
+        publish({ checkpoints, checkpointsLoaded: true, ...setOutdated('checkpoints') });
       } catch (error) {
         publish(setOutdated('checkpoints', problemFrom(error, fallback)));
       }
@@ -324,6 +454,7 @@ export function watchRun(
     }
 
     const fallback = 'This run could not be loaded.';
+    const number = runRequests += 1;
     let run: JobRun;
     try {
       run = await request(signal, fallback, signal => getRun({ client, signal, path }));
@@ -347,20 +478,33 @@ export function watchRun(
     if (previous && (run.attempt_id !== previous.attempt_id || run.worker_active !== previous.worker_active)) {
       attemptsDue = checkpointsDue = true;
     }
+    const action = actionWith(run, number);
     publish({
-      run, missing: false, loadedAt: Date.now(), problem: null,
+      run, missing: false, loadedAt: Date.now(), problem: null, action,
+      detailsReady: snapshot.detailsReady && !attemptsDue && !checkpointsDue && run.last_sequence === previous?.last_sequence,
       ...(previous && wasReplaced(previous, run) ? startReload() : {}),
     });
     await loadEvents(run.last_sequence);
     if (attemptsDue && !signal.aborted) await loadAttempts();
     if (checkpointsDue && !signal.aborted) await loadCheckpoints();
+    const ready = !reloadEvents && !attemptsDue && !checkpointsDue && snapshot.events.length === run.last_sequence;
+    if (ready !== snapshot.detailsReady) publish({ detailsReady: ready });
     if (!reloadEvents && !signal.aborted) await loadReports();
     if (!signal.aborted) await loadArtifact(run);
   }
 
-  return startPolling(refresh, () => {
+  const polling = startPolling(refresh, () => {
     if (snapshot.missing) return idleDelay;
     const unfinished = !snapshot.run || snapshot.problem || Object.keys(snapshot.outdated).length;
     return unfinished || (snapshot.run && isLive(snapshot.run)) ? liveDelay : idleDelay;
   }, wait);
+  return {
+    ...polling,
+    stop: () => {
+      stopped = true;
+      polling.stop();
+    },
+    cancel: () => void act('cancel', () => sendCancel(client, runId)),
+    retry: (attemptId, start) => void act('retry', () => sendRetry(client, runId, attemptId, start)),
+  };
 }

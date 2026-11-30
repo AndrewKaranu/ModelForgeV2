@@ -2,7 +2,7 @@ import type { JobRun, RunAttempt, RunEvent } from '../api/generated/runs';
 
 export type RunState = JobRun['state'];
 export type Tone = 'good' | 'active' | 'warning' | 'bad' | 'neutral';
-export const runTabs = ['overview', 'settings', 'checkpoints', 'model'] as const;
+export const runTabs = ['overview', 'settings', 'checkpoints', 'model', 'output'] as const;
 export type RunTab = typeof runTabs[number];
 export type RunRoute = { page: 'list' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
 

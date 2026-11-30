@@ -79,6 +79,21 @@ async function submit(api, key, request) {
   });
 }
 
+/** Import and save a small dataset, and return its reference. */
+async function publishDataset(api) {
+  const content = await readFile(join(root, 'runtimes/unsloth/fixtures/spike-validation.messages.jsonl'));
+  const body = new FormData();
+  body.set('file', new Blob([content]), 'train.jsonl');
+  body.set('format_hint', 'messages_jsonl');
+  const { import_id: importId } = await api('/datasets/imports', { method: 'POST', body });
+  await until(async () => (await api(`/datasets/imports/${importId}`)).state === 'ready', 'the import');
+  const { dataset_id, version_id } = await api(`/datasets/imports/${importId}/publish`, {
+    method: 'POST', body: JSON.stringify({ name: 'Training' }),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'publish' },
+  });
+  return api(`/datasets/${dataset_id}/versions/${version_id}/ref`);
+}
+
 async function allEvents(api, runId) {
   const events = [];
   let page;
@@ -210,7 +225,7 @@ test('every example run shows its training state and worker separately, at every
   }
 
   // Pages that don't exist never show another run.
-  for (const path of ['new', 'run_e/output', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
+  for (const path of ['new', 'run_e/output/x', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
     await page.goto(`${origin}/#/runs/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
     assert.equal(await page.locator('.run-summary').count(), 0, path);
@@ -310,7 +325,7 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   await page.reload();
   await page.getByRole('heading', { name: 'Model' }).waitFor();
   assert.equal(page.url(), `${origin}/#/runs/${runId}/model`);
-  for (const path of ['output', 'overview', 'Model']) {
+  for (const path of ['outputs', 'overview', 'Model']) {
     await page.goto(`${origin}/#/runs/${runId}/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
   }
@@ -523,17 +538,7 @@ test('training that continues without its controller is shown correctly', { time
   await writeFile(join(control, 'plan.json'), JSON.stringify({
     train: { steps: 6, save_every: 2, wait_at: 3, print: `${privateText}\n` },
   }));
-  const content = await readFile(join(root, 'runtimes/unsloth/fixtures/spike-validation.messages.jsonl'));
-  const body = new FormData();
-  body.set('file', new Blob([content]), 'train.jsonl');
-  body.set('format_hint', 'messages_jsonl');
-  const { import_id: importId } = await api('/datasets/imports', { method: 'POST', body });
-  await until(async () => (await api(`/datasets/imports/${importId}`)).state === 'ready', 'the import');
-  const { dataset_id, version_id } = await api(`/datasets/imports/${importId}/publish`, {
-    method: 'POST', body: JSON.stringify({ name: 'Training' }),
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'publish' },
-  });
-  const train_dataset = await api(`/datasets/${dataset_id}/versions/${version_id}/ref`);
+  const train_dataset = await publishDataset(api);
   const { run_id: runId, attempt_id: attemptId } = await submit(api, 'training', {
     kind: 'sft',
     sft: { schema_version: 1, method: 'sft_lora', recipe, train_dataset, output_label: '<b>Ticket helper</b>' },
@@ -613,5 +618,263 @@ test('training that continues without its controller is shown correctly', { time
   }
   assert.deepEqual(requests.filter(url => url.includes('/output')), []);
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  assert.deepEqual(errors, []);
+});
+
+test('cancelling needs confirmation, and keyboard users never lose their place', { timeout: 90000 }, async t => {
+  const { api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const page = await open(`#/runs/${runId}`);
+  const requests = [];
+  page.on('request', request => { if (request.method() === 'POST') requests.push(new URL(request.url()).pathname); });
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  await state(page).getByText('Running', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Retry run' }).count(), 0);
+
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('The test stops, and no result is saved.', { exact: false }).waitFor();
+  assert.equal(await focused(), 'Cancel this run?');
+  for (const close of [() => page.keyboard.press('Escape'), () => page.getByRole('button', { name: 'Keep run' }).press('Enter')]) {
+    if (!await page.getByRole('heading', { name: 'Cancel this run?' }).count()) await opener.press('Enter');
+    await close();
+    await page.getByRole('heading', { name: 'Cancel this run?' }).waitFor({ state: 'detached' });
+    assert.equal(await focused(), 'Cancel run');
+  }
+  assert.deepEqual([requests, (await api(`/runs/${runId}`)).state], [[], 'running']);
+
+  // Two quick presses send one request.
+  await opener.press('Enter');
+  const held = Promise.withResolvers();
+  await page.route('**/cancel', async route => {
+    await held.promise;
+    await route.continue();
+  });
+  const confirm = page.getByRole('button', { name: 'Yes, cancel run' });
+  await confirm.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.getByText('Cancelling the run…').waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+  assert.equal(await focused(), 'Yes, cancel run');
+  // Nothing is shown as cancelled until the controller says so.
+  assert.equal(await state(page).textContent(), 'Running');
+  held.resolve();
+  await state(page).getByText('Cancelled', { exact: true }).waitFor();
+  assert.deepEqual(requests, [`/api/runs/${runId}/cancel`]);
+  await page.getByRole('region', { name: 'Run controls' }).waitFor({ state: 'detached' });
+  // Its buttons are gone, so the focus moves to the run's name.
+  assert.equal(await focused(), 'CPU test run');
+  assert.equal((await api(`/runs/${runId}`)).state, 'cancelled');
+  assert.deepEqual(errors, []);
+});
+
+test('a retry whose reply is lost starts one attempt, and an old page can’t start another', { timeout: 90000 }, async t => {
+  const { server, api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const interrupt = async () => {
+    await until(async () => (await api(`/runs/${runId}`)).state === 'running', 'the run to start');
+    await server.stop('SIGKILL');
+    await server.start();
+    await until(async () => (await api(`/runs/${runId}`)).state === 'interrupted', 'the interruption');
+  };
+  await interrupt();
+  const page = await open(`#/runs/${runId}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('CPU test runs always start from the beginning.').waitFor();
+
+  // The controller saves the retry, but its reply never arrives.
+  let sent = 0;
+  await page.route('**/retry', async route => {
+    sent += 1;
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  await page.getByRole('button', { name: 'Start attempt 2 from the beginning' }).click();
+  await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
+  await page.getByRole('heading', { name: 'Retry this run' }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.run-controls [role=alert]').count(), 0);
+  assert.equal(sent, 1);
+
+  // Another tab still shows attempt 1, but attempt 2 has been interrupted too.
+  const old = await open();
+  const first = await api(`/runs/${runId}`);
+  await interrupt();
+  let loads = 0;
+  await old.route(`**/api/runs/${runId}`, async route => {
+    loads += 1;
+    // Only the first copy is old.
+    if (loads === 1) {
+      const response = await route.fetch();
+      const current = await response.json();
+      return route.fulfill({ json: { ...current, attempt_id: 'an-older-attempt', attempt_number: 1 } });
+    }
+    return route.continue();
+  });
+  await old.goto(`${old.url().replace(/#.*|$/, '')}#/runs/${runId}`);
+  await old.getByRole('button', { name: 'Retry run' }).click();
+  const posts = [];
+  old.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await old.getByRole('button', { name: 'Start attempt 2 from the beginning' }).click();
+  await old.getByText('This run has changed, so the retry wasn’t sent. Check its current state first.').waitFor();
+  assert.deepEqual(posts, []);
+  assert.equal((await api(`/runs/${runId}`)).attempt_id, first.attempt_id);
+  // The panel for the old attempt has closed. Its replacement is for the next one.
+  await old.getByRole('button', { name: 'Retry run' }).click();
+  await old.getByRole('button', { name: 'Start attempt 3 from the beginning' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a chosen start is never replaced, and can’t be confirmed while the details are loading', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  // G8's first attempt, just after it was interrupted.
+  const { saved } = await serveSaved(page, 'g8', data => {
+    const events = data.events.slice(0, 33);
+    const attempts = data.attempts.filter(attempt => attempt.number === 1);
+    const { attempt_id } = attempts[0];
+    return {
+      ...data, events, attempts,
+      checkpoints: data.checkpoints.filter(item => item.attempt_id === attempt_id)
+        .map(item => ({ ...item, available: true })).toSorted((a, b) => b.global_step - a.global_step),
+      run: {
+        ...data.run, attempt_id, attempt_number: 1, state: 'interrupted', error: events.at(-1).payload.error,
+        last_sequence: 33, artifact: null, worker_active: true,
+      },
+    };
+  });
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.postDataJSON()); });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  const confirm = page.getByRole('button', { name: /^Start attempt 2/ });
+  await page.getByRole('button', { name: 'Start attempt 2 from step 20' }).waitFor();
+
+  // The worker stops, which reloads the checkpoints. The newest one's files have been removed.
+  const held = Promise.withResolvers();
+  await page.route('**/checkpoints*', async route => {
+    await held.promise;
+    await route.fallback();
+  });
+  saved.checkpoints[0].available = false;
+  saved.run.worker_active = false;
+  await page.getByText('Loading the latest attempts and checkpoints…').waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+  await confirm.press('Enter');
+  held.resolve();
+  await page.getByText('The checkpoint you chose is no longer available. Choose where to start.').waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [false, false]);
+  assert.deepEqual([await confirm.textContent(), await confirm.getAttribute('aria-disabled')], ['Start attempt 2', 'true']);
+  await confirm.press('Enter');
+  await delay(200);
+  assert.deepEqual(posts, []);
+  assert.deepEqual(errors, []);
+});
+
+test('a training run retries from the exact checkpoint chosen, and its output stays private until opened', { timeout: 150000 }, async t => {
+  const { origin, data, control, server, api, open, errors } = await start(t, { training: true });
+  const plan = train => writeFile(join(control, 'plan.json'), JSON.stringify({ train }));
+  await plan({ steps: 6, save_every: 2, kill_at: 5, print: `${privateText}-1 \u001b[31m<b>red</b>\u001b[0m\r\n` });
+  const { run_id: runId, attempt_id: firstId } = await submit(api, 'training', {
+    kind: 'sft', sft: { schema_version: 1, method: 'sft_lora', recipe, train_dataset: await publishDataset(api) },
+  });
+  const stopped = async () => until(async () => {
+    const run = await api(`/runs/${runId}`);
+    return run.state === 'interrupted' && !run.worker_active;
+  }, 'the interruption', 40);
+  await stopped();
+  const { checkpoints } = await api(`/runs/${runId}/checkpoints`);
+  assert.deepEqual(checkpoints.map(checkpoint => checkpoint.global_step), [4, 2]);
+
+  // Damage the newest checkpoint, as in G8.
+  const page = await open(`#/runs/${runId}/output`);
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), request.url(), request.postData()]));
+  const outputRequests = () => requests.filter(([, url]) => url.includes('/output'));
+  const posts = () => requests.filter(([method]) => method === 'POST').map(([, url, body]) => [new URL(url).pathname, JSON.parse(body)]);
+  const weights = join(data, 'checkpoints', checkpoints[0].checkpoint_id, 'adapter_model.safetensors');
+  assert(existsSync(weights), weights);
+  await rm(weights);
+  await writeFile(weights, 'damaged');
+
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByRole('radio', { name: /^Step 4 \(suggested\)/ }).waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [true, false, false]);
+  await page.getByRole('button', { name: 'Start attempt 2 from step 4' }).click();
+  await page.getByText('This checkpoint is missing or damaged.', { exact: false }).first().waitFor({ timeout: 20000 });
+  await stopped();
+
+  // Nothing is chosen for the user now, and the damaged checkpoint is marked.
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('Attempt 2 couldn’t start from the step 4 checkpoint. Choose where to start.').waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [false, false, false]);
+  await page.getByText('Attempt 2 couldn’t start from this checkpoint', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Start attempt 3', exact: true }).getAttribute('aria-disabled'), 'true');
+  for (const width of [768, 375, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${width}px`);
+  }
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await plan({ steps: 6, save_every: 2, wait_at: 5, print: `${privateText}-3 first line\n` });
+  await page.getByRole('radio', { name: /^Step 2/ }).check();
+  await page.getByRole('button', { name: 'Start attempt 3 from step 2' }).click();
+  await until(() => existsSync(join(control, 'step.waiting')), 'attempt 3 to reach step 5');
+  assert.deepEqual(posts(), [0, 1].map(index => [
+    `/api/runs/${runId}/retry`, { start_from: 'checkpoint', checkpoint_id: checkpoints[index].checkpoint_id },
+  ]));
+  const { attempts } = await api(`/runs/${runId}/attempts`);
+  assert.deepEqual(attempts.map(attempt => attempt.start_checkpoint_id), [checkpoints[1].checkpoint_id, checkpoints[0].checkpoint_id, null]);
+
+  // Output starts hidden, and each attempt is opened separately.
+  await page.getByRole('heading', { name: 'Training output Attempt 3' }).waitFor();
+  const box = page.locator('.output-text');
+  const show = page.getByRole('button', { name: 'Show training output' });
+  await show.waitFor();
+  assert.deepEqual([outputRequests(), await box.count()], [[], 0]);
+  await show.click();
+  await box.getByText(`${privateText}-3 first line`).waitFor();
+  await page.getByText('New output appears here automatically.').waitFor();
+
+  // It continues after a controller restart, without repeating anything.
+  await server.stop('SIGKILL');
+  await page.locator('.detail-panel').getByText(/Could not reach the local controller.*Showing output loaded/).waitFor({ timeout: 15000 });
+  assert((await box.textContent()).includes(`${privateText}-3`));
+  await server.start();
+  await writeFile(join(control, 'continue'), '');
+  await page.getByText('This attempt’s output is complete.').waitFor({ timeout: 30000 });
+  const saved = await api(`/runs/${runId}/attempts/${attempts[0].attempt_id}/output`);
+  assert.deepEqual([await box.textContent(), saved.complete], [saved.text, true]);
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
+
+  // Choosing another attempt, hiding it, or changing tabs removes it.
+  await page.locator('.attempts button').filter({ hasText: 'Attempt 1' }).click();
+  await show.waitFor();
+  assert(!(await page.content()).includes(privateText));
+  await show.click();
+  await box.getByText(`${privateText}-1 <b>red</b>`).waitFor();
+  assert.equal(await box.textContent(), `${privateText}-1 <b>red</b>\n`);
+  assert.equal(await box.locator('b').count(), 0);
+  await page.getByRole('button', { name: 'Hide training output' }).click();
+  assert(!(await page.content()).includes(privateText));
+  await show.click();
+  await box.waitFor();
+  const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Settings' }).click();
+  // The link changes the address first, so wait for the tab itself.
+  await page.getByRole('heading', { name: /^Settings/ }).waitFor();
+  assert(!(await page.content()).includes(privateText));
+  await tabs.getByRole('link', { name: 'Output' }).click();
+  await show.waitFor();
+  assert(!(await page.content()).includes(privateText));
+
+  // Attempt 2 never started a worker, so it has no output. Output is only requested for the attempts that were opened.
+  await page.locator('.attempts button').filter({ hasText: 'Attempt 2' }).click();
+  await show.click();
+  await page.getByText('This attempt doesn’t have any training output.').waitFor();
+  assert.deepEqual([...new Set(outputRequests().map(([, url]) => new URL(url).pathname.split('/')[5]))],
+    [attempts[0].attempt_id, firstId, attempts[1].attempt_id]);
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  assert(!page.url().includes(privateText) && page.url().startsWith(origin));
   assert.deepEqual(errors, []);
 });

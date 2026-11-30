@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import type { JobRun } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { wakeOnReturn } from '../polling';
-import type { Polling } from '../polling';
 import { emptyRun, watchRun } from './run-data';
-import type { RunSnapshot } from './run-data';
+import type { RunSnapshot, RunWatcher } from './run-data';
 import { CheckpointsTab, ModelTab, SettingsTab } from './detail-tabs';
 import { memory } from './details';
 import { formatValue, LossChart } from './loss-chart';
 import { latest, metricPath } from './metrics';
+import { OutputTab } from './output-tab';
+import { RunControls } from './run-controls';
 import { activity, attemptState, nextStep, progress, runName, runPath, runsPath, stages, stateStatus, workerStatus } from './run-ui';
 import type { Activity, RunTab, StageStatus } from './run-ui';
 import { RunNotFound } from './runs';
@@ -18,13 +20,16 @@ const activityPage = 100;
 const longText = 160;
 
 /** Use the run's ID as this component's key, so another run never starts with this one's data. */
-const tabNames: Record<RunTab, string> = { overview: 'Overview', settings: 'Settings', checkpoints: 'Checkpoints', model: 'Model' };
+const tabNames: Record<RunTab, string> = {
+  overview: 'Overview', settings: 'Settings', checkpoints: 'Checkpoints', model: 'Model', output: 'Output',
+};
 
 export function RunPage({ client, runId, tab }: { client: Client; runId: string; tab: RunTab }) {
   const [snapshot, setSnapshot] = useState(emptyRun);
   // Null follows the current attempt, so it moves to a new one after a retry.
   const [chosen, setChosen] = useState<string | null>(null);
-  const polling = useRef<Polling | null>(null);
+  const polling = useRef<RunWatcher | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     const current = watchRun(client, runId, setSnapshot);
@@ -52,12 +57,17 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
   const earlier = snapshot.attempts.find(attempt => attempt.attempt_id === chosen && chosen !== run.attempt_id) ?? null;
   const attemptId = earlier?.attempt_id ?? run.attempt_id;
   const attempt = snapshot.attempts.find(item => item.attempt_id === attemptId);
-  // CPU test runs don't save checkpoints, and their result isn't a model.
+  // CPU test runs don't have checkpoints or training output, and their result isn't a model.
   const tabs = run.kind === 'sft' ? runTabsFor.sft : runTabsFor.cpu;
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
-      <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} />
+      <RunHeader run={run} snapshot={snapshot} loadedAt={loadedAt} heading={heading} />
+      <RunControls
+        run={run} snapshot={snapshot} heading={heading}
+        onCancel={() => polling.current?.cancel()}
+        onRetry={(attempt, start) => polling.current?.retry(attempt, start)}
+      />
       {earlier && (
         <p className="notice">
           Showing attempt {earlier.number}. The run is on attempt {run.attempt_number}.
@@ -88,6 +98,13 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
           )}
           {tab === 'checkpoints' && <CheckpointsTab run={run} snapshot={snapshot} />}
           {tab === 'model' && <ModelTab run={run} snapshot={snapshot} />}
+          {tab === 'output' && (
+            // Another attempt's output, or output from before the history was replaced, starts hidden.
+            <OutputTab
+              key={`${attemptId}:${snapshot.history}`} client={client} run={run}
+              attemptId={attemptId} number={earlier?.number ?? run.attempt_number}
+            />
+          )}
         </div>
       </div>
     </>
@@ -95,7 +112,7 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
 }
 
 const runTabsFor = {
-  sft: ['overview', 'settings', 'checkpoints', 'model'],
+  sft: ['overview', 'settings', 'checkpoints', 'model', 'output'],
   cpu: ['overview', 'settings', 'model'],
 } satisfies Record<string, RunTab[]>;
 
@@ -138,7 +155,9 @@ function Measurements({ snapshot, attemptId }: { snapshot: RunSnapshot; attemptI
   );
 }
 
-function RunHeader({ run, snapshot, loadedAt }: { run: JobRun; snapshot: RunSnapshot; loadedAt: number }) {
+function RunHeader({ run, snapshot, loadedAt, heading }: {
+  run: JobRun; snapshot: RunSnapshot; loadedAt: number; heading: RefObject<HTMLHeadingElement | null>;
+}) {
   const { problem } = snapshot;
   const state = stateStatus(run.state, run.kind);
   const worker = workerStatus(run);
@@ -147,7 +166,7 @@ function RunHeader({ run, snapshot, loadedAt }: { run: JobRun; snapshot: RunSnap
   return (
     <>
       <div className="page-heading run-heading">
-        <div><h1>{runName(run)}</h1><p><code>{run.run_id}</code></p></div>
+        <div><h1 ref={heading} tabIndex={-1}>{runName(run)}</h1><p><code>{run.run_id}</code></p></div>
       </div>
       {/* Screen readers hear changes to these, but not every step. */}
       <p className="visually-hidden" role="status">
