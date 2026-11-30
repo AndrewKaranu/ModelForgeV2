@@ -1182,6 +1182,48 @@ test('a request is never sent to a restored history that has grown past the one 
   assert.equal(action.message, 'This run has changed, so the cancel request wasn’t sent. Check its current state first.');
 });
 
+test('an older event never stands in for activity that is still loading', async t => {
+  const { watchRun } = await setup(t);
+  const { controller, upTo } = gpuController('g8', 10);
+  const watcher = watchRun(controller);
+  await watcher.idle();
+  // The page shows the run at event 20, but its activity has only loaded up to event 10.
+  upTo(20);
+  controller.replace(/events/, offline);
+  const { run, events } = await watcher.next();
+  assert.deepEqual([run.last_sequence, events.length], [20, 10]);
+  // The restored history is the same up to event 10, then different, and has grown past event 20.
+  upTo(21);
+  controller.events = controller.events.map(event => (event.sequence > 10 ? { ...event, at: '2026-11-01T00:00:00Z' } : event));
+  watcher.expect();
+  watcher.polling.cancel(run);
+  assert.equal((await watcher.idle()).action.message, 'This run’s activity hasn’t loaded. The cancel request wasn’t sent.');
+  assert.deepEqual(controller.posts, []);
+});
+
+test('the run is checked last, so a change during the other check is still found', async t => {
+  const { watchRun } = await setup(t);
+  for (const kind of ['cancel', 'retry']) {
+    const { controller } = interrupted();
+    const watcher = watchRun(controller);
+    await watcher.idle();
+    const confirmed = shown(watcher);
+    // Another page starts attempt 2 while this page is checking the event. It's interrupted too.
+    controller.replace(/events/, async respond => {
+      const reply = await respond();
+      controller.change('retry');
+      controller.move('interrupted');
+      return reply;
+    });
+    watcher.expect();
+    if (kind === 'cancel') watcher.polling.cancel(confirmed);
+    else watcher.polling.retry(confirmed, fromStart);
+    const { run, action } = await watcher.idle();
+    assert.deepEqual([controller.posts, run.attempt_number, run.state], [[], 2, 'interrupted'], kind);
+    assert.match(action.message, /^This run has changed/, kind);
+  }
+});
+
 test('nothing is sent if the history that was shown can’t be checked', async t => {
   const { watchRun } = await setup(t);
   const bad = [offline, () => Response.json({}), () => Response.json({ events: [] }), failure(503, 'run_storage_unavailable')];

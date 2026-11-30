@@ -252,10 +252,12 @@ const notDone = (message: string): Reply => ({ message, uncertain: false, result
 const done: Reply = { message: null, uncertain: false, result: () => null };
 
 /**
- * The API doesn't say which attempt a request is for. Load the run just before sending, so that an
- * old page can't change an attempt that it hasn't shown. A restored history can look like ordinary
- * progress, so `last`, the last event that was shown, must be the same too. Returns null if it's
- * safe to send.
+ * The API doesn't say which attempt a request is for, so check that nothing has changed. Returns
+ * null if it's safe to send.
+ *
+ * A restored history can look like ordinary progress. `last` must be the confirmed run's own last
+ * event, because an older one could also be in a different history. Load the run after checking
+ * it, immediately before sending, to leave as little time as possible for another change.
  */
 async function checkFirst(
   client: Client, confirmed: JobRun, last: RunEvent | undefined, name: string, check: (run: JobRun) => Reply | null,
@@ -263,16 +265,18 @@ async function checkFirst(
   const { signal } = new AbortController();
   const path = { run_id: confirmed.run_id };
   try {
-    const run = await loadRun(client, confirmed.run_id, signal);
-    const reply = check(run);
-    if (reply) return reply;
-    const changed = notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
-    if (run.attempt_id !== confirmed.attempt_id || wasReplaced(confirmed, run)) return changed;
-    if (!last) return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
+    if (last?.sequence !== confirmed.last_sequence) {
+      return notDone(`This run’s activity hasn’t loaded. The ${name} wasn’t sent.`);
+    }
     const { events } = await request(signal, 'This run’s activity could not be checked.', signal => (
       listRunEvents({ client, signal, path, query: { after: last.sequence - 1, limit: 1 } })
     ));
-    return JSON.stringify(events?.[0]) === JSON.stringify(last) ? null : changed;
+    const run = await loadRun(client, confirmed.run_id, signal);
+    const reply = check(run);
+    if (reply) return reply;
+    return run.attempt_id === confirmed.attempt_id && !wasReplaced(confirmed, run)
+      && JSON.stringify(events?.[0]) === JSON.stringify(last) ? null
+      : notDone(`This run has changed, so the ${name} wasn’t sent. Check its current state first.`);
   } catch (error) {
     return notDone(`${problemFrom(error, 'This run could not be loaded.').message} The ${name} wasn’t sent.`);
   }

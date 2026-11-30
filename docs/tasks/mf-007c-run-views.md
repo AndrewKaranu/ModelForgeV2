@@ -153,7 +153,7 @@ Both open a panel below the run's status, and nothing is sent until the user con
 - **Checking the result:** a request is only finished once the run has been loaded by a request that **started after** the reply. A refresh that was already running could still show the old state, and a closed page can't finish a request. The page never changes the run's state by itself. Every copy of a run must have all the fields these decisions use, with a known state. Anything less is a loading problem.
 - **Already ended:** the API also returns success for a run that has already succeeded or failed. The page says that the run wasn't cancelled.
 - **Refused or unknown:** only the controller's own error codes that prove nothing changed count as refused. Any other failure, such as a lost or partial reply, an unknown error or a storage error, means that the change may have been saved. The page says so, then loads the run. It describes what the run shows, but never says that the request worked, failed or is safe to repeat. This stays until the run ends, because the API would apply a late request to whichever attempt is current by then. Like unfinished requests, it doesn't depend on the page. It stays if the user leaves and comes back within the app, the run goes missing for a while, or a later request is refused. **It never sends a request again by itself**, and it refuses redirects, because a browser repeats the request after some of them.
-- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the last event that was shown must also be exactly the same. If it can't be checked, or no activity has loaded, nothing is sent. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
+- **Old pages:** the API doesn't say which attempt a cancel or retry is for. Just before sending either one, the page loads the run again and compares it with the run that was shown when the user confirmed. Both need the same attempt, and a history that wasn't replaced. A restored history that has grown can look like ordinary progress, so the confirmed run's own last event must also be exactly the same. An older event could also be in a different history, so nothing is sent while activity is still loading, or if the event can't be checked. The page checks the event first and loads the run last, just before sending, to leave as little time as possible for another change. A retry also needs the run to be interrupted, with the same last event and update time. A cancel can continue if training has moved on, but only if it would still do what the user was told. Otherwise, nothing is sent.
 
 ### Where a retry starts
 
@@ -334,16 +334,16 @@ Codex reviews PR 2. PR 3 needs Andrew's approval before it starts.
 
 ## PR 3 verification
 
-I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none of PR 3's changes to the web app, and PR 3 doesn't change any Python code. Typecheck, the build, and the Node and browser tests ran again after the second review's fixes. The **Back** check ran after the first review's fixes, and nothing it uses has changed since. Client generation ran on the code in `521f24c`, and the fixes don't change any Python code, schemas, generated files or generation tools.
+I ran these on macOS on 2026-11-30. The Python suite ran on `e7534a9` with none of PR 3's changes to the web app, and PR 3 doesn't change any Python code. Typecheck, the build, and the Node and browser tests ran again after the latest fixes. The **Back** check ran after the first review's fixes, and nothing it uses has changed since. Client generation ran on the code in `521f24c`, and the fixes don't change any Python code, schemas, generated files or generation tools.
 
 | Check | Result |
 |---|---|
 | Python suite | 436 tests pass |
 | Typecheck and build | Pass |
-| Node tests | 99 pass |
+| Node tests | 101 pass |
 | Browser tests (Chromium) | 42 pass. No workers were left running. |
 | Schema exports and client generation | Both schemas and all 32 client files are identical |
-| Deliberate faults | 84 of 84 caught after the first review's fixes, and 17 of 17 for the code changed after that |
+| Deliberate faults | 84 of 84 caught after the first review's fixes, 17 of 17 after the second round's fixes, and 8 of 8 after the third |
 | **Back** in Chrome | The restored page shows no output and requests none |
 
 Client generation failed in the main checkout, because macOS doesn't let it list `~/Desktop` when it looks for a `tsconfig`. I deleted the schemas and clients in a separate copy, generated them again there, and compared them with the repository.
@@ -379,6 +379,8 @@ I then ran those eight again, with three new faults for the browser tests. Ten w
 I reran the held-key fault, the test gap and the faults for the changed comparison, six in all, and all six were caught. That makes 84 that still apply. I didn't rerun the other 78 after those last changes, which only removed the two duplicate checks and added the test.
 
 **After the second review's fixes**, I ran 17 faults for the changed code, with four workers. Some replaced faults from the earlier set. 16 were caught. The missed fault kept a warning after the run moved to a new attempt. It showed that **the app was wrong, not just the tests**: without an API check, a late request could still affect the new attempt. I changed the app to keep the warning, added a test, and replaced the three faults for that rule. I then ran all 17 again, and all were caught.
+
+**After the third review's fixes**, I ran eight faults for the changed checks. All eight were caught by the expected tests.
 
 ### Checks by hand
 
@@ -453,4 +455,12 @@ The web app can't fully close the gaps in the first and third findings. See [the
 | After a lost reply, leaving the run and coming back removed the warning. | Keep these warnings for each run, separately from the page. |
 | A cancel could be sent to a restored history for the same attempt, if it had grown past the one shown. | Before sending, check that the last event shown is exactly the same. |
 
-I found and fixed two related problems. A later request that was refused replaced the warning. The warning also disappeared on a new attempt, which a late request could still affect. A complete Codex review of these fixes is still needed.
+I found and fixed two related problems. A later request that was refused replaced the warning. The warning also disappeared on a new attempt, which a late request could still affect. 
+**Third review, of `bc67bfa`:** Codex's safety filter stopped it before it reached a verdict, so this isn't a complete review either. Typecheck, all 99 Node tests and the build had passed. Its notes had no confirmed findings, but it was testing two timing cases. I reproduced both with tests that fail on `bc67bfa`.
+
+| Problem | Fix |
+|---|---|
+| While activity was still loading, the check could use an event older than the confirmed run. A restored history could match at that event but be different after it, and a cancel was sent to one. | Require the confirmed run's own last event. |
+| The run was loaded before the event was checked. If the attempt changed during that check, the cancel was still sent. | Check the event first, and load the run last. |
+
+A complete Codex review is still needed.
