@@ -1,14 +1,14 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 is in review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)), and its [first GPU session](#first-gpu-session-results-562df1f) passed on `562df1f`.
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41), after its [first GPU session](#first-gpu-session-results-562df1f) passed on `562df1f`. PR 5 is ready for review. **Every GPU check, G0–G12, [passed on `e8a82de`](#pr-5-gpu-session-results-e8a82de).**
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
 Milestone: First SFT experiment
 Dependencies: [MF-003a](mf-003a-unsloth-spike.md), [MF-006a](mf-006a-durable-jobs.md), and [MF-002d](mf-002c-training-contracts.md#chat-template-arguments), all merged
 Issue or PR: [#13](https://github.com/AndrewKaranu/ModelForgeV2/issues/13)
-Base commits: `c7995f4` for PR 1, `673a658` for PR 2, `332b9e9` for PR 3a, `c7acb4b` for PR 3b, and `3fcdb9e` for PR 4
-Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, `mf-006b-pr3a-supervisor` for PR 3a, `mf-006b-pr3b-checkpoints` for PR 3b, and `mf-006b-pr4-unsloth-stages` for PR 4, all in `.claude/worktrees/epic-napier-8ade35`
+Base commits: `c7995f4` for PR 1, `673a658` for PR 2, `332b9e9` for PR 3a, `c7acb4b` for PR 3b, `3fcdb9e` for PR 4, and `e8a82de` for PR 5
+Branches and worktree: `claude/epic-napier-8ade35` for PR 1, `mf-006b-pr2-preflight` for PR 2, `mf-006b-pr3a-supervisor` for PR 3a, `mf-006b-pr3b-checkpoints` for PR 3b, `mf-006b-pr4-unsloth-stages` for PR 4, and `mf-006b-pr5-gpu-acceptance` for PR 5, all in `.claude/worktrees/epic-napier-8ade35`
 
 ## Outcome
 
@@ -39,8 +39,9 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) |
 | 3b | Saving checkpoints, deleting old ones, and resuming from them | Merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40) |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
-| 4 | Unsloth stages and the first GPU checks | In review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)). GPU checks G1–G4 and G10 passed on `562df1f`. Any change to the trainer code means rerunning every affected check. |
-| 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
+| 4 | Unsloth stages and the first GPU checks | Merged in [PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41). GPU checks G1–G4 and G10 passed on `562df1f`. Any change to the trainer code means rerunning every affected check. |
+| Separate | API route for dataset version references, and cleanup of Unsloth's generated code | Merged in [PR 42](https://github.com/AndrewKaranu/ModelForgeV2/pull/42) and [PR 43](https://github.com/AndrewKaranu/ModelForgeV2/pull/43) |
+| 5 | Full GPU acceptance and evidence | Ready for review. Every GPU check passed on `e8a82de`. See the [results](#pr-5-gpu-session-results-e8a82de). |
 
 PR 1 doesn't include training, preflight checks, saving or loading checkpoints, reading output, UI changes, or GPU work. It doesn't change recipes, dependencies, the spike, or MF-003a evidence.
 
@@ -550,3 +551,128 @@ Andrew approved the session and both optional checks. It ran on 2026-11-29 in WS
 Evidence is in `~/mf-006b/562df1f-1/` on the PC. `evidence/` has the API results and session checks, and `evidence/private/` has raw output that must not be committed. Apart from three files with local paths (the MF-003a checksum list from before the session and both install logs), the files outside `private/` had no home folder paths or text from fixture messages longer than 25 characters when I checked. The second MF-003a checksum list was made after that check, and it's identical to the first. `evidence-checksums.txt` has checksums for the files outside `private/`. Keep the folder for review. No weights, raw logs, or databases were copied into the repository.
 
 Next action: Andrew decides when to merge PR 4. If its trainer code changes, rerun every affected check on the new commit. PR 5 and its GPU session each need separate approval.
+
+## PR 5 GPU session
+
+**Andrew approved this session, including headless Edge. It ran on 2026-11-29, and the [results](#pr-5-gpu-session-results-e8a82de) are below.** It runs every check, G0–G12, on one commit: `e8a82de`, the merge of PR 43. Its trainer files are identical to the ones tested on `562df1f`. The earlier checks run again so that all the evidence comes from the same code, which now includes PRs 42 and 43. If the session finds a problem in the app, fix it in a separate PR. Then rerun every affected check on the new commit.
+
+### Scripts
+
+The scripts are in [`evidence/mf-006b/session/`](evidence/mf-006b/session). They aren't part of the app. The session uses a separate clone of `e8a82de` and keeps these scripts in their own folder, so the tested checkout doesn't change. Every result records the exact commit, any changed files, and every script's checksum. The evidence tests require the same commit and scripts for every check, so changing a script means rerunning every check.
+
+| Script | Purpose |
+|---|---|
+| `session.py` | Runs the checks through the HTTP API, using only the standard library. Each check has named conditions, and passes only if they all do. |
+| `model_checks.py` | Runs the checks that use the real tokenizer and model directly: G2, part of G10, and G11. The ones that load the model take the GPU lock first. |
+| `change_manifest.py` | Changes a checkpoint's details for G9. It only accepts a folder whose name starts with `data-g9`. |
+| `folder_manifest.py` | Lists every file, folder, and link in `~/mf-003a` for G0, without changing anything. |
+| `collect.py` | Copies only results that are safe to commit. It never copies worker output, weights, or databases. |
+
+Before signalling a worker, `session.py` finds it by its attempt ID and process group. It never uses a saved process ID, because another program could have that ID by then. It only signals its own workers, controllers, and test client. Datasets are imported through the API, and their references come from PR 42's new route.
+
+### Steps
+
+1. Check that no other GPU job is running, and list everything in `~/mf-003a` (G0). Never write to that folder, or link or copy files from it.
+2. Create `~/mf-006b/e8a82de-1/` only if it doesn't exist. Keep the checkout, scripts, data, GPU lock, model cache, uv cache, and evidence inside it. Copy the uv and model caches from `~/mf-006b/562df1f-1/`, without links. Don't change that folder. The first session downloaded both caches, so this session won't test downloading the model again.
+3. Clone the exact commit from a Git bundle, then run `uv sync --locked` for the controller and for training, with packages copied instead of linked. Don't install any system packages.
+4. Run the checks in this order: `setup`, G1, G3, G2, G4–G9, the two sequence limits, G10, G11, G12, `cleanup`, and G0. Stop at the first failure and investigate it. Keep a record of the failure, even if the cause is in a script.
+5. Collect the safe evidence and check it with `tests/test_mf006b_evidence.py`. Keep the session folder for review.
+
+| Check | Pass condition |
+|---|---|
+| G0 | The lists of `~/mf-003a` before and after are identical. |
+| G1 | A missing compiler or missing headers is the only problem reported, and training doesn't start. G3 covers normal preflight. System files don't change. |
+| G2 | All 112 rows match the spike, and token counts match MF-003a. Unsupported rows and version 1 are refused. The tool-result prompt has 223 tokens. |
+| G3 | Every loss and the adapter match MF-003a exactly. The values are saved before training, and every output belongs to one attempt. |
+| G4 | After the controller is killed during a 120-step run, the same workers and attempt continue. The result matches an uninterrupted run, with no missing or repeated events. |
+| G5 | After the whole worker group is killed, its processes exit and its locks are released. The retry starts from the newest checkpoint with the same saved values. Every later loss and the adapter match G4's uninterrupted run. |
+| G6 | After only the supervisor is killed, its other processes exit and both locks are free before any retry. Separately, a run that finishes while the controller is stopped is saved once. Both results match G3. |
+| G7 | Cancelling adds no more events, checkpoints, or model. The next worker starts only after the cancelled one has exited. A second controller with different data reports only `gpu_busy`, and its retry works once the GPU is free. |
+| G8 | In a copy, one changed byte in the newest checkpoint gives `checkpoint_invalid` before any worker starts. No other checkpoint is used automatically. Choosing the older one gives the same result as G3. The original data doesn't change. |
+| G9 | Each change is made in its own copy, and refused before training. Changed trainer source gives `checkpoint_incompatible` after preflight. A different package version gives `worker_incompatible`. Changed checkpoint details give `checkpoint_incompatible` before any worker starts. The originals don't change, and retrying the original run gives the same result as G3. |
+| Sequence limits | The 251- and 129-token runs keep their limits and have no truncation warning. Each prompt check in both runs has all 223 tokens. |
+| G10 | With `main` pointing to a decoy, only the pinned revision loads. A revision that isn't in the offline cache is refused. Every adapter tensor matches its file, and copies with a missing or extra tensor are refused. |
+| G11 | A new process checks every published file and its run, attempt, and datasets. It then generates replies for the 12 held-out rows, with and without the adapter. The adapter changes the output. Compare the results with MF-003a's 12/12 and 2/12, and explain any difference. These results describe the fixture, not general model quality. |
+| G12 | Output read before and after a controller restart matches the saved output, with nothing missing or repeated. Training matches G4's uninterrupted run, and the API listens only on loopback. During another long run, a Windows browser and a Mac browser using an SSH tunnel each open the app, close it, and open it again. Training continues between visits. MF-007c will test the output view. |
+| `cleanup` | Released attempts keep their records. They have no `inputs`, `outbox`, or `unsloth_compiled_cache` folders, and no processes are left running. This tests PR 43 with real Unsloth. |
+
+**Windows browser:** use Microsoft Edge on the PC, in headless mode, with a new temporary profile. Open only `http://localhost:8010`. This doesn't use Andrew's Edge profile or sign-ins. Delete only the temporary profile afterwards. It's the one part of the session that writes outside the session folder. If Edge can't run this way, ask Andrew to open the page. If neither happens, the Windows part isn't verified.
+
+**Mac browser:** forward a loopback port to the controller with `ssh -L`, then open it in the built-in browser. Closing the tunnel ends this access.
+
+**Not covered:** a full WSL2 shutdown (don't run `wsl --shutdown`), fp16, other GPUs, or downloading the model again.
+
+The evidence tests recheck the main claims using the saved events and manifests, not only the script's results. They can't show that the GPU runs happened, so the evidence still needs review.
+
+## PR 5 GPU session results (`e8a82de`)
+
+**All 18 checks passed in one set, with 376 conditions.** Every result used `e8a82de`, the same scripts, and a checkout with no changed files. The hardware and driver (610.88) are the same as for MF-003a. The first attempt stopped at G5 because of a mistake in a script. After the fix, every check ran again from the start in a new folder.
+
+| Check | Result |
+|---|---|
+| G0 | All 40,233 files, folders, and links in `~/mf-003a` are the same before and after. |
+| G1 | A missing compiler and missing headers were each the only problem reported, and training didn't start. |
+| G2 | All 112 rows match the spike, and token counts match MF-003a. Unsupported rows and version 1 are refused. The tool-result prompt has 223 tokens. |
+| G3 | All 30 training losses, all 3 evaluation losses, and the adapter are identical to MF-003a's. |
+| G4 | The controller was killed during a 120-step run. The same workers and attempt continued, and the result matches an uninterrupted run. |
+| G5 | All worker processes were killed at step 34. The retry started from checkpoint 30 with the same saved values. Every later loss and the adapter match G4's uninterrupted run. |
+| G6 | After only the supervisor was killed, its other processes exited. The retry started from checkpoint 10, and the result matches G3. A run that finished while the controller was stopped was saved once, and also matches G3. |
+| G7 | Cancelling added no more events, checkpoints, or model. The next worker started 0.06 seconds after the cancelled attempt was released. The second controller reported only `gpu_busy`, and its retry worked later. |
+| G8 | One changed byte in the newest checkpoint gave `checkpoint_invalid` before any worker started. Nothing was used in its place. Choosing checkpoint 10 gave the same result as G3. |
+| G9 | The changed trainer source and checkpoint details gave `checkpoint_incompatible`, and the different package version gave `worker_incompatible`. None of them reached training. The original data and source didn't change. Retrying the original run gave the same result as G3. |
+| Sequence limits | The 251- and 129-token runs kept their limits and had no truncation warning. |
+| G10 | Only the pinned revision loaded. All 224 adapter tensors match their file. A revision that isn't in the offline cache, and adapters with a missing or extra tensor, were refused. |
+| G11 | **The published adapter gets 12 of 12 held-out rows right, and the same model without it gets 2 of 12.** MF-003a had the same results. MF-003a saved the output text of four rows, and those outputs are identical with and without the adapter. This describes the fixture, not general model quality. |
+| G12 | Output read before and after a controller restart matches the saved file, with nothing missing or repeated. Training matches G4's uninterrupted run, and the API listened only on loopback. During a 900-step run, each browser opened the app twice, and both showed **Local controller connected**. Headless Edge on Windows read steps 94 and 354. The Mac browser read steps 208 and 401 through an SSH tunnel. The same attempt finished all 900 steps. |
+| `cleanup` | With real Unsloth, released attempts keep their records. None of them kept `inputs`, `outbox`, or `unsloth_compiled_cache`. No processes were left running. |
+
+In G5 and G6, the script saw a lock still held after the kill, and the app released the attempt only after that. In both, it took 0.41 seconds until every process was gone and both locks were free.
+
+### First attempt: G5 stopped the session
+
+G1–G4 passed, but two of G5's 26 conditions failed: both locks were still held when the script could no longer find the workers. The retry worked, and its result matched G4's uninterrupted run. The session stopped there. Its folder, `~/mf-006b/e8a82de-1/`, is kept for review.
+
+**The cause was in the script, not the app.** I measured it with two short runs in separate data folders. The first diagnostic mixed up the process names, so I fixed that and repeated it. In the second one, 14 ms after the kill, the script could no longer find the workers. The train process was already a zombie with no command line, but it still had other threads listed, and both locks were still held. They were free by 317 ms, and every process was gone by 414 ms. The script finds workers by their commands, so it stopped seeing them too early. The app checks the locks. In the failed G5, it released the first attempt, then started the retry 0.4 seconds later.
+
+**The check is now stricter.** It waits up to 30 seconds for every process to exit and both locks to be free, before any retry. It also needs the app to release the attempt after the last time a lock was seen held. The old script didn't check that. The new rule fails for a simulated early release. G3–G6 passed in a Mac rehearsal before every check ran again on the PC.
+
+### Evidence
+
+The [evidence folder](evidence/mf-006b) has the results, run events, checkpoint and model manifests, G11's hashes, and the scripts. It doesn't have worker output, weights, databases, or generated text. The only full prompt is the fixed prompt-check example, which has no user data. The copy on the Mac matched the PC's collected files exactly.
+
+`tests/test_mf006b_evidence.py` rechecks the saved data:
+- Every check used the same commit and scripts, and the scripts in the repository are the ones that ran.
+- Every saved checkpoint, model, and preflight report belongs to the attempt that made it, and matches its stored checksum. This includes the manifest that G9 changed on purpose. Only its PEFT version differs from the original.
+- Every failed attempt has exactly the expected error, even if a later attempt succeeded. There are no others. Each run's final state matches its events.
+- Refused attempts have the expected starting checkpoint and preflight problems, and never trained. Only the expected ones launched a worker.
+- Interrupted runs match uninterrupted ones, and retries start from the right checkpoint. G3 matches MF-003a.
+- Every successful run used the same prompt in training and inference.
+- There are no local paths, tokens, tracebacks, or fixture message text longer than 20 characters.
+
+**A test first failed on the real evidence.** `collect.py` sorts JSON keys. That changed the order of the packages in each manifest, so 19 runs didn't match their stored checksums. I compared one stored manifest with its copy, and only the key order was different. The test now restores the worker's package order, but still needs the exact stored checksum. The rehearsal missed this because its stand-in had only one package. The scripts and results didn't change.
+
+**At `dbb7e0f`, the tests caught all 40 deliberate changes to the real evidence,** and passed on the unchanged evidence. [The first review](#first-review-of-dbb7e0f) found gaps that these changes didn't cover. The changes include wrong owners, losses, adapters, prompts, and limits. They also include single changes inside manifests, missing or failed checks, another commit or script version, and private data.
+
+**Full suite at `dbb7e0f`, on macOS:** all 433 Python tests pass in 444 seconds, including its 10 evidence tests. Regenerating the fixtures and API schemas changed nothing. No test processes were left running. PR 5 adds only evidence, tests, and docs, so the app code on its branch is the same as on `e8a82de`. Linux CI hadn't run when this was written.
+
+### Limits
+
+- The evidence tests can't prove that the GPU runs happened. The raw folders on the PC are kept for review.
+- Browser visits were recorded by hand from what each page read. Edge read up to 100 events at a time, and its second visit started from a later event. The app was loaded separately from the API page. MF-007c will test the output view.
+- These aren't tested: a full WSL2 shutdown, fp16, other GPUs, or the exact `uv run` controller command in the development guide. This session didn't download the model again, but the first GPU session did. The old padding and cut-prompt bugs weren't reproduced with real Unsloth.
+- As in the first GPU session, `adapter_config.json` can list the same modules in a different order. Don't use its checksum to compare models.
+
+### First review of `dbb7e0f`
+
+Both findings were gaps in the evidence tests, not problems with the GPU results. I reproduced both on a copy of the real evidence before changing the tests. Each change still passed all 10 tests.
+
+| Finding | Fix |
+|---|---|
+| **P2:** the tests skipped every check on G9's changed manifest. Putting the original manifest back still passed, even though it didn't match its stored checksum. | Only the checkpoint that G9 tried to resume from can differ from its event. Its changed manifest must match its stored checksum, run, attempt, and step, and must not be resumable. A new test checks the original against its event's checksum. Only the PEFT version can differ between the two. |
+| **P3:** G8's refused retry wasn't checked, because a later attempt succeeded. Changing its error still passed. | G8's second attempt must target the newest checkpoint from its first attempt. It must end with `checkpoint_invalid` without launching a worker. Its events can only be three state changes, so it can't have any metrics or checkpoints. |
+
+**The second problem affected more than G8.** Apart from some preflight problems, the tests mostly checked each run's final result. They didn't check the errors from the stopped attempts in G5 and G6, the stopped first attempt in G8 and G9, or the attempt that found the GPU busy. They also didn't check which problem the reports for G1 and G9's package change found. The tests now list every failed attempt and its exact error, so a changed, missing, or extra error fails. They also compare preflight reports with their stored checksums, and final states with the events.
+
+**Results, on macOS:** all 13 evidence tests pass on the unchanged evidence, 3 more than before. **They catch all 68 deliberate changes:** both of the reviewer's, 26 related ones, and the 40 earlier ones. In eight of the new changes, the checksum was updated to match, and the content checks still caught them. Only the evidence tests and this record changed. The GPU evidence, its scripts, and the app didn't change, so no GPU checks need to run again. The rest of the Python tests weren't rerun, because this change doesn't affect them. CI hasn't run on it yet.
+
+Next action: review these fixes. Andrew decides when to merge PR 5 and close issue 13. The session folders on the PC use about 56 GB in total, including the first session's. Don't delete them without Andrew's approval.

@@ -1,0 +1,50 @@
+{
+ "changed_files": [],
+ "check": "g5",
+ "commit": "e8a82decff27715ff5ae806d1dcf985b781d2407",
+ "conditions": {
+  "both attempts have the same saved resolved_config": true,
+  "both attempts have the same saved runtime": true,
+  "every worker process is in the supervisor's group": true,
+  "g5: both stages checked the prompt": true,
+  "g5: every eval_loss after step 0 matches": true,
+  "g5: every loss after step 0 matches": true,
+  "g5: every prompt check is the same": true,
+  "g5: every step has a loss": true,
+  "g5: final_eval_loss matches": true,
+  "g5: final_train_loss matches": true,
+  "g5: global_steps matches": true,
+  "g5: no missing or repeated events": true,
+  "g5: published once": true,
+  "g5: succeeded": true,
+  "g5: supervised_tokens matches": true,
+  "g5: the GPU lock is free before any retry": true,
+  "g5: the adapter is identical": true,
+  "g5: the attempt lock is free before any retry": true,
+  "g5: the attempt was released only after its locks were free": true,
+  "g5: the model has that attempt's saved config and runtime": true,
+  "g5: the model has the same prompt hash": true,
+  "g5: the model is linked to the last attempt": true,
+  "interrupted, and can be retried": true,
+  "the first attempt's events didn't change": true,
+  "the retry started at that checkpoint's step": true,
+  "the retry started from the newest checkpoint": true,
+  "the retry trained only the later steps": true
+ },
+ "details": {
+  "g5: a lock was seen held after the kill": true,
+  "g5: seconds until every process exited and both locks were free": 0.41,
+  "last step before the kill": 34,
+  "newest checkpoint": 30
+ },
+ "error": null,
+ "passed": true,
+ "rehearsal": false,
+ "scripts": {
+  "change_manifest.py": "5e291912fff1c3d80e1d84ae61eefea49d1d0f0dcbe9139812f04788df1c287f",
+  "collect.py": "2880a7f2bcc234e5443663d72c40dcfc2d280adbea7020cb157ffcee17dc1c78",
+  "folder_manifest.py": "5a08bbcab40e5645de75a67fada817a3accae7e8d1ebd77781900dcf4ad4f9d7",
+  "model_checks.py": "526b39625be4481458fd91cd2770f1773dbc4facbfe70a5cf185a8bd04db4718",
+  "session.py": "b2cd6c8afd801cca04dd21d1f2d3f8018f41618c804b8a8d0ffb8f48f33a6cee"
+ }
+}

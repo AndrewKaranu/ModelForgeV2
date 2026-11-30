@@ -1,0 +1,43 @@
+{
+ "changed_files": [],
+ "check": "g12",
+ "commit": "e8a82decff27715ff5ae806d1dcf985b781d2407",
+ "conditions": {
+  "all the output was read": true,
+  "g12-output: both stages checked the prompt": true,
+  "g12-output: every prompt check is the same": true,
+  "g12-output: every step has a loss": true,
+  "g12-output: no missing or repeated events": true,
+  "g12-output: published once": true,
+  "g12-output: succeeded": true,
+  "g12-output: the model has that attempt's saved config and runtime": true,
+  "g12-output: the model has the same prompt hash": true,
+  "g12-output: the model is linked to the last attempt": true,
+  "g12: every eval_loss after step 0 matches": true,
+  "g12: every loss after step 0 matches": true,
+  "g12: final_eval_loss matches": true,
+  "g12: final_train_loss matches": true,
+  "g12: global_steps matches": true,
+  "g12: supervised_tokens matches": true,
+  "g12: the adapter is identical": true,
+  "no output is missing or repeated": true,
+  "output can be read during training": true,
+  "the API listens only on loopback": true
+ },
+ "details": {
+  "bytes read before and after the restart": [
+   5484,
+   13440
+  ]
+ },
+ "error": null,
+ "passed": true,
+ "rehearsal": false,
+ "scripts": {
+  "change_manifest.py": "5e291912fff1c3d80e1d84ae61eefea49d1d0f0dcbe9139812f04788df1c287f",
+  "collect.py": "2880a7f2bcc234e5443663d72c40dcfc2d280adbea7020cb157ffcee17dc1c78",
+  "folder_manifest.py": "5a08bbcab40e5645de75a67fada817a3accae7e8d1ebd77781900dcf4ad4f9d7",
+  "model_checks.py": "526b39625be4481458fd91cd2770f1773dbc4facbfe70a5cf185a8bd04db4718",
+  "session.py": "b2cd6c8afd801cca04dd21d1f2d3f8018f41618c804b8a8d0ffb8f48f33a6cee"
+ }
+}
