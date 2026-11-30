@@ -1,6 +1,6 @@
 # MF-006b Run Unsloth training through durable jobs
 
-Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 is in review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)), and its tests pass with stand-ins for the ML libraries. **It hasn't run on a GPU.**
+Status: In progress. PR 1 of 5 merged in [PR 35](https://github.com/AndrewKaranu/ModelForgeV2/pull/35). PR 2 merged in [PR 37](https://github.com/AndrewKaranu/ModelForgeV2/pull/37). PR 3a merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39). PR 3b merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40). PR 4 is in review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)), and its [first GPU session](#first-gpu-session-results-562df1f) passed on `562df1f`.
 
 Owner/tool: Claude Code
 Reviewer: Codex (suggested)
@@ -39,7 +39,7 @@ Andrew approved this plan on November 29, 2026. Each item names the PRs that add
 | 3a | Supervisor, journal, recovery, cancellation, training output, and model publishing | Merged in [PR 39](https://github.com/AndrewKaranu/ModelForgeV2/pull/39) |
 | 3b | Saving checkpoints, deleting old ones, and resuming from them | Merged in [PR 40](https://github.com/AndrewKaranu/ModelForgeV2/pull/40) |
 | Separate | `Host` and `Origin` checks, required before PR 4 | Merged in [PR 36](https://github.com/AndrewKaranu/ModelForgeV2/pull/36) |
-| 4 | Unsloth stages and the first GPU checks | In review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)). GPU checks G1–G4 and G10 haven't run and need Andrew's approval. They must pass on the final code before it merges. |
+| 4 | Unsloth stages and the first GPU checks | In review ([PR 41](https://github.com/AndrewKaranu/ModelForgeV2/pull/41)). GPU checks G1–G4 and G10 passed on `562df1f`. Any change to the trainer code means rerunning every affected check. |
 | 5 | Full GPU acceptance and evidence | Not started. Each GPU session needs Andrew's approval. |
 
 PR 1 doesn't include training, preflight checks, saving or loading checkpoints, reading output, UI changes, or GPU work. It doesn't change recipes, dependencies, the spike, or MF-003a evidence.
@@ -194,10 +194,10 @@ Changes to the stage or the model loader now block resume. Both are part of `mod
 
 ### What the locked packages do
 
-I downloaded these packages from the URLs in `uv.lock`, checked their hashes, and read their source without installing or running them: Unsloth and unsloth-zoo 2026.11.12, transformers 5.17.0, PEFT 0.22.0, and accelerate 1.16.0. **These findings come from reading the source. The GPU checks must confirm them.**
+I downloaded these packages from the URLs in `uv.lock`, checked their hashes, and read their source without installing or running them: Unsloth and unsloth-zoo 2026.11.12, transformers 5.17.0, PEFT 0.22.0, and accelerate 1.16.0. **These findings come from reading the source.** The [GPU session](#first-gpu-session-results-562df1f) confirmed the behavior it covered. It didn't reproduce the problems, such as wrong labels or a cut prompt.
 
 - **Resuming at the last step trains an extra one.** Trainer checks whether to stop only after each step. With the 30-step fixture run, step 30 is partway through an epoch, so resuming there would train step 31 and save a checkpoint. Unsloth changes other parts of this loop, but not its step logic. If no steps are left, the stage loads the checkpoint's adapter and doesn't call `train()`. After training, it also checks that the run ended at the expected step.
-- **Trainer hides bad losses by default.** `logging_nan_inf_filter` replaces NaN and infinite losses with an average of earlier ones. The MF-003a spike used this default, so **its `all_losses_finite` result doesn't rule out a bad training loss**. The stage turns the filter off, and a bad loss fails the run before that step's checkpoint is saved. Infinite gradient norms are left out instead, because they're normal while an fp16 scaler adjusts.
+- **Trainer hides bad losses by default.** `logging_nan_inf_filter` replaces NaN and infinite losses with an average of earlier ones. The MF-003a spike used this default, so its `all_losses_finite` result alone couldn't rule out a bad training loss. **G3 has now ruled it out:** with the filter off, every loss is finite and equal to MF-003a's, and the adapter is identical. The stage turns the filter off, and a bad loss fails the run before that step's checkpoint is saved. Infinite gradient norms are left out instead, because they're normal while an fp16 scaler adjusts.
 - **Unsloth cuts long inputs, but not their labels.** If a batch is longer than `max_seq_length`, Unsloth shortens the inputs and mask. Its default loss flattens the outputs and labels, then uses the label positions to choose outputs. It never compares their lengths. This can match labels in every row after the first with the wrong outputs, and may not raise an error. In the stand-in, two 129-token rows padded to 136 give 65 of 130 labels the wrong outputs. This affects only limits that aren't multiples of eight, so the recipe's default of 2048 is safe. The PR 41 review found this.
 - **Unsloth cuts long prompts when generating.** It uses the `max_seq_length` that the model was loaded with, and only logs a warning. The length check in `generate()` doesn't catch this, because it uses the base model's much larger `max_position_embeddings`. The returned sequence still starts with the whole prompt, so it doesn't show what the model read. The second PR 41 review found this.
 - **Unsloth can load a different model.** It can replace a repository name and then ignore the requested revision. If the model folder has an adapter config, it loads the base model named there, without a revision.
@@ -207,7 +207,7 @@ I downloaded these packages from the URLs in `uv.lock`, checked their hashes, an
 
 ### First GPU session
 
-**This needs Andrew's approval. Nothing on the PC has been used for PR 4.** It covers G1–G4 and G10 on PR 4's final code. Any change to the trainer code afterwards means running them again.
+**Andrew approved this session, with both optional checks. It ran on 2026-11-29, and the [results](#first-gpu-session-results-562df1f) are below.** It covers G1–G4 and G10 on PR 4's final code. Any change to the trainer code afterwards means running them again.
 
 1. Check that no other GPU job is running. Record checksums for every file in `~/mf-003a` without writing there (G0).
 2. Create `~/mf-006b/<short-sha>-1/` only if it doesn't exist, with `src/`, `data/`, `state/`, `hf/`, and `evidence/` inside it. Set `MODELFORGE_DATA_DIR`, `XDG_STATE_HOME`, and `HF_HOME` to folders inside it. Check out the exact commit in `src/`. Run `uv sync --locked` there for the controller, and again in `src/runtimes/unsloth` for training. Use a free loopback port. Ask before installing any system package.
@@ -490,7 +490,7 @@ Both CI runs passed. I checked both findings before changing anything.
 - **All 90 deliberate faults are caught on the final code.** This includes 25 new ones for these fixes. Two earlier faults were replaced, because verification no longer compares the saved and pinned tokenizers directly. The faults ran in four separate copies, after the worker tests passed on the correct code in each one. Before counting any result, I checked that the fault compiled and that a named test caught it.
 - **One fault needed another check.** It brings back the old padding and removes the length check, to show that the tests can find wrong labels without that check. A test of the length check caught it first, which didn't show this. I ran the whole-run and padding tests on their own. Both pass on the correct code and fail with this fault. The whole-run test fails because it finds wrong labels.
 
-Both CI runs later passed on `3ac7ad8`. WSL2, the real ML libraries and tokenizer, and the GPU are still untested.
+Both CI runs later passed on `3ac7ad8`. At that point, WSL2, the real ML libraries and tokenizer, and the GPU were still untested.
 
 ### Second review, of `3ac7ad8`
 
@@ -509,6 +509,44 @@ I confirmed this in the locked source and reproduced it with stand-ins before ch
 - **All 99 deliberate faults are caught:** the 90 earlier ones and 9 new ones. They ran in four separate copies, after the worker tests passed on the correct code in each one. I checked that every fault compiled, that a named test caught it, and that every copy was restored.
 - **Two faults needed another check,** because another test caught each one first. One brings back this bug and removes the check on the loaded limit. The regression test passes on the correct code and fails with this fault because the prompt is cut. The other makes training load a longer limit. Two tests that should succeed instead fail with `settings_not_applied`, so the existing settings check stops it.
 
-CI hasn't run on this fix yet. WSL2, the real ML libraries and tokenizer, and the GPU are still untested.
+Both CI runs later passed on `562df1f`, and the review passed.
 
-Next action: review this fix, then run the [first GPU session](#first-gpu-session) on the reviewed code if Andrew approves it. Don't merge PR 4 until that session passes. If it leads to code changes, rerun every affected check on the final code.
+### First GPU session results (`562df1f`)
+
+Andrew approved the session and both optional checks. It ran on 2026-11-29 in WSL2, on the same PC, GPU, and driver (610.88) as MF-003a. It used a separate clone at exactly `562df1f`, new environments, a new model download, and its own data, GPU lock, and uv cache. Most files in `~/mf-003a` are hard-linked, probably to uv's shared cache, so the session copied its packages from its own cache. No system packages were installed, and `wsl --shutdown` wasn't used. **All required checks passed, and so did both optional ones.**
+
+| Check | Result |
+|---|---|
+| G0 | `~/mf-003a` is unchanged. All 40,233 files, folders, and links have the same paths, sizes, checksums, and link targets before and after. |
+| G1 | Preflight passes normally. With an empty `PATH`, it reports only `compiler_missing`. With Python headers hidden in a private mount, it reports only `python_headers_missing`. Neither run reached training, and system files didn't change. |
+| G2 | With the real tokenizer, all 112 rows have the same text, tokens, and labels as in the spike. Token counts match MF-003a's record. A row with text and a tool call is refused as `content_not_rendered`, and a row with several calls as `template_error`. Version 1 is refused. |
+| G3 | The 30-step run passes. All 30 training losses and 3 evaluation losses equal MF-003a's, and the adapter file is identical (`12bec639…`). Peak memory is also the same, at 1,344 MiB. The loss filter was off and every setting was read back. None of the 47 stored files has a local path, including the published model and checkpoints. |
+| G4 | The controller was killed after step 25 was visible. Its client had already been stopped. The same workers went from step 27 to step 73 while it was down for about 20 seconds. After a restart, the same attempt finished all 120 steps, with no missing or repeated events. All losses, gradient norms, and evaluation losses match the uninterrupted run, and the adapter weights are identical. |
+| 251-token limit | All 12 steps ran. The longest row's batch is 251 tokens. A CPU check showed the old padding would have made it 256. There was no truncation warning. |
+| 129-token limit | A one-step run on rows of 71 and 88 tokens passes. Training kept the 129-token limit, and both prompt-check events have all 223 tokens. There was no truncation warning. |
+| G10 | With `main` pointing to a broken decoy in a copy of the cache, a run loaded only the pinned revision. Its first loss equals G3's. A revision that isn't in the offline cache gives `base_model_unavailable`. In a new process, all 224 adapter tensors match the saved file. Copies with a missing or extra tensor are refused. In six runs, the train and verify prompt checks have the same hash and 223 token IDs, and the hash matches the manifest. The tool result is still a JSON-encoded string. |
+| Retry after the last step (optional) | Verification was killed after checkpoint 30 was saved. The retry started at step 30 and trained no steps. Its adapter and final losses equal G3's. |
+| Short resume (optional) | Training was killed at step 14. The retry started from checkpoint 10. All 20 training losses and both evaluation losses it produced equal G3's, and so do the final metrics and adapter. |
+
+**Also confirmed:** `generate()` with `output_logits=True` works with the pinned Unsloth version, and loading from the pinned local folder works, including on resume. A test message sent through the Unsloth logger that gives the truncation warning appeared in the process's output, so a real warning should appear in the worker log. The real tokenizer also confirms the reviewer's count of 223 prompt tokens, and that the fixture has rows of 71 and 88 tokens.
+
+**Differences**
+- `adapter_config.json` lists the same seven `target_modules` in a different order in each of the three run pairs compared. No other field differs, and the weights are identical. PEFT probably stores the names in an unordered set, but I haven't confirmed that. This changes the file's checksum, so don't use it to compare models.
+- MF-003a's `tokenizer_config.json` is different, because it saved the tokenizer that Unsloth had changed. PR 4 saves the pinned one. `tokenizer.json` and the chat template are identical. The new config also includes the loading options `is_local` and `local_files_only`. Neither contains a path.
+- Peak memory is lower for the retry after the last step, because it didn't train.
+- The runtime ID and MF-003a's recorded package versions are the same. The fingerprint also has the Python version and `modelforge_trainer`, which MF-003a didn't record.
+
+**Script errors:** my session scripts had two mistakes. One waited for the wrong import state, so I imported the datasets again. The other expected a run ID instead of the whole run, so it stopped after submitting G4's reference run. That run kept going. Running the fixed script with the same idempotency key returned the same run. No app code changed.
+
+**Found during the session, but not fixed here**
+- **No API route returns a published dataset's manifest checksum.** Training requests need it, so the web app can't submit a run using only the API. For this session, I read it from the dataset store. MF-007c and MF-008a need a route that returns it.
+- **Cleanup leaves Unsloth's `unsloth_compiled_cache/` behind.** It takes about 2.8 MB for each attempt that trains or verifies. It's in the attempt's private folder, so runs don't share it. Removing it changes attempt cleanup, not the trainer code.
+
+**Not tested:**
+- Worker loss beyond the two killed stages, cancellation, GPU lock conflicts, damaged or mismatched checkpoints, held-out results from the published adapter, and browser access from Windows or through an SSH tunnel. These are G5–G9, G11, and G12 in PR 5.
+- fp16, other GPUs, and a full WSL2 shutdown.
+- The exact controller command in the development guide. The session started the same app with the environment's Python instead of `uv run`.
+
+Evidence is in `~/mf-006b/562df1f-1/` on the PC. `evidence/` has the API results and session checks, and `evidence/private/` has raw output that must not be committed. Apart from three files with local paths (the MF-003a checksum list from before the session and both install logs), the files outside `private/` had no home folder paths or text from fixture messages longer than 25 characters when I checked. The second MF-003a checksum list was made after that check, and it's identical to the first. `evidence-checksums.txt` has checksums for the files outside `private/`. Keep the folder for review. No weights, raw logs, or databases were copied into the repository.
+
+Next action: Andrew decides when to merge PR 4. If its trainer code changes, rerun every affected check on the new commit. PR 5 and its GPU session each need separate approval.
