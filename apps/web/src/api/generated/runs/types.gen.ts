@@ -164,6 +164,24 @@ export type CheckpointSaved = {
 };
 
 /**
+ * ComparableEval
+ */
+export type ComparableEval = {
+    /**
+     * Comparable
+     */
+    comparable?: true;
+    /**
+     * Counts
+     */
+    counts: Array<EvalCountDelta>;
+    /**
+     * Rows
+     */
+    rows: Array<EvalRowChange>;
+};
+
+/**
  * ConfigIssue
  */
 export type ConfigIssue = {
@@ -373,6 +391,22 @@ export type EvalCaseResult = {
      * Row Id
      */
     row_id: string;
+};
+
+/**
+ * EvalCountDelta
+ */
+export type EvalCountDelta = {
+    base: EvalCounts;
+    /**
+     * Delta Correct
+     */
+    delta_correct: number;
+    /**
+     * Kind
+     */
+    kind: 'json' | 'tool_call' | 'text' | 'overall';
+    tuned: EvalCounts;
 };
 
 /**
@@ -586,6 +620,24 @@ export type EvalRequest = {
 };
 
 /**
+ * EvalRowChange
+ */
+export type EvalRowChange = {
+    /**
+     * Change
+     */
+    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong';
+    /**
+     * Kind
+     */
+    kind: 'json' | 'tool_call' | 'text';
+    /**
+     * Row Id
+     */
+    row_id: string;
+};
+
+/**
  * EventPage
  */
 export type EventPage = {
@@ -601,6 +653,20 @@ export type EventPage = {
      * Next After
      */
     next_after: number;
+};
+
+/**
+ * IncomparableEval
+ */
+export type IncomparableEval = {
+    /**
+     * Comparable
+     */
+    comparable?: false;
+    /**
+     * Reasons
+     */
+    reasons: Array<string>;
 };
 
 /**
@@ -620,7 +686,7 @@ export type IssueRow = {
     /**
      * Split
      */
-    split: 'train' | 'validation';
+    split: 'train' | 'validation' | 'evaluation';
 };
 
 /**
@@ -675,7 +741,9 @@ export type JobRun = {
         kind: 'cpu_test';
     } & CpuJobRequest) | ({
         kind: 'sft';
-    } & SftJobRequest) | null;
+    } & SftJobRequest) | ({
+        kind: 'eval';
+    } & EvalRequest) | null;
     /**
      * Run Id
      */
@@ -1151,7 +1219,7 @@ export type RunAttempt = {
      */
     released_at: string | null;
     /**
-     * Null until preflight passes, and for CPU test runs.
+     * Null until training preflight passes, and for CPU test or evaluation runs.
      */
     resolved_config: ResolvedSftConfig | null;
     /**
@@ -1616,6 +1684,54 @@ export type WorkerIssue = {
     message: string;
 };
 
+export type CompareEvaluationsData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Base
+         */
+        base: string;
+        /**
+         * Tuned
+         */
+        tuned: string;
+    };
+    url: '/api/evaluations/compare';
+};
+
+export type CompareEvaluationsErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type CompareEvaluationsError = CompareEvaluationsErrors[keyof CompareEvaluationsErrors];
+
+export type CompareEvaluationsResponses = {
+    /**
+     * Response Compareevaluations
+     *
+     * Successful Response
+     */
+    200: ({
+        comparable: true;
+    } & ComparableEval) | ({
+        comparable: false;
+    } & IncomparableEval);
+};
+
+export type CompareEvaluationsResponse = CompareEvaluationsResponses[keyof CompareEvaluationsResponses];
+
 export type ListRunsData = {
     body?: never;
     path?: never;
@@ -1662,7 +1778,9 @@ export type SubmitRunData = {
         kind: 'cpu_test';
     } & CpuJobRequest) | ({
         kind: 'sft';
-    } & SftJobRequest);
+    } & SftJobRequest) | ({
+        kind: 'eval';
+    } & EvalRequest);
     headers: {
         /**
          * Idempotency-Key

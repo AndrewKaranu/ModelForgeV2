@@ -38,6 +38,7 @@ from .worker_protocol import (
     STOP,
     SUPERVISOR_LOCK,
     AttemptSpec,
+    EvalAttemptSpec,
     Heartbeat,
     UnsafeFileError,
     WorkerMessage,
@@ -98,10 +99,12 @@ def worker_environment() -> dict[str, str]:
 class LocalAttemptHost:
     worker_id = "local"
 
-    def __init__(self, root: Path, command: Sequence[str] | None = None):
+    def __init__(self, root: Path, command: Sequence[str] | None = None, *,
+                 evaluation_command: Sequence[str] | None = None):
         """`command` starts a supervisor. Without it, existing attempts can still be managed."""
         self.root = root / "attempts"
         self.command = tuple(command) if command is not None else None
+        self.evaluation_command = tuple(evaluation_command) if evaluation_command is not None else None
         self._launched: dict[str, subprocess.Popen] = {}
         # The last message read from each journal, and where the next one starts.
         self._read: dict[str, tuple[int, int]] = {}
@@ -114,7 +117,7 @@ class LocalAttemptHost:
         return self.root / f".{attempt_id}"
 
     def prepare(
-        self, spec: AttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
+        self, spec: AttemptSpec | EvalAttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
         open_checkpoint: Callable[[ArtifactFile], BinaryIO],
     ) -> None:
         """Create the attempt's folder and copy its inputs. Repeating this has no effect."""
@@ -127,10 +130,11 @@ class LocalAttemptHost:
         shutil.rmtree(draft, ignore_errors=True)
         draft.mkdir(mode=0o700)
         # Copy instead of linking, so the worker can't change stored files.
-        for file in (*spec.train, *spec.validation):
+        inputs = (*spec.suite, *spec.adapter_files) if isinstance(spec, EvalAttemptSpec) else (*spec.train, *spec.validation)
+        for file in inputs:
             with open_input(file.artifact) as source:
                 copy_new(source, draft / file.path)
-        if spec.start_checkpoint is not None:
+        if isinstance(spec, AttemptSpec) and spec.start_checkpoint is not None:
             for file in spec.start_checkpoint.files:
                 with open_checkpoint(file) as source:
                     copy_new(source, draft / START_CHECKPOINT / file.path)
@@ -140,25 +144,26 @@ class LocalAttemptHost:
         os.rename(draft, folder)
         sync_directory(self.root)
 
-    def launch(self, spec: AttemptSpec) -> None:
+    def launch(self, spec: AttemptSpec | EvalAttemptSpec) -> None:
         """Start a supervisor that outlives the controller. Launching again is safe.
 
         Raises SpecChangedError if the prepared spec isn't exactly this one. The supervisor gets
         its checksum too, because the file could still change before it's read.
         """
-        if self.command is None:
-            raise FileNotFoundError("No training worker is configured")
+        command = self.evaluation_command if isinstance(spec, EvalAttemptSpec) else self.command
+        if command is None:
+            raise FileNotFoundError("No worker is configured for this run")
         attempt_id, content = spec.attempt_id, spec.encode()
         folder = self._folder(attempt_id)
         if read_json_file(folder, SPEC) != content:
             raise SpecChangedError
-        arguments = (str(folder), sha256(content).hexdigest(), *self.command[1:])
+        arguments = (str(folder), sha256(content).hexdigest(), *command[1:])
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
         output = os.open(folder / OUTPUT, flags, 0o600)
         try:
             self._launched[attempt_id] = subprocess.Popen(
                 # -P keeps Python from importing modules from the attempt folder.
-                [self.command[0], "-P", "-m", "modelforge.sft_supervisor", *arguments],
+                [command[0], "-P", "-m", "modelforge.sft_supervisor", *arguments],
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 cwd=folder, env=worker_environment(), start_new_session=True,
             )

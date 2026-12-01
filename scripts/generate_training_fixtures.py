@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from modelforge.dataset_contracts import ArtifactRef
+from modelforge.evaluation_contracts import EvalBaseModel, EvalCaseResult, EvalMetrics, EvalProtocol, EvalReport, EvalRequest, IncomparableEval
 from modelforge.run_contracts import (
     AttemptPage,
     CheckpointPage,
@@ -24,6 +25,7 @@ from modelforge.run_contracts import (
 from modelforge.training_contracts import (
     ArtifactFile,
     CheckpointManifest,
+    DatasetVersionRef,
     ModelArtifactManifest,
     ModelRecipe,
     RunEvent,
@@ -302,6 +304,29 @@ def preflight_report() -> str:
     })))
 
 
+def evaluation_example() -> EvalReport:
+    suite = DatasetVersionRef(dataset_id="ds_held_out", version_id="dsv_held_out_1", manifest=placeholder("held-out suite"))
+    request = EvalRequest.model_validate({
+        "kind": "eval", "suite": suite, "target": {"kind": "base", "recipe": RECIPE.ref},
+    })
+    protocol = EvalProtocol(
+        suite=suite, recipe=RECIPE.ref, base_model=RECIPE.base_model, tokenizer_revision=RECIPE.tokenizer_revision,
+        chat_template_sha256=RECIPE.chat_template_sha256, chat_template_kwargs=RECIPE.chat_template_kwargs,
+        quantization=RECIPE.defaults.quantization, precision="bf16", max_seq_length=RECIPE.max_seq_length_limit,
+        max_new_tokens=request.max_new_tokens, runtime_id=RECIPE.runtime_id,
+    )
+    results = (EvalCaseResult(
+        row_id="held-out:1", kind="text", prompt_sha256=placeholder("held-out prompt").sha256,
+        prompt_tokens=21, output_tokens=5, output="The example order is in transit.",
+        finish="stop", parse="not_applicable", correct=True,
+    ),)
+    return EvalReport(
+        kind="eval_report", run_id="run_base_eval", attempt_id="att_base_eval1", request=request,
+        protocol=protocol, protocol_sha256=protocol.fingerprint(), model=EvalBaseModel.from_recipe(RECIPE),
+        runtime=RUNTIME, results=results, metrics=EvalMetrics.from_results(results), overlap=None,
+    )
+
+
 def build_run_fixtures() -> dict[str, str]:
     """Example run API responses for the run and model views."""
     config = finalize_precision(resolve_sft_request(parse_sft_request(json.dumps(FULL)), RECIPES), "bf16")
@@ -370,6 +395,10 @@ def build_run_fixtures() -> dict[str, str]:
                 "field_path": ["settings", "use_qlora"]}])),
         "training_options": (TrainingOptions, {"available": True, "recipes": [RECIPE.model_dump(mode="json")]}),
         "training_options_unavailable": (TrainingOptions, {"available": False, "recipes": []}),
+        "evaluation_report": (EvalReport, evaluation_example().model_dump(mode="json")),
+        "evaluation_incomparable": (IncomparableEval, {
+            "comparable": False, "reasons": ["The evaluation protocols differ."],
+        }),
         "error_training_unavailable": (RunApiError, error(
             "training_unavailable", "Training isn't available on this controller yet.")),
         "error_attempt_changed": (RunApiError, error(

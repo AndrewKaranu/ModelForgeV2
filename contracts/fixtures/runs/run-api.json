@@ -1563,6 +1563,150 @@
     "available": false,
     "recipes": []
   },
+  "evaluation_report": {
+    "schema_version": 1,
+    "kind": "eval_report",
+    "run_id": "run_base_eval",
+    "attempt_id": "att_base_eval1",
+    "request": {
+      "kind": "eval",
+      "suite": {
+        "dataset_id": "ds_held_out",
+        "version_id": "dsv_held_out_1",
+        "manifest": {
+          "sha256": "78371f68cb6609aa576eb8ac9514107efdad75832d601c4fb9c6331c91422a3e",
+          "size_bytes": 27
+        }
+      },
+      "target": {
+        "kind": "base",
+        "recipe": {
+          "recipe_id": "llama-3.2-1b-instruct-qlora",
+          "recipe_version": 1
+        },
+        "quantization": null
+      },
+      "max_new_tokens": 256,
+      "output_label": null
+    },
+    "protocol": {
+      "schema_version": 1,
+      "suite": {
+        "dataset_id": "ds_held_out",
+        "version_id": "dsv_held_out_1",
+        "manifest": {
+          "sha256": "78371f68cb6609aa576eb8ac9514107efdad75832d601c4fb9c6331c91422a3e",
+          "size_bytes": 27
+        }
+      },
+      "recipe": {
+        "recipe_id": "llama-3.2-1b-instruct-qlora",
+        "recipe_version": 1
+      },
+      "base_model": {
+        "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+        "revision": "0000000000000000000000000000000000000001"
+      },
+      "tokenizer_revision": "0000000000000000000000000000000000000001",
+      "chat_template_sha256": "3c8348aa64f9f88d5cdca8480508edd930b71f3f68df65574a4bacbdafb8761f",
+      "chat_template_kwargs": {
+        "date_string": "26 Jul 2024"
+      },
+      "quantization": "4bit",
+      "precision": "bf16",
+      "max_seq_length": 4096,
+      "decoding": "greedy",
+      "max_new_tokens": 256,
+      "batch_size": 1,
+      "scorer_version": 1,
+      "runtime_id": "mf-train-placeholder"
+    },
+    "protocol_sha256": "8bf21497204db4fca4fbaac6de9c78d28504a56f9b5cea30ceff73026cfb1152",
+    "model": {
+      "kind": "base",
+      "base_model": {
+        "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+        "revision": "0000000000000000000000000000000000000001"
+      },
+      "recipe": {
+        "recipe_id": "llama-3.2-1b-instruct-qlora",
+        "recipe_version": 1
+      },
+      "recipe_default_quantization": "4bit"
+    },
+    "runtime": {
+      "runtime_id": "mf-train-placeholder",
+      "packages": {
+        "unsloth": "placeholder",
+        "trl": "placeholder",
+        "transformers": "placeholder",
+        "peft": "placeholder",
+        "torch": "placeholder",
+        "datasets": "placeholder"
+      },
+      "cuda_version": "placeholder",
+      "driver_version": "placeholder",
+      "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+      "gpu_memory_mib": 8192,
+      "image_digest": null
+    },
+    "results": [
+      {
+        "row_id": "held-out:1",
+        "kind": "text",
+        "prompt_sha256": "f938bafe86757f92eec75fcb3be613476e0bfd19f475359d168bc00c2cecc044",
+        "prompt_tokens": 21,
+        "output_tokens": 5,
+        "output": "The example order is in transit.",
+        "finish": "stop",
+        "parse": "not_applicable",
+        "correct": true,
+        "fields": [],
+        "error_code": null
+      }
+    ],
+    "metrics": {
+      "overall": {
+        "total": 1,
+        "correct": 1,
+        "incorrect": 0,
+        "unparsed": 0,
+        "truncated": 0,
+        "failed": 0
+      },
+      "json_cases": {
+        "total": 0,
+        "correct": 0,
+        "incorrect": 0,
+        "unparsed": 0,
+        "truncated": 0,
+        "failed": 0
+      },
+      "tool_call": {
+        "total": 0,
+        "correct": 0,
+        "incorrect": 0,
+        "unparsed": 0,
+        "truncated": 0,
+        "failed": 0
+      },
+      "text": {
+        "total": 1,
+        "correct": 1,
+        "incorrect": 0,
+        "unparsed": 0,
+        "truncated": 0,
+        "failed": 0
+      }
+    },
+    "overlap": null
+  },
+  "evaluation_incomparable": {
+    "comparable": false,
+    "reasons": [
+      "The evaluation protocols differ."
+    ]
+  },
   "error_training_unavailable": {
     "code": "training_unavailable",
     "message": "Training isn't available on this controller yet.",

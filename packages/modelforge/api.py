@@ -15,7 +15,7 @@ from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
-from .job_api import job_router, training_router
+from .job_api import evaluation_router, job_router, training_router
 from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
@@ -52,6 +52,7 @@ def create_app(
         app.state.training = training
         app.include_router(job_router)
         app.include_router(training_router)
+        app.include_router(evaluation_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -77,6 +78,7 @@ def build_local_app(setup: TrainingSetup | None) -> FastAPI:
     # Training needs POSIX locks and process groups, so Windows uses it through WSL2.
     host = LocalAttemptHost(
         dataset_store.artifacts.root, setup.command if setup is not None else None,
+        evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
     training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
 

@@ -243,6 +243,37 @@
         "title": "CheckpointSaved",
         "type": "object"
       },
+      "ComparableEval": {
+        "additionalProperties": false,
+        "properties": {
+          "comparable": {
+            "const": true,
+            "default": true,
+            "title": "Comparable",
+            "type": "boolean"
+          },
+          "counts": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCountDelta"
+            },
+            "title": "Counts",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/EvalRowChange"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "counts",
+          "rows"
+        ],
+        "title": "ComparableEval",
+        "type": "object"
+      },
       "ConfigIssue": {
         "additionalProperties": false,
         "properties": {
@@ -649,6 +680,46 @@
         "title": "EvalCaseResult",
         "type": "object"
       },
+      "EvalCountDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/EvalCounts"
+          },
+          "delta_correct": {
+            "title": "Delta Correct",
+            "type": "integer"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "json",
+                  "tool_call",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "overall",
+                "type": "string"
+              }
+            ],
+            "title": "Kind"
+          },
+          "tuned": {
+            "$ref": "#/components/schemas/EvalCounts"
+          }
+        },
+        "required": [
+          "kind",
+          "base",
+          "tuned",
+          "delta_correct"
+        ],
+        "title": "EvalCountDelta",
+        "type": "object"
+      },
       "EvalCounts": {
         "additionalProperties": false,
         "description": "Unparsed and truncated are subsets of incorrect. Failed cases have no score.",
@@ -1032,6 +1103,41 @@
         "title": "EvalRequest",
         "type": "object"
       },
+      "EvalRowChange": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "enum": [
+              "fixed",
+              "regressed",
+              "still_correct",
+              "still_wrong"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "json",
+              "tool_call",
+              "text"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "kind",
+          "change"
+        ],
+        "title": "EvalRowChange",
+        "type": "object"
+      },
       "EventPage": {
         "additionalProperties": false,
         "properties": {
@@ -1060,6 +1166,30 @@
         "title": "EventPage",
         "type": "object"
       },
+      "IncomparableEval": {
+        "additionalProperties": false,
+        "properties": {
+          "comparable": {
+            "const": false,
+            "default": false,
+            "title": "Comparable",
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reasons"
+        ],
+        "title": "IncomparableEval",
+        "type": "object"
+      },
       "IssueRow": {
         "additionalProperties": false,
         "description": "The dataset row an issue is about. Never carries the row's content.",
@@ -1085,7 +1215,8 @@
           "split": {
             "enum": [
               "train",
-              "validation"
+              "validation",
+              "evaluation"
             ],
             "title": "Split",
             "type": "string"
@@ -1187,6 +1318,7 @@
                 "discriminator": {
                   "mapping": {
                     "cpu_test": "#/components/schemas/CpuJobRequest",
+                    "eval": "#/components/schemas/EvalRequest",
                     "sft": "#/components/schemas/SftJobRequest"
                   },
                   "propertyName": "kind"
@@ -1197,6 +1329,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SftJobRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EvalRequest"
                   }
                 ]
               },
@@ -2062,7 +2197,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null until preflight passes, and for CPU test runs."
+            "description": "Null until training preflight passes, and for CPU test or evaluation runs."
           },
           "run_id": {
             "title": "Run Id",
@@ -3033,6 +3168,95 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/evaluations/compare": {
+      "get": {
+        "description": "Compare the reports published by two completed evaluations.",
+        "operationId": "compareEvaluations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "base",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Base",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tuned",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Tuned",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "false": "#/components/schemas/IncomparableEval",
+                      "true": "#/components/schemas/ComparableEval"
+                    },
+                    "propertyName": "comparable"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ComparableEval"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IncomparableEval"
+                    }
+                  ],
+                  "title": "Response Compareevaluations"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Compare Evaluations",
+        "tags": [
+          "evaluations"
+        ]
+      }
+    },
     "/api/runs": {
       "get": {
         "operationId": "listRuns",
@@ -3122,6 +3346,7 @@
                 "discriminator": {
                   "mapping": {
                     "cpu_test": "#/components/schemas/CpuJobRequest",
+                    "eval": "#/components/schemas/EvalRequest",
                     "sft": "#/components/schemas/SftJobRequest"
                   },
                   "propertyName": "kind"
@@ -3132,6 +3357,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SftJobRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EvalRequest"
                   }
                 ],
                 "title": "Request"

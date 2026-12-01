@@ -8,6 +8,7 @@ import errno
 import os
 import shutil
 import stat
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
@@ -15,13 +16,15 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, Literal, Self
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter, model_validator
+from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, TypeAdapter, model_validator
 
-from .dataset_contracts import ArtifactRef, NonBlank, _Contract
+from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
+from .evaluation_contracts import EvalProtocol, ResolvedEvalConfig
 from .training_contracts import (
     ArtifactFile,
     CheckpointManifest,
     ConfigIssue,
+    EvalProgress,
     LogLine,
     MetricPoint,
     Precision,
@@ -33,7 +36,7 @@ from .training_contracts import (
     WorkerIssue,
 )
 
-StageName = Literal["preflight", "train", "verify"]
+StageName = Literal["preflight", "train", "verify", "evaluate"]
 
 SPEC = "spec.json"
 STARTED = "started.json"
@@ -60,10 +63,13 @@ ATTEMPT_LOCK = "attempt.lock"
 PREFLIGHT_REPORT = "preflight.json"
 MODEL = "model"
 MODEL_MANIFEST = "model.manifest.json"
+EVAL_OUTPUT = "evaluation.jsonl"
+EVAL_ADAPTER = f"{INPUTS}/adapter"
 # Each checkpoint is in a folder named after its step, next to its manifest.
 CHECKPOINTS = "checkpoints"
 
 STAGE_CHANNEL = "MODELFORGE_STAGE_CHANNEL"
+EVAL_DIAGNOSTICS = "MODELFORGE_EVAL_DIAGNOSTICS"
 
 # How long a launched process has to record its start.
 START_SECONDS = 60.0
@@ -102,6 +108,22 @@ class AttemptSpec(_Contract):
     def encode(self) -> bytes:
         """The exact contents of spec.json."""
         return self.model_dump_json().encode("utf-8")
+
+
+class EvalAttemptSpec(_Contract):
+    schema_version: Literal[1]
+    run_id: NonBlank
+    attempt_id: NonBlank
+    fence: NonBlank
+    config: ResolvedEvalConfig
+    suite: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
+    adapter_files: tuple[ArtifactFile, ...] = ()
+
+    def encode(self) -> bytes:
+        return self.model_dump_json().encode("utf-8")
+
+
+ATTEMPT_SPEC = TypeAdapter(AttemptSpec | EvalAttemptSpec)
 
 
 class SupervisorStart(_Contract):
@@ -158,6 +180,23 @@ class VerificationDone(_Contract):
     verification: ReloadVerification
 
 
+class EvalRawCase(_Contract):
+    """Private raw worker output. Only its file reference is sent in the journal."""
+
+    row_id: NonBlank
+    prompt_sha256: Sha256Digest
+    prompt_tokens: PositiveInt
+    output_tokens: NonNegativeInt
+    output: str
+    finish: Literal["stop", "length", "error"]
+    error_code: NonBlank | None = None
+
+
+class EvaluationDone(_Contract):
+    type: Literal["evaluation_done"] = "evaluation_done"
+    output: ArtifactFile
+
+
 class StageFailed(_Contract):
     """A typed failure. Its message must be safe to show, so never include exception text."""
 
@@ -166,7 +205,8 @@ class StageFailed(_Contract):
 
 
 StageMessage = Annotated[
-    PreflightOutcome | MetricPoint | LogLine | CheckpointWritten | TrainingDone | VerificationDone | StageFailed,
+    PreflightOutcome | MetricPoint | LogLine | CheckpointWritten | TrainingDone | VerificationDone
+    | EvalProgress | EvaluationDone | StageFailed,
     Field(discriminator="type"),
 ]
 STAGE_MESSAGE: TypeAdapter[StageMessage] = TypeAdapter(StageMessage)
@@ -184,6 +224,15 @@ class StageChannel:
     def send(self, message: StageMessage) -> None:
         self._pipe.write(message.model_dump_json().encode("utf-8") + b"\n")
         self._pipe.flush()
+
+
+def evaluation_trace(error: BaseException) -> str:
+    """Record the exception type and code locations without exception text or source lines."""
+    lines = [f"{type(error).__name__} in evaluation worker:"]
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        code = frame.f_code
+        lines.append(f"  {Path(code.co_filename).name}:{line} in {code.co_name}")
+    return "\n".join(lines) + "\n"
 
 
 # ==================== Supervisor to controller ====================
@@ -204,6 +253,17 @@ class ValuesPinned(_Contract):
 class StateEntered(_Contract):
     type: Literal["state_entered"] = "state_entered"
     state: Literal["running", "finalizing"]
+
+
+class EvalValuesPinned(_Contract):
+    type: Literal["eval_values_pinned"] = "eval_values_pinned"
+    protocol: EvalProtocol
+    runtime: RuntimeFingerprint
+
+
+class EvaluationSaved(_Contract):
+    type: Literal["evaluation_saved"] = "evaluation_saved"
+    output: ArtifactFile
 
 
 class CheckpointReported(_Contract):
@@ -229,7 +289,7 @@ class AttemptFailed(_Contract):
 
 JournalBody = Annotated[
     PreflightReported | ValuesPinned | StateEntered | MetricPoint | LogLine | CheckpointReported | ModelSaved
-    | AttemptFailed,
+    | EvalValuesPinned | EvalProgress | EvaluationSaved | AttemptFailed,
     Field(discriminator="type"),
 ]
 
