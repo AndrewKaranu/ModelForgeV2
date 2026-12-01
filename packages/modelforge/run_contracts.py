@@ -13,7 +13,7 @@ from pydantic import (
 )
 
 from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
-from .evaluation_contracts import EvalReport
+from .evaluation_contracts import EvalReport, EvalRequest
 from .training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
@@ -43,8 +43,8 @@ class SftJobRequest(_Contract):
     sft: SftRequest
 
 
-RunRequest = Annotated[CpuJobRequest | SftJobRequest, Field(discriminator="kind")]
-RUN_REQUEST: TypeAdapter[CpuJobRequest | SftJobRequest] = TypeAdapter(RunRequest)
+RunRequest = Annotated[CpuJobRequest | SftJobRequest | EvalRequest, Field(discriminator="kind")]
+RUN_REQUEST: TypeAdapter[CpuJobRequest | SftJobRequest | EvalRequest] = TypeAdapter(RunRequest)
 
 
 class _ConfirmedRun(_Contract):
@@ -171,7 +171,7 @@ class RunAttempt(_Contract):
     created_at: AwareDatetime
     start_checkpoint_id: NonBlank | None = Field(description="Null when the attempt starts at step 0.")
     resolved_config: ResolvedSftConfig | None = Field(
-        description="Null until preflight passes, and for CPU test runs.",
+        description="Null until training preflight passes, and for CPU test or evaluation runs.",
     )
     runtime: RuntimeFingerprint | None = Field(description="Null until preflight passes, and for CPU test runs.")
     worker: WorkerContact | None

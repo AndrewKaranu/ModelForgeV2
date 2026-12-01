@@ -14,6 +14,9 @@ from starlette.exceptions import HTTPException
 
 from .artifact_store import ArtifactIntegrityError
 from .cpu_jobs import CpuJobCoordinator
+from .eval_jobs import EvalConfigError
+from .eval_scoring import compare_reports
+from .evaluation_contracts import EvalComparison, EvalReport, EvalRequest, IncomparableEval
 from .job_ledger import JobError
 from .run_contracts import (
     AttemptPage,
@@ -81,7 +84,8 @@ class _JobRoute(APIRoute):
                 body = RunApiError(code="invalid_request", message="The run request could not be read.")
                 return JSONResponse(body.model_dump(mode="json"), status_code=400)
             except SftConfigError as error:
-                body = RunApiError.from_issues("config_invalid", _CHECK_SETTINGS, error.issues)
+                message = "Check the evaluation settings and try again." if isinstance(error, EvalConfigError) else _CHECK_SETTINGS
+                body = RunApiError.from_issues("config_invalid", message, error.issues)
                 return JSONResponse(body.model_dump(mode="json"), status_code=422)
             except JobError as error:
                 status = _ERRORS.get(error.code)
@@ -135,6 +139,7 @@ _RETRY_CONFLICT = {
 job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
 # A separate prefix, so that a name such as "options" is never read as a run ID.
 training_router = APIRouter(prefix="/api/training", route_class=_JobRoute, tags=["training"])
+evaluation_router = APIRouter(prefix="/api/evaluations", route_class=_JobRoute, tags=["evaluations"])
 
 
 @training_router.get("/options", operation_id="getTrainingOptions")
@@ -149,6 +154,10 @@ async def submit_run(
 ) -> JobRun:
     if isinstance(request, SftJobRequest):
         run = await run_in_threadpool(training.submit, request, idempotency_key)
+        training.wake()
+        return run
+    if isinstance(request, EvalRequest):
+        run = await run_in_threadpool(training.submit_evaluation, request, idempotency_key)
         training.wake()
         return run
     run = await run_in_threadpool(coordinator.ledger.submit, request, idempotency_key)
@@ -221,3 +230,18 @@ async def retry_run(run_id: str, start: RetryRunRequest, coordinator: Coordinato
 @job_router.get("/{run_id}/artifact", responses=_errors(404), operation_id="getRunArtifact")
 def get_run_artifact(run_id: str, coordinator: Coordinator) -> RunArtifact:
     return coordinator.ledger.artifact(run_id)
+
+
+@evaluation_router.get("/compare", responses=_errors(404), operation_id="compareEvaluations")
+def compare_evaluations(
+    coordinator: Coordinator, base: Annotated[str, Query(min_length=1)], tuned: Annotated[str, Query(min_length=1)],
+) -> EvalComparison:
+    """Compare the reports published by two completed evaluations."""
+    ledger = coordinator.ledger
+    runs = ledger.get(base), ledger.get(tuned)
+    if any(run.kind != "eval" or run.state != "succeeded" or run.artifact is None for run in runs):
+        return IncomparableEval(reasons=("Choose two completed evaluations with saved reports.",))
+    before, after = ledger.artifact(base), ledger.artifact(tuned)
+    if not isinstance(before, EvalReport) or not isinstance(after, EvalReport):
+        return IncomparableEval(reasons=("Choose two saved evaluation reports.",))
+    return compare_reports(before, after)

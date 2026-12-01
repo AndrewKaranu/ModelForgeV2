@@ -8,6 +8,7 @@ from unittest import TestCase
 from pydantic import ValidationError
 
 from modelforge.dataset_contracts import ArtifactRef
+from modelforge.evaluation_contracts import EvalReport, IncomparableEval
 from modelforge.run_contracts import (
     RUN_REQUEST,
     AttemptPage,
@@ -46,6 +47,7 @@ class RunFixtureTests(TestCase):
             "runs": JobPage, "attempts": AttemptPage, "checkpoints": CheckpointPage, "events": EventPage,
             "output": OutputPage, "retry_from_checkpoint": RetryRunRequest,
             "training_options": TrainingOptions, "training_options_unavailable": TrainingOptions,
+            "evaluation_report": EvalReport, "evaluation_incomparable": IncomparableEval,
             "error_settings": RunApiError, "error_training_unavailable": RunApiError,
             "error_attempt_changed": RunApiError, "error_run_changed": RunApiError,
         }

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ModelRecipe.model_validate_json(
     (ROOT / "runtimes/unsloth/recipes/llama-3.2-1b-instruct-qlora.json").read_text())
 STAGE = Path(__file__).with_name("sft_stage.py")
+EVAL_STAGE = Path(__file__).with_name("eval_stage.py")
 CALLS = {
     "claim": (JobLedger, "claim_training"), "prepare": (LocalAttemptHost, "prepare"),
     "mark_launched": (JobLedger, "mark_launched"), "launch": (LocalAttemptHost, "launch"),
@@ -34,7 +35,9 @@ CALLS = {
 
 def setup(control: Path) -> TrainingSetup:
     return TrainingSetup(
-        command=(sys.executable, sys.executable, str(STAGE), str(control)), recipes={RECIPE.recipe_id: RECIPE})
+        command=(sys.executable, sys.executable, str(STAGE), str(control)), recipes={RECIPE.recipe_id: RECIPE},
+        evaluation_command=(sys.executable, sys.executable, str(EVAL_STAGE), str(control)),
+    )
 
 
 def crash_at(point: str) -> None:

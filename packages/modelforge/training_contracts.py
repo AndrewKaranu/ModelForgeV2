@@ -424,7 +424,7 @@ def _check_resolution(resolution: SettingResolution, config: ResolvedSftConfig) 
 # Events and API errors list at most this many issues, next to the full count.
 MAX_LISTED_ISSUES = 50
 
-DatasetSplit = Literal["train", "validation"]
+DatasetSplit = Literal["train", "validation", "evaluation"]
 RowIssueReason = Literal[
     "tools_unsupported",
     "system_role_unsupported",

@@ -274,9 +274,7 @@ class ReportTests(TestCase):
             EvalReport.model_validate({**dict(report), "metrics": self.report(wrong=(0,)).metrics})
         with self.assertRaisesRegex(ValidationError, "Protocol fingerprint"):
             EvalReport.model_validate({**dict(report), "protocol_sha256": "f" * 64})
-        # Publishing the contract does not enable job submission until the worker path exists.
-        with self.assertRaises(ValidationError):
-            RUN_REQUEST.validate_json(report.request.model_dump_json())
+        self.assertEqual(RUN_REQUEST.validate_json(report.request.model_dump_json()), report.request)
 
     def test_adapter_identity_is_from_exact_manifest_bytes(self):
         source = FIXTURES.parents[2] / "contracts/fixtures/training/model-artifact.json"

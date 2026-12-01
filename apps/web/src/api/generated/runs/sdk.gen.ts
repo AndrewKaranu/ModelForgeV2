@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CancelRunData, CancelRunErrors, CancelRunResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
+import type { CancelRunData, CancelRunErrors, CancelRunResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,13 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Compare Evaluations
+ *
+ * Compare the reports published by two completed evaluations.
+ */
+export const compareEvaluations = <ThrowOnError extends boolean = false>(options: Options<CompareEvaluationsData, ThrowOnError>): RequestResult<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError> => (options.client ?? client).get<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError>({ url: '/api/evaluations/compare', ...options });
 
 /**
  * List Runs

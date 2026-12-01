@@ -1,0 +1,190 @@
+"""Exercise evaluation jobs through the same durable GPU supervisor with CPU stand-ins."""
+
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock
+
+from eval_stage import PRIVATE_OUTPUT
+from local_client import TestClient
+from run_controls import confirmed
+from sft_controller import RECIPE, setup
+from test_evaluation import rows
+from test_sft_jobs import TrainingTestCase, publish
+
+from modelforge.api import build_local_app
+from modelforge.eval_scoring import case_from_row
+from modelforge.evaluation_contracts import EvalRequest
+from modelforge.job_ledger import JobError
+from modelforge.local_attempt_host import LocalAttemptHost
+from modelforge.run_contracts import CancelRunRequest, RetryRunRequest
+from modelforge.sft_jobs import SftCoordinator
+from modelforge.training_contracts import validate_run_events
+from runtimes.unsloth import eval_stage as runtime_stage
+from scripts.generate_training_fixtures import evaluation_example
+
+
+class EvaluationJobTests(TrainingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.suite = publish(self.store, "test")
+
+    def new_coordinator(self, root=None):
+        worker = setup(self.control)
+        host = LocalAttemptHost(root or self.root, worker.command, evaluation_command=worker.evaluation_command)
+        return SftCoordinator(self.ledger, self.store, host, worker.recipes)
+
+    def request_for(self, *, suite=None, adapter=None):
+        target = ({"kind": "adapter", "run_id": adapter} if adapter else
+                  {"kind": "base", "recipe": RECIPE.ref.model_dump()})
+        return EvalRequest.model_validate_json(json.dumps({
+            "kind": "eval", "suite": suite or self.suite, "target": target,
+        }))
+
+    def baseline(self, key="baseline"):
+        return self.training.submit_evaluation(self.request_for(), key)
+
+    def history(self, run_id):
+        history = self.ledger.events(run_id, 0, 100).events
+        self.assertEqual(validate_run_events(history, run_kind="eval"), self.ledger.get(run_id).state)
+        return history
+
+    def test_api_publishes_comparable_reports_and_rejects_training_and_validation_versions(self):
+        with TestClient(build_local_app(setup(self.control))) as client:
+            def submit(request, key):
+                return client.post("/api/runs", json=request.model_dump(mode="json"),
+                                   headers={"Idempotency-Key": key})
+
+            def complete(response):
+                self.assertEqual(response.status_code, 201, response.text)
+                run_id = response.json()["run_id"]
+
+                def succeeded():
+                    run = self.ledger.get(run_id)
+                    if run.state in ("failed", "interrupted", "cancelled"):
+                        self.fail(f"Run ended unexpectedly with {run.error}")
+                    return run if run.state == "succeeded" and not run.worker_active else None
+
+                return self.wait(succeeded, seconds=25)
+
+            base_request = self.request_for()
+            base = complete(submit(base_request, "base"))
+            self.assertEqual(submit(base_request, "base").json()["run_id"], base.run_id)
+            self.assertEqual(submit(base_request.model_copy(update={"max_new_tokens": 100}), "base").status_code, 409)
+            trained = complete(submit(self.request, "training"))
+            for suite in (self.request.sft.train_dataset, self.request.sft.validation_dataset):
+                refused = submit(self.request_for(suite=suite.model_dump(), adapter=trained.run_id), suite.dataset_id)
+                self.assertEqual(refused.status_code, 422, refused.text)
+                self.assertEqual(refused.json()["issues"][0]["field_path"], ["suite"])
+            tuned = complete(submit(self.request_for(adapter=trained.run_id), "tuned"))
+            baseline = client.get(f"/api/runs/{base.run_id}/artifact").json()
+            adapted = client.get(f"/api/runs/{tuned.run_id}/artifact").json()
+            self.assertEqual(baseline["kind"], "eval_report")
+            self.assertEqual(adapted["model"]["manifest"], trained.artifact.model_dump())
+            self.assertEqual(adapted["protocol_sha256"], baseline["protocol_sha256"])
+            self.assertEqual(adapted["overlap"], 0)
+            self.assertEqual(baseline["results"][0]["output"], PRIVATE_OUTPUT)
+            counts = client.get(f"/api/evaluations/compare?base={base.run_id}&tuned={tuned.run_id}").json()
+            self.assertTrue(counts["comparable"], counts)
+            self.assertEqual(counts["counts"][0]["delta_correct"], 1)
+            backwards = client.get(f"/api/evaluations/compare?base={tuned.run_id}&tuned={base.run_id}").json()
+            self.assertFalse(backwards["comparable"], backwards)
+            events = client.get(f"/api/runs/{base.run_id}/events?limit=100").text
+            self.assertNotIn(PRIVATE_OUTPUT, events)
+            output = client.get(f"/api/runs/{base.run_id}/attempts/{base.attempt_id}/output").json()
+            self.assertNotIn(PRIVATE_OUTPUT, output["text"])
+            self.assertEqual(client.get(f"/api/runs/{base.run_id}/checkpoints").json()["checkpoints"], [])
+
+    def test_shared_queue_and_restart_keep_one_active_gpu_attempt(self):
+        evaluation = self.baseline()
+        training = self.submit()
+        self.start_until_waiting("evaluate", evaluation)
+        self.assertEqual(self.ledger.get(evaluation.run_id).state, "running")
+        self.assertEqual(self.ledger.get(training.run_id).state, "queued")
+        resumed_controller = self.new_coordinator()
+        self.release("go")
+        result = self.finish(evaluation, training=resumed_controller)
+        self.assertEqual((result.state, result.attempt_id), ("succeeded", evaluation.attempt_id))
+        trained = self.finish(training, training=resumed_controller)
+        self.assertEqual(trained.state, "succeeded")
+        progress = [event.payload.done for event in self.history(evaluation.run_id)
+                    if event.payload.type == "eval_progress"]
+        self.assertEqual(progress, list(range(1, 33)))
+        worker_log = (self.folder(evaluation) / "worker.log").read_text()
+        self.assertNotIn(PRIVATE_OUTPUT, worker_log)
+
+    def test_worker_death_allows_retry_from_case_one_only(self):
+        self.plan(evaluate={"kill": True})
+        failed = self.finish(self.baseline())
+        self.assertEqual(failed.state, "interrupted")
+        shown = confirmed(self.ledger, failed.run_id)
+        with self.assertRaises(JobError) as error:
+            self.training.retry(failed.run_id, RetryRunRequest(
+                **shown, start_from="checkpoint", checkpoint_id="unavailable",
+            ))
+        self.assertEqual(error.exception.code, "checkpoint_not_found")
+        self.plan()
+        retried = self.training.retry(failed.run_id, RetryRunRequest(**shown))
+        done = self.finish(retried)
+        self.assertEqual((done.state, done.attempt_number), ("succeeded", 2))
+        new = [event.payload.done for event in self.history(done.run_id)
+               if event.attempt_id == done.attempt_id and event.payload.type == "eval_progress"]
+        self.assertEqual(new, list(range(1, 33)))
+
+    def test_cancel_and_incomplete_output_never_publish_a_report(self):
+        active = self.start_until_waiting("evaluate", self.baseline())
+        self.ledger.cancel(active.run_id, CancelRunRequest(**confirmed(self.ledger, active.run_id)))
+        stopped = self.finish(active)
+        self.assertEqual(stopped.state, "cancelled")
+        self.assertIsNone(stopped.artifact)
+
+        self.plan(evaluate={"missing": True})
+        incomplete = self.finish(self.baseline("incomplete"))
+        self.assertEqual((incomplete.state, incomplete.error.code), ("interrupted", "artifact_invalid"))
+        self.assertIsNone(incomplete.artifact)
+
+    def test_a_tool_suite_requires_a_supported_template_parser_before_queueing(self):
+        unknown = RECIPE.model_copy(update={"chat_template_sha256": "a" * 64})
+        worker = setup(self.control)
+        with TestClient(build_local_app(type(worker)(worker.command, {unknown.recipe_id: unknown},
+                                                     worker.evaluation_command))) as client:
+            response = client.post("/api/runs", json=self.request_for().model_dump(mode="json"),
+                                   headers={"Idempotency-Key": "unknown-parser"})
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertIn("no supported parser", response.json()["issues"][0]["message"])
+            self.assertEqual(client.get("/api/runs").json()["runs"], [])
+
+
+class GenerationTests(TestCase):
+    def test_uses_greedy_settings_and_reports_eos_truncation_and_failure(self):
+        class Batch(dict):
+            def to(self, device):
+                return self
+
+        protocol = evaluation_example().protocol.model_copy(update={"max_new_tokens": 2})
+        case = case_from_row(rows("test")[0])
+        tokenizer = Mock(return_value=Batch(input_ids=SimpleNamespace(shape=(1, 3))))
+        tokenizer.pad_token_id = 0
+        tokenizer.decode.return_value = "Example"
+        model = Mock()
+        model.generation_config.eos_token_id = [7, 8]
+        torch = SimpleNamespace(no_grad=nullcontext)
+
+        def generate():
+            return runtime_stage._generate(model, tokenizer, torch, protocol, case, "Pinned prompt", 3)
+
+        for generated, finish in (([11, 7], "stop"), ([11, 13], "length")):
+            with self.subTest(finish=finish):
+                sequences = Mock()
+                sequences.__getitem__ = Mock(return_value=generated)
+                model.generate.return_value = SimpleNamespace(sequences=sequences)
+                result = generate()
+                self.assertEqual((result.finish, result.output, result.output_tokens), (finish, "Example", 2))
+                self.assertFalse(model.generate.call_args.kwargs["do_sample"])
+                self.assertEqual(model.generate.call_args.kwargs["num_beams"], 1)
+                self.assertEqual(model.generate.call_args.kwargs["max_new_tokens"], 2)
+        model.generate.side_effect = ValueError(PRIVATE_OUTPUT)
+        result = generate()
+        self.assertEqual((result.finish, result.error_code, result.output), ("error", "generation_failed", ""))
+        self.assertNotIn(PRIVATE_OUTPUT, result.model_dump_json())

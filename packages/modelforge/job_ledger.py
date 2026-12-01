@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from .artifact_store import ArtifactIntegrityError, ArtifactStore
 from .checkpoint_store import CheckpointError, check_resume, checkpoint_id, damaged_checkpoint
 from .dataset_contracts import ArtifactRef
+from .evaluation_contracts import EvalProtocol, EvalReport, EvalRequest, ResolvedEvalConfig
 from .job_migrations import LEDGER_VERSION, migrate_run_metadata
 from .run_contracts import (
     RUN_ARTIFACT,
@@ -44,6 +45,7 @@ from .training_contracts import (
     CheckpointSaved,
     ConnectionHealth,
     EventPayload,
+    EvalProgress,
     LogLine,
     MetricPoint,
     ModelArtifactManifest,
@@ -61,6 +63,8 @@ from .training_contracts import (
 from .worker_protocol import (
     AttemptFailed,
     CheckpointReported,
+    EvaluationSaved,
+    EvalValuesPinned,
     ModelSaved,
     PreflightReported,
     StateEntered,
@@ -122,12 +126,13 @@ class Attempt(AttemptOwner):
 
 @dataclass(frozen=True)
 class TrainingAttempt(AttemptOwner):
-    """A training attempt that may still have work to do or processes running."""
+    """A GPU attempt that may still have work to do or processes running."""
 
     # Whether it's the run's current attempt and the run is active.
     active: bool
     launched: bool
     journal_position: int
+    kind: RunKind = "sft"
 
 
 _ACTIVE = frozenset({"validating", "running", "finalizing"})
@@ -140,7 +145,7 @@ _UNREADABLE = RunError(
 _CANCELLED = RunError(code="cancelled_by_user", message="The run was cancelled.", retryable=False)
 _CONNECTED_FOR = timedelta(seconds=15)
 _STALE_FOR = timedelta(seconds=60)
-_ARTIFACT_KINDS: dict[RunKind, str] = {"cpu_test": "cpu_test", "sft": "lora_adapter"}
+_ARTIFACT_KINDS: dict[RunKind, str] = {"cpu_test": "cpu_test", "sft": "lora_adapter", "eval": "eval_report"}
 
 # Every run has a row for its current attempt.
 _RUNS = """
@@ -276,14 +281,18 @@ class JobLedger:
         with self._connection() as db:
             return self._submitted(db, request, key)
 
-    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | None = None) -> JobRun:
-        """Queue a run. Training also needs its resolved config, which is saved and can't change."""
+    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
+        """Queue a run. GPU jobs save their submission-time config with the request."""
         submitted = request.model_dump_json()
         with self._write() as db:
             if (prior := self._submitted(db, request, key)) is not None:
                 return prior
             if not isinstance(request, CpuJobRequest) and config is None:
                 raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+            if isinstance(request, EvalRequest) and (not isinstance(config, ResolvedEvalConfig) or request != config.request):
+                raise ValueError("An evaluation must save the config resolved for its request")
+            if request.kind == "sft" and not isinstance(config, ResolvedSftConfig):
+                raise ValueError("A training run must save its resolved training config")
             run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
             # A run can't be saved without its current attempt, so the attempt goes first.
             db.execute("""
@@ -322,26 +331,27 @@ class JobLedger:
         return EventPage(events=events, next_after=events[-1].sequence if events else after, has_more=len(rows) > limit)
 
     @staticmethod
-    def _view(row: sqlite3.Row) -> RunAttempt:
+    def _view(row: sqlite3.Row, kind: str) -> RunAttempt:
         config, runtime = row["config_json"], row["runtime_json"]
         return RunAttempt(
             run_id=row["run_id"], attempt_id=row["attempt_id"], number=row["number"],
             created_at=_time(row["created_at"]), start_checkpoint_id=row["start_checkpoint_id"],
-            resolved_config=ResolvedSftConfig.model_validate_json(config) if config is not None else None,
+            resolved_config=ResolvedSftConfig.model_validate_json(config) if config is not None and kind == "sft" else None,
             runtime=RuntimeFingerprint.model_validate_json(runtime) if runtime is not None else None,
             worker=_worker(row), launched_at=_time(row["launched_at"]), released_at=_time(row["released_at"]),
         )
 
     def attempt(self, run_id: str, attempt_id: str) -> RunAttempt:
-        return self._view(self._attempt(run_id, attempt_id))
+        row = self._attempt(run_id, attempt_id)
+        return self._view(row, row["run_kind"])
 
     def attempts(self, run_id: str, offset: int, limit: int) -> AttemptPage:
         with self._connection() as db:
-            self._row(db, run_id)
+            kind = self._row(db, run_id)["kind"]
             rows = db.execute("""
                 SELECT * FROM run_attempts WHERE run_id = ? ORDER BY number DESC LIMIT ? OFFSET ?
             """, (run_id, limit + 1, offset)).fetchall()
-        attempts = tuple(self._view(row) for row in rows[:limit])
+        attempts = tuple(self._view(row, kind) for row in rows[:limit])
         return AttemptPage(attempts=attempts, next_offset=offset + limit if len(rows) > limit else None)
 
     def checkpoints(self, run_id: str, offset: int, limit: int) -> CheckpointPage:
@@ -359,10 +369,10 @@ class JobLedger:
 
     def _attempt(self, run_id: str, attempt_id: str) -> sqlite3.Row:
         with self._connection() as db:
-            self._row(db, run_id)
+            kind = self._row(db, run_id)["kind"]
             row = db.execute("""
-                SELECT * FROM run_attempts WHERE run_id = ? AND attempt_id = ?
-            """, (run_id, attempt_id)).fetchone()
+                SELECT *, ? AS run_kind FROM run_attempts WHERE run_id = ? AND attempt_id = ?
+            """, (kind, run_id, attempt_id)).fetchone()
         if row is None:
             raise JobError("attempt_not_found", "This run does not have that attempt.")
         return row
@@ -526,10 +536,11 @@ class JobLedger:
     @staticmethod
     def _start_checkpoint(db: sqlite3.Connection, run: sqlite3.Row, start: RetryRunRequest) -> str | None:
         """The checkpoint for a new attempt, or None for step 0. Its files are checked before use."""
-        if run["kind"] == "cpu_test":
-            # The CPU executor always starts over, so an attempt must not claim otherwise.
+        if run["kind"] in ("cpu_test", "eval"):
+            # Evaluation and CPU test attempts always start from the beginning.
             if start.start_from == "checkpoint":
-                raise JobError("checkpoint_not_found", "CPU test runs can't start from a checkpoint.")
+                kind = "CPU test" if run["kind"] == "cpu_test" else "Evaluation"
+                raise JobError("checkpoint_not_found", f"{kind} runs can't start from a checkpoint.")
             return None
         if start.start_from == "beginning":
             return None
@@ -555,12 +566,14 @@ class JobLedger:
             raise JobError("checkpoint_not_found", message)
         return wanted
 
-    def retry(self, run_id: str, start: RetryRunRequest, *, training_available: bool = True) -> JobRun:
+    def retry(self, run_id: str, start: RetryRunRequest, *, training_available: bool = True,
+              evaluation_available: bool = True) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
             sequence = self._require_shown(db, row, start)
             # Don't queue a training run that nothing can start.
-            if row["kind"] == "sft" and not training_available:
+            if ((row["kind"] == "sft" and not training_available)
+                    or (row["kind"] == "eval" and not evaluation_available)):
                 raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             if row["state"] != "interrupted":
                 raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
@@ -582,10 +595,10 @@ class JobLedger:
         """Every attempt to manage: current ones in active runs, and any whose exit isn't confirmed."""
         with self._connection() as db:
             rows = db.execute("""
-                SELECT attempt.*, runs.fence, runs.state IN ('validating', 'running', 'finalizing')
+                SELECT attempt.*, runs.kind, runs.fence, runs.state IN ('validating', 'running', 'finalizing')
                     AND runs.attempt_id = attempt.attempt_id AS active
                 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
-                WHERE runs.kind = 'sft' AND (
+                WHERE runs.kind IN ('sft', 'eval') AND (
                     (attempt.launched_at IS NOT NULL AND attempt.released_at IS NULL)
                     OR (runs.state IN ('validating', 'running', 'finalizing')
                         AND runs.attempt_id = attempt.attempt_id)
@@ -596,22 +609,23 @@ class JobLedger:
             # An old attempt doesn't get its run's new fence.
             run_id=row["run_id"], attempt_id=row["attempt_id"], fence=row["fence"] if row["active"] else "",
             active=bool(row["active"]), launched=row["launched_at"] is not None,
-            journal_position=row["journal_position"],
+            journal_position=row["journal_position"], kind=row["kind"],
         ) for row in rows)
 
-    def claim_training(self) -> bool:
-        """Claim the oldest queued training run, but only when no other attempt could be running."""
+    def claim_training(self, *, include_eval: bool = True, include_sft: bool = True) -> bool:
+        """Claim the oldest runnable GPU job while the worker is idle."""
         with self._write() as db:
             busy = db.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM run_attempts WHERE launched_at IS NOT NULL AND released_at IS NULL
                 ) OR EXISTS (
-                    SELECT 1 FROM runs WHERE kind = 'sft' AND state IN ('validating', 'running', 'finalizing')
+                    SELECT 1 FROM runs WHERE kind IN ('sft', 'eval') AND state IN ('validating', 'running', 'finalizing')
                 )
             """).fetchone()[0]
             row = None if busy else db.execute("""
-                SELECT * FROM runs WHERE state = 'queued' AND kind = 'sft' ORDER BY created_at, rowid LIMIT 1
-            """).fetchone()
+                SELECT * FROM runs WHERE state = 'queued' AND ((kind = 'sft' AND ?) OR (kind = 'eval' AND ?))
+                ORDER BY created_at, rowid LIMIT 1
+            """, (include_sft, include_eval)).fetchone()
             if row is None:
                 return False
             self._append(db, row, self._transition(row, "validating"))
@@ -648,6 +662,33 @@ class JobLedger:
         with self._connection() as db:
             self._active(db, attempt)
             return self._start_manifest(db, attempt.run_id, attempt.attempt_id)
+
+    @staticmethod
+    def _eval_config(db: sqlite3.Connection, row: sqlite3.Row) -> ResolvedEvalConfig:
+        try:
+            config = ResolvedEvalConfig.model_validate_json(row["config_json"] or "")
+            first = db.execute("""
+                SELECT config_json FROM run_attempts WHERE run_id = ? AND config_json IS NOT NULL
+                ORDER BY number LIMIT 1
+            """, (row["run_id"],)).fetchone()
+            if first is not None:
+                protocol = EvalProtocol.model_validate_json(first["config_json"])
+                if config.protocol(protocol.precision).fingerprint() != protocol.fingerprint():
+                    raise ValueError("The saved protocol does not match the submission")
+                config = config.model_copy(update={"precision": protocol.precision})
+            return config
+        except (ValidationError, ValueError):
+            raise JobError("config_invalid", "This ModelForge version can't read the evaluation config.") from None
+
+    def evaluation_config(self, attempt: AttemptOwner) -> ResolvedEvalConfig:
+        """Reload the original pins, including precision selected by the first successful preflight."""
+        with self._connection() as db:
+            return self._eval_config(db, self._active(db, attempt))
+
+    def evaluation_values(self, attempt: AttemptOwner) -> tuple[EvalProtocol, RuntimeFingerprint]:
+        row = self._attempt(attempt.run_id, attempt.attempt_id)
+        return (EvalProtocol.model_validate_json(row["config_json"] or ""),
+                RuntimeFingerprint.model_validate_json(row["runtime_json"] or ""))
 
     def _start_manifest(self, db: sqlite3.Connection, run_id: str, attempt_id: str) -> CheckpointManifest | None:
         """Check the starting checkpoint against what the attempt that made it saved."""
@@ -717,7 +758,7 @@ class JobLedger:
     def _finished(db: sqlite3.Connection, attempt_id: str) -> bool:
         return db.execute("""
             SELECT 1 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
-            WHERE attempt.attempt_id = ? AND runs.kind = 'sft'
+            WHERE attempt.attempt_id = ? AND runs.kind IN ('sft', 'eval')
                 AND (attempt.launched_at IS NULL OR attempt.released_at IS NOT NULL)
                 AND NOT (runs.attempt_id = attempt.attempt_id
                     AND runs.state IN ('queued', 'validating', 'running', 'finalizing'))
@@ -748,7 +789,7 @@ class JobLedger:
                 at.astimezone(UTC).isoformat(timespec="microseconds"), attempt_id,
             ))
 
-    def apply(self, attempt: AttemptOwner, message: WorkerMessage) -> None:
+    def apply(self, attempt: AttemptOwner, message: WorkerMessage, *, eval_report: ArtifactRef | None = None) -> None:
         """Save one journal message, with its events and the new journal position, or save nothing.
 
         Any files the message names must already be in the artifact store. Repeating a saved
@@ -770,13 +811,14 @@ class JobLedger:
             if message.number != position + 1:
                 raise JobError("journal_invalid", "A journal message is missing.")
             row = self._active(db, attempt)
-            self._apply(db, row, message)
+            self._apply(db, row, message, eval_report=eval_report)
             db.execute(
                 "UPDATE run_attempts SET journal_position = ? WHERE attempt_id = ?",
                 (message.number, attempt.attempt_id),
             )
 
-    def _apply(self, db: sqlite3.Connection, row: sqlite3.Row, message: WorkerMessage) -> None:
+    def _apply(self, db: sqlite3.Connection, row: sqlite3.Row, message: WorkerMessage,
+               *, eval_report: ArtifactRef | None = None) -> None:
         body, attempt_id = message.body, row["attempt_id"]
         saved = db.execute("SELECT * FROM run_attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
 
@@ -806,6 +848,7 @@ class JobLedger:
                     total_dataset_issues=len(report.dataset_issues), report=ref,
                 ))
             case ValuesPinned():
+                require(row["kind"] == "sft", "Only training attempts can pin training settings.")
                 require(row["state"] == "validating" and saved["config_json"] is None, "The values were already saved.")
                 require(saved["preflight_json"] is not None and self._read_preflight(
                     ArtifactRef.model_validate_json(saved["preflight_json"]), row["run_id"], attempt_id,
@@ -831,15 +874,46 @@ class JobLedger:
                     start_checkpoint_id=body.start_checkpoint_id,
                     start_step=start.global_step if start is not None else 0,
                 ))
+            case EvalValuesPinned():
+                require(row["kind"] == "eval" and row["state"] == "validating" and saved["config_json"] is None,
+                        "An evaluation can pin its protocol once, after preflight.")
+                require(saved["preflight_json"] is not None and self._read_preflight(
+                    ArtifactRef.model_validate_json(saved["preflight_json"]), row["run_id"], attempt_id,
+                ).passed, "Preflight must pass before the protocol is saved.")
+                config = self._eval_config(db, row)
+                try:
+                    expected = config.protocol(body.protocol.precision)
+                except ValueError:
+                    raise JobError("journal_invalid", "The evaluation precision differs from the saved precision.") from None
+                require(body.protocol.fingerprint() == expected.fingerprint() and body.runtime.runtime_id == expected.runtime_id,
+                        "The protocol or runtime differs from the saved evaluation config.")
+                db.execute("""
+                    UPDATE run_attempts SET config_json = ?, runtime_json = ? WHERE attempt_id = ?
+                """, (body.protocol.model_dump_json(), body.runtime.model_dump_json(), attempt_id))
+                append(AttemptPinned(type="attempt_pinned", config_sha256=body.protocol.fingerprint(),
+                                     runtime_id=body.runtime.runtime_id))
             case StateEntered():
                 require(saved["preflight_json"] is not None and saved["config_json"] is not None,
-                        "Preflight and the saved values must come before training.")
+                        "Preflight and the saved values must come before execution.")
                 move(body.state)
             case MetricPoint() | LogLine():
+                require(row["kind"] != "eval", "Evaluation reports progress with case counts.")
                 allowed = PAYLOAD_STATES.get(body.type)
                 require(allowed is None or row["state"] in allowed, f"A {body.type} message came at the wrong time.")
                 append(body)
+            case EvalProgress():
+                require(row["kind"] == "eval" and row["state"] in PAYLOAD_STATES["eval_progress"],
+                        "Evaluation progress can only be reported while evaluating.")
+                previous = db.execute("""
+                    SELECT json_extract(event_json, '$.payload.done') AS done FROM run_events
+                    WHERE run_id = ? AND sequence = ?
+                """, (row["run_id"], row["last_sequence"])).fetchone()
+                config = ResolvedEvalConfig.model_validate_json(row["config_json"])
+                require(body.total == config.case_count and body.done == ((previous["done"] if previous else None) or 0) + 1,
+                        "Evaluation progress does not match the suite or is out of order.")
+                append(body)
             case CheckpointReported():
+                require(row["kind"] == "sft", "Only training can save a checkpoint.")
                 require(row["state"] in PAYLOAD_STATES["checkpoint_saved"], "A checkpoint was saved at the wrong time.")
                 ref = body.manifest.artifact
                 checkpoint = self.read_checkpoint(ref, row["run_id"], attempt_id)
@@ -868,6 +942,7 @@ class JobLedger:
                     global_step=checkpoint.global_step, manifest=ref,
                 ))
             case ModelSaved():
+                require(row["kind"] == "sft", "Only training can publish a model.")
                 require(row["state"] in PAYLOAD_STATES["artifact_ready"], "The run must be finalizing to save a model.")
                 ref = body.manifest.artifact
                 with self.artifacts.open(ref) as stream:
@@ -884,6 +959,23 @@ class JobLedger:
                     raise JobError("artifact_invalid", "The model doesn't match this attempt's saved values.")
                 append(ArtifactReady(type="artifact_ready", artifact_id=manifest.artifact_id, manifest=ref))
                 db.execute("UPDATE runs SET artifact_json = ? WHERE run_id = ?", (ref.model_dump_json(), row["run_id"]))
+                move("succeeded", first=False)
+            case EvaluationSaved():
+                require(row["kind"] == "eval" and row["state"] == "finalizing" and eval_report is not None,
+                        "An evaluation must be finalizing to save a verified report.")
+                with self.artifacts.open(eval_report) as stream:
+                    report = EvalReport.model_validate_json(stream.read())
+                config = self._eval_config(db, row)
+                if (
+                    (report.run_id, report.attempt_id) != (row["run_id"], attempt_id)
+                    or report.request != config.request or report.model != config.model
+                    or report.overlap != config.overlap or report.metrics.overall.total != config.case_count
+                    or report.protocol_sha256 != EvalProtocol.model_validate_json(saved["config_json"]).fingerprint()
+                    or report.runtime != RuntimeFingerprint.model_validate_json(saved["runtime_json"])
+                ):
+                    raise JobError("artifact_invalid", "The evaluation report differs from this attempt's saved values.")
+                append(ArtifactReady(type="artifact_ready", artifact_id=attempt_id, manifest=eval_report))
+                db.execute("UPDATE runs SET artifact_json = ? WHERE run_id = ?", (eval_report.model_dump_json(), row["run_id"]))
                 move("succeeded", first=False)
             case AttemptFailed():
                 move("interrupted" if body.error.retryable else "failed", body.error)

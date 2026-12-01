@@ -13,7 +13,7 @@ from typing import Any
 
 from .base_snapshot import BaseModelUnavailableError
 from .chat_rendering import check_chat_template
-from .training_contracts import BaseModelRef, ModelRecipe, ResolvedSftConfig
+from .training_contracts import BaseModelRef, ModelRecipe, Precision, Quantization, ResolvedSftConfig
 
 
 ADAPTER_CONFIG = "adapter_config.json"
@@ -39,6 +39,14 @@ def load_tokenizer(folder: Path, recipe: ModelRecipe) -> Any:
 
 
 def load_base_model(config: ResolvedSftConfig, folder: Path, *, max_seq_length: int) -> Any:
+    """Load the pinned base with the settings resolved for an SFT run."""
+    return load_base(config.recipe, folder, quantization=config.settings.quantization,
+                     precision=config.precision, max_seq_length=max_seq_length)
+
+
+def load_base(
+    recipe: ModelRecipe, folder: Path, *, quantization: Quantization, precision: Precision | None, max_seq_length: int,
+) -> Any:
     """Load the base model from its pinned folder, and from nowhere else.
 
     Training must pass its own limit. To generate, pass enough for the whole prompt and reply,
@@ -60,19 +68,18 @@ def load_base_model(config: ResolvedSftConfig, folder: Path, *, max_seq_length: 
     import torch
 
     chosen: list[str] = []
-    name = f"{config.recipe.base_model.repo_id} at {config.recipe.base_model.revision[:12]}"
+    name = f"{recipe.base_model.repo_id} at {recipe.base_model.revision[:12]}"
 
     def check(model_name: str) -> None:
         chosen.append(model_name)
         if model_name != str(folder):
             raise BaseModelUnavailableError(f"Unsloth tried to load a different model instead of {name}.")
 
-    settings = config.settings
     model, _ = FastLanguageModel.from_pretrained(
         model_name=str(folder),
         max_seq_length=max_seq_length,
-        dtype=torch.bfloat16 if config.precision == "bf16" else torch.float16,
-        load_in_4bit=settings.quantization == "4bit",
+        dtype=torch.bfloat16 if precision == "bf16" else torch.float16,
+        load_in_4bit=quantization == "4bit",
         use_exact_model_name=True,
         trust_remote_code=False,
         # Never use a saved Hugging Face token.

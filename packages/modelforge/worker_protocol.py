@@ -15,13 +15,15 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, Literal, Self
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter, model_validator
+from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, TypeAdapter, model_validator
 
-from .dataset_contracts import ArtifactRef, NonBlank, _Contract
+from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
+from .evaluation_contracts import EvalProtocol, ResolvedEvalConfig
 from .training_contracts import (
     ArtifactFile,
     CheckpointManifest,
     ConfigIssue,
+    EvalProgress,
     LogLine,
     MetricPoint,
     Precision,
@@ -33,7 +35,7 @@ from .training_contracts import (
     WorkerIssue,
 )
 
-StageName = Literal["preflight", "train", "verify"]
+StageName = Literal["preflight", "train", "verify", "evaluate"]
 
 SPEC = "spec.json"
 STARTED = "started.json"
@@ -60,6 +62,8 @@ ATTEMPT_LOCK = "attempt.lock"
 PREFLIGHT_REPORT = "preflight.json"
 MODEL = "model"
 MODEL_MANIFEST = "model.manifest.json"
+EVAL_OUTPUT = "evaluation.jsonl"
+EVAL_ADAPTER = f"{INPUTS}/adapter"
 # Each checkpoint is in a folder named after its step, next to its manifest.
 CHECKPOINTS = "checkpoints"
 
@@ -102,6 +106,22 @@ class AttemptSpec(_Contract):
     def encode(self) -> bytes:
         """The exact contents of spec.json."""
         return self.model_dump_json().encode("utf-8")
+
+
+class EvalAttemptSpec(_Contract):
+    schema_version: Literal[1]
+    run_id: NonBlank
+    attempt_id: NonBlank
+    fence: NonBlank
+    config: ResolvedEvalConfig
+    suite: Annotated[tuple[ArtifactFile, ...], Field(min_length=1)]
+    adapter_files: tuple[ArtifactFile, ...] = ()
+
+    def encode(self) -> bytes:
+        return self.model_dump_json().encode("utf-8")
+
+
+ATTEMPT_SPEC = TypeAdapter(AttemptSpec | EvalAttemptSpec)
 
 
 class SupervisorStart(_Contract):
@@ -158,6 +178,23 @@ class VerificationDone(_Contract):
     verification: ReloadVerification
 
 
+class EvalRawCase(_Contract):
+    """Private raw worker output. Only its file reference is sent in the journal."""
+
+    row_id: NonBlank
+    prompt_sha256: Sha256Digest
+    prompt_tokens: PositiveInt
+    output_tokens: NonNegativeInt
+    output: str
+    finish: Literal["stop", "length", "error"]
+    error_code: NonBlank | None = None
+
+
+class EvaluationDone(_Contract):
+    type: Literal["evaluation_done"] = "evaluation_done"
+    output: ArtifactFile
+
+
 class StageFailed(_Contract):
     """A typed failure. Its message must be safe to show, so never include exception text."""
 
@@ -166,7 +203,8 @@ class StageFailed(_Contract):
 
 
 StageMessage = Annotated[
-    PreflightOutcome | MetricPoint | LogLine | CheckpointWritten | TrainingDone | VerificationDone | StageFailed,
+    PreflightOutcome | MetricPoint | LogLine | CheckpointWritten | TrainingDone | VerificationDone
+    | EvalProgress | EvaluationDone | StageFailed,
     Field(discriminator="type"),
 ]
 STAGE_MESSAGE: TypeAdapter[StageMessage] = TypeAdapter(StageMessage)
@@ -206,6 +244,17 @@ class StateEntered(_Contract):
     state: Literal["running", "finalizing"]
 
 
+class EvalValuesPinned(_Contract):
+    type: Literal["eval_values_pinned"] = "eval_values_pinned"
+    protocol: EvalProtocol
+    runtime: RuntimeFingerprint
+
+
+class EvaluationSaved(_Contract):
+    type: Literal["evaluation_saved"] = "evaluation_saved"
+    output: ArtifactFile
+
+
 class CheckpointReported(_Contract):
     """Paths in the manifest are relative to outbox/checkpoints/STEP."""
 
@@ -229,7 +278,7 @@ class AttemptFailed(_Contract):
 
 JournalBody = Annotated[
     PreflightReported | ValuesPinned | StateEntered | MetricPoint | LogLine | CheckpointReported | ModelSaved
-    | AttemptFailed,
+    | EvalValuesPinned | EvalProgress | EvaluationSaved | AttemptFailed,
     Field(discriminator="type"),
 ]
 

@@ -23,6 +23,8 @@ from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
+from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_evaluation
+from .evaluation_contracts import EvalRequest
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
 from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
@@ -45,6 +47,8 @@ from .worker_protocol import (
     START_SECONDS,
     AttemptSpec,
     CheckpointReported,
+    EvalAttemptSpec,
+    EvaluationSaved,
     ModelSaved,
     PreflightReported,
     UnsafeFileError,
@@ -98,6 +102,7 @@ class TrainingSetup:
     # The training runtime's Python, then the command the supervisor uses to run each stage.
     command: Sequence[str]
     recipes: Mapping[str, ModelRecipe]
+    evaluation_command: Sequence[str] | None = None
 
 
 def load_training_setup(runtime_dir: Path) -> TrainingSetup:
@@ -123,7 +128,12 @@ def load_training_setup(runtime_dir: Path) -> TrainingSetup:
         raise RuntimeError(f"{runtime_dir} doesn't have any training recipes.")
     # Start this Python directly, because `uv run` could change the runtime. -P keeps Python from
     # importing modules from the runtime's folder.
-    return TrainingSetup(command=(str(python), str(python), "-P", str(stage)), recipes=recipes)
+    evaluation = runtime_dir / "eval_stage.py"
+    command = (str(python), str(python), "-P")
+    return TrainingSetup(
+        command=(*command, str(stage)), recipes=recipes,
+        evaluation_command=(*command, str(evaluation)) if evaluation.is_file() else None,
+    )
 
 
 class _InputError(Exception):
@@ -153,6 +163,10 @@ class SftCoordinator:
     @property
     def available(self) -> bool:
         return self.host is not None and self.host.command is not None and bool(self.recipes)
+
+    @property
+    def evaluation_available(self) -> bool:
+        return self.host is not None and self.host.evaluation_command is not None
 
     def options(self) -> TrainingOptions:
         """The recipes a new run can use. None are listed when training can't start."""
@@ -191,7 +205,23 @@ class SftCoordinator:
         return self.ledger.submit(request, key, config)
 
     def retry(self, run_id: str, start: RetryRunRequest) -> JobRun:
-        return self.ledger.retry(run_id, start, training_available=self.available)
+        return self.ledger.retry(
+            run_id, start, training_available=self.available, evaluation_available=self.evaluation_available,
+        )
+
+    def submit_evaluation(self, request: EvalRequest, key: str) -> JobRun:
+        if (prior := self.ledger.find_submission(request, key)) is not None:
+            return prior
+        if not self.evaluation_available:
+            raise JobError("training_unavailable", "Evaluation isn't available on this controller yet.")
+        try:
+            config = resolve_eval(request, self.recipes, self.ledger, self.datasets)
+        except FileNotFoundError:
+            issue = ConfigIssue(
+                code="invalid_value", field_path=("suite",), message="A pinned evaluation input is missing.",
+            )
+            raise EvalConfigError([issue]) from None
+        return self.ledger.submit(request, key, config)
 
     def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
         """Read an attempt's raw terminal output. It can include dataset text and local paths."""
@@ -263,7 +293,11 @@ class SftCoordinator:
                 # Storage may be unavailable. Training continues, and the next tick tries again.
                 _LOGGER.warning("Could not update a training attempt (%s)", type(error).__name__)
         self._clean_finished()
-        return self.available and self.ledger.claim_training()
+        # A configured evaluation command can evaluate a saved adapter even when its old
+        # recipe is no longer advertised by the controller.
+        return (self.available or self.evaluation_available) and self.ledger.claim_training(
+            include_eval=self.evaluation_available, include_sft=self.available,
+        )
 
     def _clean_finished(self) -> None:
         """Retry cleanup that a stopped controller or a storage error left unfinished."""
@@ -346,14 +380,16 @@ class SftCoordinator:
 
     def _start(self, attempt: TrainingAttempt) -> None:
         try:
-            if not self.available:
+            available = self.evaluation_available if attempt.kind == "eval" else self.available
+            if not available:
                 raise _InputError(_NO_WORKER)
             spec = self._spec(attempt)
-            if spec.start_checkpoint is not None:
+            start = spec.start_checkpoint if isinstance(spec, AttemptSpec) else None
+            if start is not None:
                 # The worker checks the config, its own runtime, and its own copy of the files before training.
-                self.checkpoints.check(spec.start_checkpoint)
+                self.checkpoints.check(start)
             self.host.prepare(
-                spec, self._open_input, lambda file: self.checkpoints.open(spec.start_checkpoint, file),
+                spec, self._open_input, lambda file: self.checkpoints.open(start, file),
             )
             self.ledger.mark_launched(attempt, self.host.worker_id)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
@@ -380,8 +416,9 @@ class SftCoordinator:
             # An earlier controller's supervisor is starting. If it stalls, its guard ends it.
             return
         launches = self._launches.get(attempt_id, 0)
-        if launches >= _MAX_LAUNCHES or self.host.command is None:
-            self._finish(attempt, "not_started", _NOT_STARTED if self.host.command else _NO_WORKER)
+        command = self.host.evaluation_command if attempt.kind == "eval" else self.host.command
+        if launches >= _MAX_LAUNCHES or command is None:
+            self._finish(attempt, "not_started", _NOT_STARTED if command else _NO_WORKER)
             return
         try:
             # Build the spec from the database for every launch. The prepared file may have changed,
@@ -403,10 +440,16 @@ class SftCoordinator:
         except ArtifactIntegrityError:
             raise _InputError(_DATASET_DAMAGED) from None
 
-    def _spec(self, attempt: TrainingAttempt) -> AttemptSpec:
+    def _spec(self, attempt: TrainingAttempt) -> AttemptSpec | EvalAttemptSpec:
         """Build exactly what this attempt must do from the database and artifact store."""
         try:
+            if attempt.kind == "eval":
+                return evaluation_spec(self.ledger, self.datasets, attempt)
             config = self.ledger.training_config(attempt)
+        except FileNotFoundError:
+            raise _InputError(_DATASET_UNAVAILABLE) from None
+        except (ArtifactIntegrityError, ValidationError):
+            raise _InputError(_DATASET_DAMAGED) from None
         except JobError as problem:
             if problem.code != "config_invalid":
                 raise
@@ -436,8 +479,11 @@ class SftCoordinator:
         """
         try:
             for message in self.host.read_messages(attempt.attempt_id, attempt.journal_position):
-                self._collect(attempt, message)
-                self.ledger.apply(attempt, message)
+                report = self._collect(attempt, message)
+                if isinstance(message.body, EvaluationSaved):
+                    self.ledger.apply(attempt, message, eval_report=report)
+                else:
+                    self.ledger.apply(attempt, message)
                 self._discard_collected(attempt, message)
         except JournalError:
             return _INVALID_JOURNAL
@@ -453,7 +499,7 @@ class SftCoordinator:
             return _DAMAGED if error.code == "artifact_invalid" else _INVALID_JOURNAL
         return None
 
-    def _collect(self, attempt: TrainingAttempt, message: WorkerMessage) -> None:
+    def _collect(self, attempt: TrainingAttempt, message: WorkerMessage) -> ArtifactRef | None:
         """Copy a message's files into the artifact store and check them, before saving the message."""
         match message.body:
             case PreflightReported(report=report):
@@ -475,6 +521,15 @@ class SftCoordinator:
                 for file in manifest.files:
                     with self.host.open_output_file(attempt.attempt_id, file, MODEL) as stream:
                         self.ledger.artifacts.put(stream, expected=file.artifact)
+            case EvaluationSaved(output=saved):
+                if attempt.kind != "eval":
+                    raise JobError("journal_invalid", "Only evaluation attempts can save evaluation output.")
+                try:
+                    with self.host.open_output_file(attempt.attempt_id, saved) as stream:
+                        return score_evaluation(self.ledger, self.datasets, attempt, saved, stream.read())
+                except (FileNotFoundError, ValueError):
+                    raise JobError("artifact_invalid", "The evaluation output is incomplete or invalid.") from None
+        return None
 
     def _discard_collected(self, attempt: TrainingAttempt, message: WorkerMessage) -> None:
         """Free the space used by a saved checkpoint's extra copy, and by any it replaced."""

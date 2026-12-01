@@ -108,6 +108,29 @@ class EvalAdapterModel(_Contract):
         )
 
 
+class ResolvedEvalConfig(_Contract):
+    """Submission-time pins. A base target's precision can be filled in by preflight."""
+
+    request: EvalRequest
+    recipe: ModelRecipe
+    model: Annotated[EvalBaseModel | EvalAdapterModel, Field(discriminator="kind")]
+    quantization: Quantization
+    precision: Precision | None
+    overlap: NonNegativeInt | None
+    case_count: PositiveInt
+
+    def protocol(self, precision: Precision) -> EvalProtocol:
+        if self.precision is not None and self.precision != precision:
+            raise ValueError("The worker must use the evaluation's pinned precision")
+        return EvalProtocol(
+            suite=self.request.suite, recipe=self.recipe.ref, base_model=self.recipe.base_model,
+            tokenizer_revision=self.recipe.tokenizer_revision, chat_template_sha256=self.recipe.chat_template_sha256,
+            chat_template_kwargs=self.recipe.chat_template_kwargs, quantization=self.quantization,
+            precision=precision, max_seq_length=self.recipe.max_seq_length_limit,
+            max_new_tokens=self.request.max_new_tokens, runtime_id=self.recipe.runtime_id,
+        )
+
+
 class EvalCase(_Contract):
     row_id: NonBlank
     kind: CaseKind

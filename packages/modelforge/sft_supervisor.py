@@ -41,6 +41,7 @@ from .run_contracts import PreflightReport
 from .training_contracts import (
     ArtifactFile,
     CheckpointManifest,
+    EvalProgress,
     LogLine,
     MetricPoint,
     ModelArtifactManifest,
@@ -53,6 +54,7 @@ from .training_contracts import (
 )
 from .worker_protocol import (
     ATTEMPT_LOCK,
+    ATTEMPT_SPEC,
     CHECKPOINTS,
     CONFIG,
     HEARTBEAT,
@@ -73,6 +75,10 @@ from .worker_protocol import (
     SUPERVISOR_LOCK,
     AttemptFailed,
     AttemptSpec,
+    EvalAttemptSpec,
+    EvaluationDone,
+    EvaluationSaved,
+    EvalValuesPinned,
     CheckpointReported,
     CheckpointWritten,
     Heartbeat,
@@ -205,7 +211,7 @@ def _watch(folder: Path, receive: int) -> None:
 class Journal:
     """Append numbered messages. Each one is on disk before the supervisor continues."""
 
-    def __init__(self, folder: Path, spec: AttemptSpec):
+    def __init__(self, folder: Path, spec: AttemptSpec | EvalAttemptSpec):
         self._spec = spec
         self._number = 0
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW
@@ -225,7 +231,7 @@ class Journal:
 
 class Supervisor:
     def __init__(
-        self, folder: Path, spec: AttemptSpec, content: bytes, command: Sequence[str], attempt_lock: int,
+        self, folder: Path, spec: AttemptSpec | EvalAttemptSpec, content: bytes, command: Sequence[str], attempt_lock: int,
         guard: Guard,
     ):
         """`content` is the verified contents of spec.json."""
@@ -236,7 +242,8 @@ class Supervisor:
         # Stages inherit these locks.
         self._locks = [attempt_lock]
         # The latest step with a checkpoint, including the one this attempt starts from.
-        self._saved_step = spec.start_checkpoint.global_step if spec.start_checkpoint is not None else 0
+        start = spec.start_checkpoint if isinstance(spec, AttemptSpec) else None
+        self._saved_step = start.global_step if start is not None else 0
         self._journal = Journal(folder, spec)
 
     def run(self) -> None:
@@ -250,13 +257,18 @@ class Supervisor:
         except _Failed as failure:
             self._journal.write(AttemptFailed(error=failure.error))
         except Exception:
-            # This goes to the private worker log, never to the journal.
-            traceback.print_exc()
-            self._journal.write(AttemptFailed(error=_crashed("The training worker had an unexpected problem.").error))
+            if isinstance(self.spec, AttemptSpec):
+                # This goes to the private training log.
+                traceback.print_exc()
+                message = "The training worker had an unexpected problem."
+            else:
+                message = "The evaluation worker had an unexpected problem."
+            self._journal.write(AttemptFailed(error=_crashed(message).error))
 
     def _run(self) -> None:
         self._check_stop()
-        (self.outbox / CHECKPOINTS).mkdir(mode=0o700, parents=True)
+        folder = self.outbox / CHECKPOINTS if isinstance(self.spec, AttemptSpec) else self.outbox
+        folder.mkdir(mode=0o700, parents=True)
         sync_directory(self.outbox)
         sync_directory(self.folder)
         if (gpu := try_lock(gpu_lock_path())) is None:
@@ -264,7 +276,11 @@ class Supervisor:
         else:
             self._locks.append(gpu)
             outcome = self._stage("preflight", PreflightOutcome)
-        config, runtime = self._pin(outcome)
+        self._report_preflight(outcome)
+        if isinstance(self.spec, EvalAttemptSpec):
+            self._run_evaluation(self.spec, outcome)
+            return
+        config, runtime = self._pin(self.spec, outcome)
 
         self._check_stop()
         self._journal.write(StateEntered(state="running"))
@@ -280,6 +296,25 @@ class Supervisor:
             ))
         self._check_stop()
         self._save_model(config, runtime, trained, verified, saved)
+
+    def _run_evaluation(self, spec: EvalAttemptSpec, outcome: PreflightOutcome) -> None:
+        runtime, precision = outcome.runtime, outcome.precision
+        assert runtime is not None and precision is not None
+        try:
+            protocol = spec.config.protocol(precision)
+        except ValueError:
+            raise _Failed(RunError(
+                code="worker_incompatible", message="The worker cannot use this evaluation's pinned precision.",
+                retryable=True,
+            )) from None
+        self._save_values(protocol, runtime)
+        self._journal.write(EvalValuesPinned(protocol=protocol, runtime=runtime))
+        self._check_stop()
+        self._journal.write(StateEntered(state="running"))
+        evaluated = self._stage("evaluate", EvaluationDone)
+        self._check_stop()
+        self._journal.write(StateEntered(state="finalizing"))
+        self._journal.write(EvaluationSaved(output=evaluated.output))
 
     def _check_stop(self) -> None:
         if os.path.lexists(self.folder / STOP):
@@ -297,8 +332,8 @@ class Supervisor:
         write_new(self.outbox / name, content)
         return ArtifactFile(path=name, artifact=ArtifactRef.from_bytes(content))
 
-    def _pin(self, outcome: PreflightOutcome) -> tuple[ResolvedSftConfig, RuntimeFingerprint]:
-        """Report preflight. If it passed, save the final config and runtime before training."""
+    def _report_preflight(self, outcome: PreflightOutcome) -> None:
+        """Persist the preflight report before reporting refusal or pinning settings."""
         report = PreflightReport(
             schema_version=1, run_id=self.spec.run_id, attempt_id=self.spec.attempt_id,
             created_at=datetime.now(UTC), passed=outcome.passed,
@@ -320,7 +355,8 @@ class Supervisor:
                 message="The worker can't run this recipe. Fix the problems in the preflight report, then retry.",
             ))
 
-        config, runtime = self.spec.config, outcome.runtime
+    def _pin(self, spec: AttemptSpec, outcome: PreflightOutcome) -> tuple[ResolvedSftConfig, RuntimeFingerprint]:
+        config, runtime = spec.config, outcome.runtime
         assert runtime is not None and outcome.precision is not None
         if config.precision is None:
             config = finalize_precision(config, outcome.precision)
@@ -332,7 +368,7 @@ class Supervisor:
                     "Use the original worker, or start a new run."
                 ),
             ))
-        start = self.spec.start_checkpoint
+        start = spec.start_checkpoint
         if start is not None:
             # The controller checked the stored files. Check this copy too, after preflight has
             # measured this worker's runtime, and before saving any values.
@@ -345,13 +381,16 @@ class Supervisor:
                     code="checkpoint_invalid", retryable=True,
                     message="The worker's copy of the checkpoint is damaged. Retry the run to make a new copy.",
                 ))
-        for name, value in ((CONFIG, config), (RUNTIME, runtime)):
-            self._saved_files[name] = value.model_dump_json().encode("utf-8")
-            write_new(self.folder / name, self._saved_files[name])
+        self._save_values(config, runtime)
         self._journal.write(ValuesPinned(
             config=config, runtime=runtime, start_checkpoint_id=start.checkpoint_id if start is not None else None,
         ))
         return config, runtime
+
+    def _save_values(self, config: BaseModel, runtime: RuntimeFingerprint) -> None:
+        for name, value in ((CONFIG, config), (RUNTIME, runtime)):
+            self._saved_files[name] = value.model_dump_json().encode("utf-8")
+            write_new(self.folder / name, self._saved_files[name])
 
     def _save_checkpoint(self, config: ResolvedSftConfig, runtime: RuntimeFingerprint, step: int) -> None:
         if step <= self._saved_step:
@@ -424,8 +463,10 @@ class Supervisor:
         receive, send = os.pipe()
         environment[STAGE_CHANNEL] = str(send)
         try:
+            private = subprocess.DEVNULL if isinstance(self.spec, EvalAttemptSpec) else None
             process = subprocess.Popen(
                 [*self.command, name, str(self.folder)], stdin=subprocess.DEVNULL, env=environment,
+                stdout=private, stderr=private,
                 pass_fds=(send, *self._locks),
             )
         except OSError:
@@ -468,7 +509,10 @@ class Supervisor:
                     result = message
                 elif isinstance(message, CheckpointWritten) and save_checkpoint is not None and result is None:
                     save_checkpoint(message)
-                elif isinstance(message, LogLine) or (name == "train" and isinstance(message, MetricPoint)):
+                elif (
+                    isinstance(self.spec, AttemptSpec)
+                    and (isinstance(message, LogLine) or (name == "train" and isinstance(message, MetricPoint)))
+                ) or (name == "evaluate" and isinstance(message, EvalProgress) and result is None):
                     self._journal.write(message)
                 else:
                     raise _crashed(f"The {name} process sent an unexpected message.")
@@ -536,7 +580,7 @@ def main(arguments: Sequence[str]) -> int:
         # Stop before recording a start. The controller checks the file again and interrupts the run.
         print("The attempt's spec isn't the one it was launched with.", file=sys.stderr)
         return 2
-    spec = AttemptSpec.model_validate_json(content)
+    spec = ATTEMPT_SPEC.validate_json(content)
     if spec.attempt_id != folder.name:
         print("The attempt folder doesn't match its spec.", file=sys.stderr)
         return 2
