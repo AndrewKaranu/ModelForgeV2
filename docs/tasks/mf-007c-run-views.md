@@ -1,6 +1,6 @@
 # MF-007c Run and model views
 
-Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, was merged as [PR 52](https://github.com/AndrewKaranu/ModelForgeV2/pull/52). The start form is in review. PR 4 can't merge until checks V1–V7 pass on its final code, and that GPU session needs Andrew's approval.
+Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, was merged as [PR 52](https://github.com/AndrewKaranu/ModelForgeV2/pull/52). The start form is [PR 54](https://github.com/AndrewKaranu/ModelForgeV2/pull/54). Checks V1–V7 passed on its final code, `215cd71`, in a real GPU session on 2026-11-30.
 
 Owner/tool: Claude Code
 Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, did the ninth review.
@@ -37,7 +37,7 @@ Andrew decided these on 2026-11-29:
 | 1 | Run list, live updates, separate statuses, stages, attempts, the current error and activity | Merged |
 | 2 | Loss chart, settings, checks, checkpoints and the model page | Merged |
 | 3 | Training output, cancel and retry | Merged. [PR 48](https://github.com/AndrewKaranu/ModelForgeV2/pull/48) merged into the API PR's branch after that PR had merged, so [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51) brought the same branch into `main`. |
-| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | In progress. Andrew approved it on 2026-12-01. Its GPU session needs separate approval. |
+| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | The training options route was merged as PR 52. The start form is PR 54, and V1–V7 passed on its final code. |
 
 PR 4 can't merge until V1–V7 pass on its final code. Those checks complete issue 14's acceptance criteria.
 
@@ -500,13 +500,45 @@ I started a run from the page against a controller with stand-in stages, on its 
 
 ### Limits
 
-- **GPU:** nothing in PR 4 has run on a GPU. V1–V7 still need to pass on PR 4's final code, and that session needs Andrew's approval.
+- **GPU:** V1–V7 passed on PR 4's final code. The next section has the results.
 - **Dataset versions:** the form can only use each dataset's latest version, because the API can't list older ones.
-- **Browsers:** automated tests use Chromium. Safari, Firefox, Windows and screen readers haven't been tested.
+- **Browsers:** automated tests use Chromium. Edge on Windows loaded the pages in V7. Safari, Firefox and screen readers haven't been tested.
+
+## PR 4 GPU session
+
+Andrew approved the session, with headless Edge on Windows, after PR 54's reviews. It ran on his PC on 2026-11-30, from 22:44 to 22:56 Eastern (03:44–03:56 UTC on 2026-12-01). It used commit `215cd71`, PR 54's final head, checked out unchanged in a new folder, `~/mf-007c/215cd71-1/`. [The session plan](mf-007c-gpu-session-plan.md) has the setup and pass conditions.
+
+A Playwright script on the Mac drove the real page through an SSH tunnel. Every action went through the page: importing, starting, retrying, cancelling and opening output. The script read the API only to compare it with the page. The only actions outside the page simulated crashes, through `target.py` on the PC. Both scripts are in [`evidence/mf-007c/session/`](evidence/mf-007c/session/), and the results record their checksums.
+
+| Check | Conditions | What it showed |
+|---|---|---|
+| V1 | 13 of 13 | Both datasets were imported, and the run started, using only the page. The server saved exactly one changed setting, the name as typed, and the dataset references it gave out. Every training and evaluation loss and the adapter match MF-006b's G3 run. |
+| V5 | 9 of 9 | The model page lists every file with its checksum and exact size, the settings fingerprint, runtime, both dataset versions, and the base model and revision. The reload check doesn't claim quality. |
+| V2 | 11 of 11 | A 900-step run. The page was closed and reopened, then the controller was killed and restarted during training. The page kept **Training** and labelled the worker status as last known. The run succeeded on the same attempt, with complete events in order, each activity item shown once, and every loss matching MF-006b's 900-step run. |
+| V4 | 10 of 10 | The API's output matches `worker.log` byte for byte, by size and SHA-256, and ends at its last byte. The page shows exactly the app's cleaning of it, 91,818 characters. The output wasn't on any other tab, in browser storage or in the address. |
+| V3 | 14 of 14 | The worker group was killed after the checkpoints at steps 10, 20 and 30. The page showed the interruption. The retry was chosen on the page from the **oldest** checkpoint, step 10, trained only steps 11–120, and matches MF-006b's G4 reference. The chart reads attempt 1 at step 10 and attempt 2 from step 11. |
+| V6 | 4 of 4 | The page showed the cancelled run's worker still stopping, then its exit once confirmed. The run has no model and no retry button. |
+| V7 | 5 of 5 | V1–V6 ran in Chromium on the Mac through the tunnel. Headless Edge on Windows loaded the run list and V1's run, and showed the controller as connected on both. The controller listened only on `127.0.0.1`. |
+| After | 2 of 2 | No worker was active, and no session process was left. |
+
+**Evidence.** [`evidence/mf-007c/`](evidence/mf-007c/) has the results and, for each run, its record, attempts, checkpoints, preflight reports, model manifest and events, exported through the API after the session. Raw output, weights, databases and dataset text stayed in the private session folder on the PC. [`tests/test_mf007c_evidence.py`](../../tests/test_mf007c_evidence.py) rechecks the main claims from those files rather than trusting the results:
+
+- every check passed in real mode on `215cd71`, with the scripts in the repository
+- every event, checkpoint, preflight report and model belongs to its run and attempt
+- the page sent only the changed settings, and the runtime recorded them as chosen
+- the three finished runs match their MF-006b references exactly, including the adapter
+- the 900-step run kept one attempt, the retry started from an older checkpoint, and the cancelled run published nothing
+- the evidence has no local paths, tokens or fixture text
+
+The tests can't show that the GPU runs happened. The raw session folder stays on the PC for review.
+
+**On the PC afterwards.** `~/mf-003a` matched its list from before the session, all 40,233 entries. The three MF-006b folders were unchanged. No GPU work or ModelForge process was left, and port 8010 was free. Edge's temporary profile was deleted. `C:` had 136.5 GB free. The session folder uses 14 GB, and stays until Andrew decides to remove it.
+
+**After the session.** The commit that adds the evidence changes only `docs/` and `tests/`, so the app code is still `215cd71`'s.
 
 ### Next action
 
-Codex reviews the start form. Then, with Andrew's approval, a GPU session runs V1–V7 on PR 4's final code.
+Andrew decides whether to merge PR 54, and whether issue 14 is complete.
 
 ## Review
 
