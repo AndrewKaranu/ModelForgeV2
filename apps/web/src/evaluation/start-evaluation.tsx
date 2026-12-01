@@ -83,7 +83,7 @@ export function StartEvaluation({ client, runClient, adapter, route }: {
     ref?.dataset_id === version.dataset_id && ref?.version_id === version.version_id);
   const isCurrent = () => active.current && window.location.hash === route;
 
-  async function send(saved: Pending) {
+  async function send(saved: Pending, resent = false) {
     const result = outcome(await submitRun({
       client: runClient, body: saved.body, headers: { 'Idempotency-Key': saved.key }, signal: AbortSignal.timeout(15000),
     }));
@@ -94,7 +94,9 @@ export function StartEvaluation({ client, runClient, adapter, route }: {
     } else if (result.kind === 'refused') {
       evaluationSubmission.forget(saved.key);
       setPending(null);
-      setFeedback({ text: result.message, issues: result.issues.map(issue => issue.message) });
+      // A refusal means this request never started a run, including the earlier send whose reply was lost.
+      const text = resent ? `The earlier request was never confirmed, and no run was started with it. ${result.message}` : result.message;
+      setFeedback({ text, issues: result.issues.map(issue => issue.message) });
     } else {
       setFeedback({ text: result.kind === 'conflict'
         ? `${result.message} Dismiss the saved request to start again.`
@@ -109,7 +111,7 @@ export function StartEvaluation({ client, runClient, adapter, route }: {
     setFeedback(null);
     try {
       if (saved) {
-        await send(saved);
+        await send(saved, true);
         return;
       }
       const limit = Number(tokens);
@@ -204,7 +206,7 @@ export function StartEvaluation({ client, runClient, adapter, route }: {
                     {choices.recipes.map(item => <option key={item.recipe_id} value={item.recipe_id}>{item.display_name}</option>)}
                   </select>
                 </label>
-                {!choices.recipes.length && <p className="detail-note">No base model recipes are available on this controller.</p>}
+                {!choices.recipes.length && <p className="detail-note">This controller doesn’t list any base model recipes, because training isn’t available on it. Base evaluations use the training runtime’s recipes. You can still evaluate a saved adapter.</p>}
                 {recipe && <>
                   <p className="detail-note"><code>{recipe.base_model.repo_id}</code> at <code className="hash">{recipe.base_model.revision}</code></p>
                   {recipe.allowed_quantization.length > 1 && <label>Quantization

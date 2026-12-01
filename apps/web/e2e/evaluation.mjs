@@ -133,6 +133,17 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('heading', { name: 'Expected answer' }).waitFor();
   await page.getByText(privateOutput, { exact: true }).waitFor();
   assert.equal(await page.evaluate(key => sessionStorage.getItem(key), storageKey), null);
+  // The only wrong case is unparsed, so it appears under that outcome and not under Incorrect.
+  await page.getByLabel(/^Outcome/).selectOption('incorrect');
+  await page.getByText('No cases match these filters.').waitFor();
+  // An evaluation has no checkpoints or model, and its worker log isn't training output.
+  for (const tab of ['checkpoints', 'model']) {
+    await page.goto(`${origin}/#/runs/${base}/${tab}`);
+    await page.getByText('This evaluation doesn’t have that page.').waitFor();
+  }
+  await page.goto(`${origin}/#/runs/${base}/output`);
+  await page.getByRole('heading', { name: /^Worker output/ }).waitFor();
+  await page.getByRole('button', { name: 'Show worker output' }).waitFor();
 
   const mismatch = await post('/runs', { kind: 'eval', suite, target: { kind: 'base', recipe: ref }, max_new_tokens: 64 }, 'different-protocol');
   await finished(mismatch.run_id);

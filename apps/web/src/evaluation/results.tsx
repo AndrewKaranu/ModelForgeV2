@@ -162,15 +162,14 @@ function Report({ client, runClient, report }: { client: DatasetClient; runClien
   const input = useSuiteRows(client, opened ? report : null);
   const cases = report.results.filter(row => {
     if (type !== 'all' && row.kind !== type) return false;
-    if (filter === 'incorrect') return row.correct === false;
-    if (filter === 'unparsed') return row.parse === 'unparsed';
+    // Each outcome matches the badge on its case, so every case appears under exactly one outcome.
     return filter === 'all' || caseStatus(row) === filter;
   });
   return (
     <>
       <section className="panel detail-panel evaluation-panel">
         <h2>Results</h2>
-        <p className="detail-note">These scores describe this suite. Unparsed and truncated cases count as incorrect. Failed cases remain in the total.</p>
+        <p className="detail-note">These scores describe this suite. In the counts, Incorrect includes unparsed and truncated cases, and failed cases remain in the total. Each case’s badge and the Outcome filter show its specific outcome.</p>
         <Counts report={report} />
         <ProtocolDetails report={report} />
         {report.model.kind === 'adapter' && (

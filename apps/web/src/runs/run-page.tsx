@@ -69,6 +69,8 @@ export function RunPage({ client, datasetClient, runId, tab }: { client: Client;
   const attempt = snapshot.attempts.find(item => item.attempt_id === attemptId);
   const tabs = runTabsFor[run.kind];
   if (tab === 'results' && run.kind !== 'eval') return <RunNotFound message="This run doesn’t have evaluation results." />;
+  // Evaluations have no checkpoints or model, so links to those tabs don't open an empty page.
+  if (run.kind === 'eval' && !(tabs as readonly RunTab[]).includes(tab)) return <RunNotFound message="This evaluation doesn’t have that page." />;
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
@@ -107,8 +109,7 @@ export function RunPage({ client, datasetClient, runId, tab }: { client: Client;
             <SettingsTab run={run} snapshot={snapshot} attemptId={attemptId} number={earlier?.number ?? run.attempt_number} attempt={attempt} />
           )}
           {tab === 'checkpoints' && <CheckpointsTab run={run} snapshot={snapshot} />}
-          {tab === 'model' && (run.kind === 'eval'
-            ? <a href={runPath(runId, 'results')}>Open evaluation results</a> : <ModelTab run={run} snapshot={snapshot} />)}
+          {tab === 'model' && <ModelTab run={run} snapshot={snapshot} />}
           {tab === 'results' && (earlier
             ? <section className="panel detail-panel"><h2>Results</h2><p className="detail-note">This earlier attempt has no saved evaluation report.</p></section>
             : <ResultsTab client={datasetClient} runClient={client} run={run} />)}
