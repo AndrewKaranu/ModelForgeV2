@@ -25,7 +25,7 @@ from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
-from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest
+from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
 from .sft_preflight import check_row_support
 from .training_contracts import (
     ConfigIssue,
@@ -153,6 +153,20 @@ class SftCoordinator:
     @property
     def available(self) -> bool:
         return self.host is not None and self.host.command is not None and bool(self.recipes)
+
+    def options(self) -> TrainingOptions:
+        """The recipes a new run can use. None are listed when training can't start."""
+        usable = [self.recipes[key] for key in sorted(self.recipes) if self._usable(self.recipes[key])] if self.available else []
+        return TrainingOptions(available=bool(usable), recipes=tuple(usable))
+
+    @staticmethod
+    def _usable(recipe: ModelRecipe) -> bool:
+        """Whether submission accepts this recipe at all. It uses the same check as `submit`."""
+        try:
+            template_arguments(recipe)
+        except RecipeRefusedError:
+            return False
+        return True
 
     # ==================== Requests ====================
 

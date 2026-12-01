@@ -1213,6 +1213,26 @@ export type TrainingMetrics = {
 };
 
 /**
+ * TrainingOptions
+ *
+ * What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.
+ */
+export type TrainingOptions = {
+    /**
+     * Available
+     *
+     * Whether this controller can start training. It's false when no loaded recipe can be used. Preflight still checks the GPU and the datasets when each run starts.
+     */
+    available: boolean;
+    /**
+     * Recipes
+     *
+     * The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always refuses aren't listed. Empty when training isn't available.
+     */
+    recipes: Array<ModelRecipe>;
+};
+
+/**
  * WorkerContact
  *
  * Worker connectivity, tracked separately from run state.
@@ -1739,3 +1759,19 @@ export type RetryRunResponses = {
 };
 
 export type RetryRunResponse = RetryRunResponses[keyof RetryRunResponses];
+
+export type GetTrainingOptionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/training/options';
+};
+
+export type GetTrainingOptionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TrainingOptions;
+};
+
+export type GetTrainingOptionsResponse = GetTrainingOptionsResponses[keyof GetTrainingOptionsResponses];

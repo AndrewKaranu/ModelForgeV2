@@ -1502,6 +1502,67 @@
     ],
     "total_issues": 1
   },
+  "training_options": {
+    "available": true,
+    "recipes": [
+      {
+        "schema_version": 1,
+        "recipe_id": "llama-3.2-1b-instruct-qlora",
+        "recipe_version": 1,
+        "status": "unverified",
+        "display_name": "Llama 3.2 1B Instruct, QLoRA (8 GB GPU)",
+        "base_model": {
+          "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+          "revision": "0000000000000000000000000000000000000001"
+        },
+        "tokenizer_revision": "0000000000000000000000000000000000000001",
+        "chat_template_sha256": "3c8348aa64f9f88d5cdca8480508edd930b71f3f68df65574a4bacbdafb8761f",
+        "chat_template_kwargs": {
+          "date_string": "26 Jul 2024"
+        },
+        "supports_system_role": true,
+        "supports_tools": true,
+        "supports_packing": false,
+        "lora_target_modules": [
+          "q_proj",
+          "k_proj",
+          "v_proj",
+          "o_proj",
+          "gate_proj",
+          "up_proj",
+          "down_proj"
+        ],
+        "allowed_quantization": [
+          "4bit"
+        ],
+        "max_seq_length_limit": 4096,
+        "runtime_id": "mf-train-placeholder",
+        "defaults": {
+          "epochs": 2,
+          "max_steps": null,
+          "learning_rate": 0.0002,
+          "per_device_batch_size": 2,
+          "gradient_accumulation_steps": 4,
+          "warmup_steps": 5,
+          "lora_r": 16,
+          "lora_alpha": 16,
+          "lora_dropout": 0.0,
+          "quantization": "4bit",
+          "max_seq_length": 2048,
+          "seed": 3407,
+          "loss_target": "assistant_only",
+          "packing": false,
+          "eval_every_steps": 50,
+          "save_every_steps": 50,
+          "keep_checkpoints": 2
+        }
+      }
+    ]
+  },
+  "training_options_unavailable": {
+    "available": false,
+    "recipes": []
+  },
   "error_training_unavailable": {
     "code": "training_unavailable",
     "message": "Training isn't available on this controller yet.",

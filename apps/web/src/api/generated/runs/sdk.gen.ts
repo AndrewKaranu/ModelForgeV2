@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CancelRunData, CancelRunErrors, CancelRunResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
+import type { CancelRunData, CancelRunErrors, CancelRunResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -93,3 +93,10 @@ export const retryRun = <ThrowOnError extends boolean = false>(options: Options<
         ...options.headers
     }
 });
+
+/**
+ * Training Options
+ *
+ * The recipes that a new training run can use. This doesn't check the GPU.
+ */
+export const getTrainingOptions = <ThrowOnError extends boolean = false>(options?: Options<GetTrainingOptionsData, ThrowOnError>): RequestResult<GetTrainingOptionsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTrainingOptionsResponses, unknown, ThrowOnError>({ url: '/api/training/options', ...options });

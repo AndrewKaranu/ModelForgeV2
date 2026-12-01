@@ -29,6 +29,7 @@ from .run_contracts import (
     RunArtifact,
     RunRequest,
     SftJobRequest,
+    TrainingOptions,
 )
 from .sft_jobs import SftCoordinator
 from .training_contracts import SftConfigError, schema_issue
@@ -132,6 +133,14 @@ _RETRY_CONFLICT = {
 
 
 job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
+# A separate prefix, so that a name such as "options" is never read as a run ID.
+training_router = APIRouter(prefix="/api/training", route_class=_JobRoute, tags=["training"])
+
+
+@training_router.get("/options", operation_id="getTrainingOptions")
+async def training_options(training: Training) -> TrainingOptions:
+    """The recipes that a new training run can use. This doesn't check the GPU."""
+    return training.options()
 
 
 @job_router.post("", status_code=201, responses=_errors(400, 409), operation_id="submitRun")

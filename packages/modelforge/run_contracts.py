@@ -17,6 +17,7 @@ from .training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
     ModelArtifactManifest,
+    ModelRecipe,
     ResolvedSftConfig,
     RunError,
     RunEvent,
@@ -101,6 +102,23 @@ class CpuJobArtifact(_Contract):
 
 
 RunArtifact = Annotated[CpuJobArtifact | ModelArtifactManifest, Field(discriminator="kind")]
+
+
+class TrainingOptions(_Contract):
+    """What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU."""
+
+    available: bool = Field(
+        description=(
+            "Whether this controller can start training. It's false when no loaded recipe can be used. "
+            "Preflight still checks the GPU and the datasets when each run starts."
+        ),
+    )
+    recipes: tuple[ModelRecipe, ...] = Field(
+        description=(
+            "The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always "
+            "refuses aren't listed. Empty when training isn't available."
+        ),
+    )
 RUN_ARTIFACT: TypeAdapter[CpuJobArtifact | ModelArtifactManifest] = TypeAdapter(RunArtifact)
 
 

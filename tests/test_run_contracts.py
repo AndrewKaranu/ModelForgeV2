@@ -18,6 +18,7 @@ from modelforge.run_contracts import (
     PreflightReport,
     RetryRunRequest,
     RunApiError,
+    TrainingOptions,
 )
 from modelforge.training_contracts import RunEvent, validate_run_events
 
@@ -44,6 +45,7 @@ class RunFixtureTests(TestCase):
         models = {
             "runs": JobPage, "attempts": AttemptPage, "checkpoints": CheckpointPage, "events": EventPage,
             "output": OutputPage, "retry_from_checkpoint": RetryRunRequest,
+            "training_options": TrainingOptions, "training_options_unavailable": TrainingOptions,
             "error_settings": RunApiError, "error_training_unavailable": RunApiError,
             "error_attempt_changed": RunApiError, "error_run_changed": RunApiError,
         }

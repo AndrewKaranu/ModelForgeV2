@@ -19,6 +19,7 @@ from modelforge.run_contracts import (
     PreflightReport,
     RetryRunRequest,
     RunApiError,
+    TrainingOptions,
 )
 from modelforge.training_contracts import (
     ArtifactFile,
@@ -367,6 +368,8 @@ def build_run_fixtures() -> dict[str, str]:
             "config_invalid", "Check the training settings and try again.", total_issues=1, issues=[{
                 "code": "unknown_setting", "message": "Unknown setting: settings.use_qlora",
                 "field_path": ["settings", "use_qlora"]}])),
+        "training_options": (TrainingOptions, {"available": True, "recipes": [RECIPE.model_dump(mode="json")]}),
+        "training_options_unavailable": (TrainingOptions, {"available": False, "recipes": []}),
         "error_training_unavailable": (RunApiError, error(
             "training_unavailable", "Training isn't available on this controller yet.")),
         "error_attempt_changed": (RunApiError, error(
