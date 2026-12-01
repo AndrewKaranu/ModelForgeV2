@@ -1,0 +1,26 @@
+{
+  "mode": "real",
+  "commit": "c2b57dab186459e268e63cb983161c822c0bf659",
+  "scripts": {
+    "ui_session.mjs": "7867e85ede66119378a314a99ae536495ca3587343a2de5cff16f23ab87af24f",
+    "target.py": "e75b5d0709ba490a251ea184e914ae2a650de94ce5a3899ec6386e0aa9e18fd7",
+    "e3_diagnostic.py": "5217e9850fa1022cc981aa172db4196f45d18808bbda326e153c057255eb2e8f"
+  },
+  "runs": {},
+  "checks": [
+    {
+      "name": "E1",
+      "conditions": [
+        {
+          "label": "finished without an error",
+          "passed": false,
+          "detail": "page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:8011/#/data/import\nCall log:\n  - navigating to \"http://127.0.0.1:8011/#/data/import\", waiting until \"load\"\n"
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:16:40.458Z",
+      "finished": "2026-12-01T22:16:43.026Z",
+      "passed": false
+    }
+  ]
+}

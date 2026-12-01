@@ -1,0 +1,694 @@
+{
+  "attempts": [
+    {
+      "attempt_id": "6634875e2042496c8197245b1be3b277",
+      "created_at": "2026-12-01T22:21:38.003192Z",
+      "launched_at": "2026-12-01T22:21:38.060269Z",
+      "number": 1,
+      "released_at": "2026-12-01T22:22:15.229902Z",
+      "resolved_config": null,
+      "run_id": "86b7bdef3c8e488281059baeb09eecc1",
+      "runtime": {
+        "cuda_version": "13.0",
+        "driver_version": "610.88",
+        "gpu_memory_mib": 8191,
+        "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+        "image_digest": null,
+        "packages": {
+          "accelerate": "1.16.0",
+          "bitsandbytes": "0.50.2",
+          "datasets": "4.8.5",
+          "modelforge_trainer": "6beeb1ad0f57c34a1ee61d02eb334b12fcb896b213c427e796667c9564add887",
+          "peft": "0.22.0",
+          "python": "3.12.16",
+          "torch": "2.14.1",
+          "transformers": "5.17.0",
+          "triton": "3.8.0",
+          "trl": "1.15.0",
+          "unsloth": "2026.11.12",
+          "unsloth_zoo": "2026.11.12",
+          "xformers": "0.0.36"
+        },
+        "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d"
+      },
+      "start_checkpoint_id": null,
+      "worker": {
+        "health": "disconnected",
+        "last_contact_at": "2026-12-01T22:22:12.365137Z",
+        "worker_id": "local"
+      }
+    }
+  ],
+  "checkpoints": [],
+  "preflight-1": {
+    "attempt_id": "6634875e2042496c8197245b1be3b277",
+    "created_at": "2026-12-01T22:21:44.031814Z",
+    "dataset_issues": [],
+    "passed": true,
+    "run_id": "86b7bdef3c8e488281059baeb09eecc1",
+    "schema_version": 1,
+    "worker_issues": []
+  },
+  "report": {
+    "attempt_id": "6634875e2042496c8197245b1be3b277",
+    "kind": "eval_report",
+    "metrics": {
+      "json_cases": {
+        "correct": 2,
+        "failed": 0,
+        "incorrect": 10,
+        "total": 12,
+        "truncated": 5,
+        "unparsed": 3
+      },
+      "overall": {
+        "correct": 2,
+        "failed": 0,
+        "incorrect": 30,
+        "total": 32,
+        "truncated": 5,
+        "unparsed": 13
+      },
+      "text": {
+        "correct": 0,
+        "failed": 0,
+        "incorrect": 10,
+        "total": 10,
+        "truncated": 0,
+        "unparsed": 0
+      },
+      "tool_call": {
+        "correct": 0,
+        "failed": 0,
+        "incorrect": 10,
+        "total": 10,
+        "truncated": 0,
+        "unparsed": 10
+      }
+    },
+    "model": {
+      "base_model": {
+        "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+        "revision": "fcecd050a91025151bbf518e41a5577c356efdce"
+      },
+      "kind": "base",
+      "recipe": {
+        "recipe_id": "llama-3.2-1b-instruct-qlora",
+        "recipe_version": 2
+      },
+      "recipe_default_quantization": "4bit"
+    },
+    "overlap": null,
+    "protocol": {
+      "base_model": {
+        "repo_id": "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
+        "revision": "fcecd050a91025151bbf518e41a5577c356efdce"
+      },
+      "batch_size": 1,
+      "chat_template_kwargs": {
+        "date_string": "26 Jul 2024"
+      },
+      "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+      "decoding": "greedy",
+      "max_new_tokens": 256,
+      "max_seq_length": 2048,
+      "precision": "bf16",
+      "quantization": "4bit",
+      "recipe": {
+        "recipe_id": "llama-3.2-1b-instruct-qlora",
+        "recipe_version": 2
+      },
+      "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d",
+      "schema_version": 1,
+      "scorer_version": 1,
+      "suite": {
+        "dataset_id": "921c325d895249248a5f4dd907c1d1c0",
+        "manifest": {
+          "sha256": "ec7959f3b7ba6db0f1c14beb514a4a673585513d1240d6c69a15a85c16657d1b",
+          "size_bytes": 679
+        },
+        "version_id": "2d3a952d73744d5490e4c090b5caece7"
+      },
+      "tokenizer_revision": "fcecd050a91025151bbf518e41a5577c356efdce"
+    },
+    "protocol_sha256": "f80a8ea962df37318669e13adeebf873e0a3c08098873d45c59c7c85ffc016fe",
+    "request": {
+      "kind": "eval",
+      "max_new_tokens": 256,
+      "output_label": "base-again",
+      "suite": {
+        "dataset_id": "921c325d895249248a5f4dd907c1d1c0",
+        "manifest": {
+          "sha256": "ec7959f3b7ba6db0f1c14beb514a4a673585513d1240d6c69a15a85c16657d1b",
+          "size_bytes": 679
+        },
+        "version_id": "2d3a952d73744d5490e4c090b5caece7"
+      },
+      "target": {
+        "kind": "base",
+        "quantization": null,
+        "recipe": {
+          "recipe_id": "llama-3.2-1b-instruct-qlora",
+          "recipe_version": 2
+        }
+      }
+    },
+    "results": [
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "length",
+        "kind": "json",
+        "output_sha256": "1c302459223e4aa36f42cca9a8025bba207216fcfe82453a75bcbafdaacc3f5e",
+        "output_tokens": 256,
+        "parse": "not_applicable",
+        "prompt_sha256": "5ec56964cb88a6a8451f13d97be0d3601c2f135f966abd40dcbc49c2ed684a19",
+        "prompt_tokens": 50,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:1"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "length",
+        "kind": "json",
+        "output_sha256": "38ac36523925bb2350b58a5f3fbd58443eafde7415de7b2e39bf86c89a91c5a8",
+        "output_tokens": 256,
+        "parse": "not_applicable",
+        "prompt_sha256": "832d9c661073c2b275aa46db68ad71c953f39d76927f336672bec75af180c1de",
+        "prompt_tokens": 65,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:2"
+      },
+      {
+        "correct": true,
+        "error_code": null,
+        "fields": [
+          {
+            "correct": true,
+            "field": "order"
+          },
+          {
+            "correct": true,
+            "field": "city"
+          },
+          {
+            "correct": true,
+            "field": "issue"
+          }
+        ],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "8d471078dec1484558be92646d20927f5be04d16d532c50c3d7ec50210183bc4",
+        "output_tokens": 23,
+        "parse": "parsed",
+        "prompt_sha256": "6c52510acaf51ec1bc01d0751e115a11a6f9af7341f601479fda54ecaf39468f",
+        "prompt_tokens": 94,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:3"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "7e9e0caeb1c4ed6ef63de40ecd4e77161cbad0ce0a8e4d12944d6376f0641ecb",
+        "output_tokens": 219,
+        "parse": "unparsed",
+        "prompt_sha256": "0dae9b7277a6f4fd02faedcf3718c936767bd03d46c54b2e0f4c4fb53a4f24f8",
+        "prompt_tokens": 49,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:4"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "588dbe40a7a675c67a1347a80d72fb74a3cfcf166742408d6be2a96e1dab05a0",
+        "output_tokens": 169,
+        "parse": "unparsed",
+        "prompt_sha256": "ef0fc18da8eaa796550fb29a09b7a2adb855a92fa2aa4c6f256add10a49abe64",
+        "prompt_tokens": 66,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:5"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [
+          {
+            "correct": true,
+            "field": "order"
+          },
+          {
+            "correct": true,
+            "field": "city"
+          },
+          {
+            "correct": false,
+            "field": "issue"
+          }
+        ],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "36cc2b36897d60f83077c2db10006c29680dcc9a354c8391ba0510e27cc69f25",
+        "output_tokens": 22,
+        "parse": "parsed",
+        "prompt_sha256": "e29612faeb7ce5e66d873394fb8058f361d2a83d7efe93ecbe6f81c49a17e255",
+        "prompt_tokens": 91,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:6"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "length",
+        "kind": "json",
+        "output_sha256": "2da886a4525a52a42013c1deade30b60c31e7a59e8bae5d8d28cea0bc59dd87a",
+        "output_tokens": 256,
+        "parse": "not_applicable",
+        "prompt_sha256": "e0b271b44abcc593e5bc6fbf12bd91e3496ae985df5ec1ac8021fc15f9c8547b",
+        "prompt_tokens": 50,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:7"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "length",
+        "kind": "json",
+        "output_sha256": "9ae2a56f56c0e345799d53408dee32e1bb20d8d7d1685c4a1be3b1e258b94747",
+        "output_tokens": 256,
+        "parse": "not_applicable",
+        "prompt_sha256": "613c3a4347355fe0e774138b05e9ee68de0d5ae15deab3e537cf2e8f7cda1028",
+        "prompt_tokens": 65,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:8"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [
+          {
+            "correct": true,
+            "field": "order"
+          },
+          {
+            "correct": true,
+            "field": "city"
+          },
+          {
+            "correct": false,
+            "field": "issue"
+          }
+        ],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "2f0f366808e3fae230b1ca9b09100058dd4a1524a0b81a82fc12dbaf564d718b",
+        "output_tokens": 22,
+        "parse": "parsed",
+        "prompt_sha256": "d4f3764bae459dd0e1b8309ea6396e4705b97b0d3b4ba3ec443fc3d70883eb38",
+        "prompt_tokens": 94,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:9"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "length",
+        "kind": "json",
+        "output_sha256": "2b2e17d754dab8a86b99eeb3e52a2dfdb8adc48b9dedf6ae2de02e0f0a7ea642",
+        "output_tokens": 256,
+        "parse": "not_applicable",
+        "prompt_sha256": "20c78a9bd0a0498be19f31fcd8012780d67f4692c3c2f79c19b7532c4bc176dd",
+        "prompt_tokens": 50,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:10"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "13501bc8dbe7ddf5dff8ec01fb2633d0ac27bac5d1e102bcad55d34128c7c608",
+        "output_tokens": 151,
+        "parse": "unparsed",
+        "prompt_sha256": "56ecefce3bc7dc56857c79bd97b33ecf7894cb0fb229fb5591657dc239b2d868",
+        "prompt_tokens": 66,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:11"
+      },
+      {
+        "correct": true,
+        "error_code": null,
+        "fields": [
+          {
+            "correct": true,
+            "field": "order"
+          },
+          {
+            "correct": true,
+            "field": "city"
+          },
+          {
+            "correct": true,
+            "field": "issue"
+          }
+        ],
+        "finish": "stop",
+        "kind": "json",
+        "output_sha256": "fdc80db90e2c94795672e123c41783d799a79e62c1252e08429bec213ff3bc52",
+        "output_tokens": 20,
+        "parse": "parsed",
+        "prompt_sha256": "0d0a25126124723c8a7ba34937414ebfbe6c53f97946cb80f6edf5e853313be5",
+        "prompt_tokens": 89,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:12"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "7c9ec7fe2a125cc8472553ab3da7f80910c17908de29c457b686f24f61aae9a6",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "3d11785f71fea9283fb2842feec09b4723cd31323d9a9c986e1c1efea7d6a994",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:13"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "e10df6c0f5cb548fd9d6ccd3b9a24b99e5be521133c846b0c9d40921f4eafa04",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "7da6c4b4057832e55650c10c3d32849f0e6adfc604d8c77b57947592e86a9d97",
+        "prompt_tokens": 237,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:14"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "f36e4dcefe027616819e7a216d40f95916c8b60c7f475683d25315a5f28b47f4",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "8d93f65dd06f8b9f258f2b0cf82bcd209acf20ba0cc030a7e68a25ce83b785a8",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:15"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "f67805d7ee102e14fa57ca4873553a0e3e477b650803885a5ae9966b00e74a94",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "293469bd7237a5fdbcf4563eb25573a593923a8f2bbfb346308156d20337ed46",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:16"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "fc979b1188df8ef01b1f5db95f2227c5e74a48ab1aba3dc23f8e4afda9a2c26a",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "38fe86f8641bbd79c71f26a966cebb6ce61b70e6bc94dcda98bdc4454e90f64d",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:17"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "2f0b84915f0fc9a0d10c2d64bbd081c4840a1e0fce8db6d7f400e18f44e676ee",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "9bf7c26fa601411c3194e152c8c8a58b37e6cff33acab80c7021eefdb1fa6c91",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:18"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "0c3a51bf451140e7e7e9ab8c8331ee8d132eda6732cb55c7e4f3b1373fc7fe56",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "1a8ea3ef980460cdbd6560ef9eb50140ae6bc702ce9df227a5daa15231dba77b",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:19"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "460ca837c5e17cc8ec969aed28d779151e0aa3e64a2755ed6702d48616254265",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "c39596c610fead0f46b78785f70fd2363324e815564d2f330678f104ad9f9613",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:20"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "3841c10e6827495f767860408c9ea19e5f7a5f47ca65590235a4920ee591ea73",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "2b79975e0df8cb28860cb045db3e76a463ca01bc23364cb4b2248dbd892dd43a",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:21"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "cc7a9c9e4cccef6e1e6c921c19951cdc7740dd500c4e00f174d1b3a5c093d8bf",
+        "output_tokens": 19,
+        "parse": "not_applicable",
+        "prompt_sha256": "8624c2c5382e843081ab98521f6159c452117c06b273cba37f3ab3d4906b9b82",
+        "prompt_tokens": 236,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:22"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "ca1a716b4f4927a5a6c7e1605675e360d25059dbaa0d387552bc32ff5e70c0e1",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "be2d0824fe17c69ba7a73b9e9a55a8569ddb090d9dbd8ce86a1ebf7f0ad128ec",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:23"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "5a7f9f2e1d0cc3e7366bd09b2bea7a800c2fe65eab7e5ea7f90ca378642b9b4d",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "811f0a8225299e50ef47a49c4119710651c8a9d9d42bbf36ee57ef3ff934c4f1",
+        "prompt_tokens": 237,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:24"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "8ec3546d2e5475eee9f923691257a7e89d2c4a1f995b841d56af24c7559709b8",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "15553730bc397be3ad600c1f3ec62136a2323d6a11e485fa43f7258f901b1c01",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:25"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "46f2fa07051035b7a301bdb6c6379e2ff6a0512e173cbd558e012e223e845404",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "7e501e50b5f75402edd79f15dff0eb7be1c95d05c89e9f30f42917f27f6e5f3d",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:26"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "11a06e3d4e2fb005f97a59281b74e0ac60c73676ef3036a351565d19d460092c",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "b9170ad9e44f03e8049edb05e691fc4ebc83b549036fba30fdf4d0aff1ded3c2",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:27"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "9b532d87c6785beba44c0962a5918a3937bcd7c781fbb5e12174611ce639447e",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "eb98489b4b96b12eb330617cfd8bde909f3ef18f29d3a133d9ac86ffdfba8ec8",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:28"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "51659289157867bfc4e21d492894a703f9677f8ab9c940f4c19636b661453b6a",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "af8db0637030b7b5dee8823c88ea1de61eacd88ef655d958a843e813f3dc2682",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:29"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "fa8a5991ac524f1e2c5ddab37342f8f5e4d72fcede13949b2b1695f08f4b5139",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "feaefefbf93d27dbe71d0f60bfa7c70c68ce48a33caea70b47aeda34ed009d79",
+        "prompt_tokens": 238,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:30"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "tool_call",
+        "output_sha256": "a1bce37aa069ef029803d729c4d1ffd0f41ec35282c85fd5441363b914d4b74e",
+        "output_tokens": 29,
+        "parse": "unparsed",
+        "prompt_sha256": "1721f60f7d45340d10311b4de66fa772854ddf0a9012ba22c71cb12b6df76f7f",
+        "prompt_tokens": 192,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:31"
+      },
+      {
+        "correct": false,
+        "error_code": null,
+        "fields": [],
+        "finish": "stop",
+        "kind": "text",
+        "output_sha256": "e5e22669a9febc291c56659048131986d48ae77b5b69f3571f2b934fcf31e510",
+        "output_tokens": 20,
+        "parse": "not_applicable",
+        "prompt_sha256": "1e6b58aa2d23099516419ef02885e7106b7a4f2a92be73cf92f61f7c9205c086",
+        "prompt_tokens": 237,
+        "row_id": "ed5568b8037b40ae871cbfb4907b6d8d:32"
+      }
+    ],
+    "run_id": "86b7bdef3c8e488281059baeb09eecc1",
+    "runtime": {
+      "cuda_version": "13.0",
+      "driver_version": "610.88",
+      "gpu_memory_mib": 8191,
+      "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+      "image_digest": null,
+      "packages": {
+        "accelerate": "1.16.0",
+        "bitsandbytes": "0.50.2",
+        "datasets": "4.8.5",
+        "modelforge_trainer": "6beeb1ad0f57c34a1ee61d02eb334b12fcb896b213c427e796667c9564add887",
+        "peft": "0.22.0",
+        "python": "3.12.16",
+        "torch": "2.14.1",
+        "transformers": "5.17.0",
+        "triton": "3.8.0",
+        "trl": "1.15.0",
+        "unsloth": "2026.11.12",
+        "unsloth_zoo": "2026.11.12",
+        "xformers": "0.0.36"
+      },
+      "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d"
+    },
+    "schema_version": 1
+  },
+  "run": {
+    "artifact": {
+      "sha256": "a38b6b6b1e2c82d63c82109305cd077d3f9a8178a4d76c9e8b95a6df3375e986",
+      "size_bytes": 21812
+    },
+    "attempt_id": "6634875e2042496c8197245b1be3b277",
+    "attempt_number": 1,
+    "created_at": "2026-12-01T22:21:38.003192Z",
+    "error": null,
+    "kind": "eval",
+    "last_sequence": 40,
+    "request": {
+      "kind": "eval",
+      "max_new_tokens": 256,
+      "output_label": "base-again",
+      "suite": {
+        "dataset_id": "921c325d895249248a5f4dd907c1d1c0",
+        "manifest": {
+          "sha256": "ec7959f3b7ba6db0f1c14beb514a4a673585513d1240d6c69a15a85c16657d1b",
+          "size_bytes": 679
+        },
+        "version_id": "2d3a952d73744d5490e4c090b5caece7"
+      },
+      "target": {
+        "kind": "base",
+        "quantization": null,
+        "recipe": {
+          "recipe_id": "llama-3.2-1b-instruct-qlora",
+          "recipe_version": 2
+        }
+      }
+    },
+    "run_id": "86b7bdef3c8e488281059baeb09eecc1",
+    "state": "succeeded",
+    "updated_at": "2026-12-01T22:22:15.205796Z",
+    "worker": {
+      "health": "disconnected",
+      "last_contact_at": "2026-12-01T22:22:12.365137Z",
+      "worker_id": "local"
+    },
+    "worker_active": false
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "attempts": [
+    {
+      "attempt_id": "8d6ddeaddfe54997a01859e2182c4278",
+      "created_at": "2026-12-01T22:25:38.722341Z",
+      "launched_at": "2026-12-01T22:25:38.776900Z",
+      "number": 1,
+      "released_at": "2026-12-01T22:26:02.111414Z",
+      "resolved_config": null,
+      "run_id": "91b777b02956424db8cafefc1ec784c4",
+      "runtime": {
+        "cuda_version": "13.0",
+        "driver_version": "610.88",
+        "gpu_memory_mib": 8191,
+        "gpu_name": "NVIDIA GeForce RTX 3070 Ti",
+        "image_digest": null,
+        "packages": {
+          "accelerate": "1.16.0",
+          "bitsandbytes": "0.50.2",
+          "datasets": "4.8.5",
+          "modelforge_trainer": "6beeb1ad0f57c34a1ee61d02eb334b12fcb896b213c427e796667c9564add887",
+          "peft": "0.22.0",
+          "python": "3.12.16",
+          "torch": "2.14.1",
+          "transformers": "5.17.0",
+          "triton": "3.8.0",
+          "trl": "1.15.0",
+          "unsloth": "2026.11.12",
+          "unsloth_zoo": "2026.11.12",
+          "xformers": "0.0.36"
+        },
+        "runtime_id": "mf-unsloth-2026.11.12-lock-c09710a61d0d"
+      },
+      "start_checkpoint_id": null,
+      "worker": {
+        "health": "disconnected",
+        "last_contact_at": "2026-12-01T22:25:58.944161Z",
+        "worker_id": "local"
+      }
+    }
+  ],
+  "checkpoints": [],
+  "preflight-1": {
+    "attempt_id": "8d6ddeaddfe54997a01859e2182c4278",
+    "created_at": "2026-12-01T22:25:44.628959Z",
+    "dataset_issues": [],
+    "passed": true,
+    "run_id": "91b777b02956424db8cafefc1ec784c4",
+    "schema_version": 1,
+    "worker_issues": []
+  },
+  "run": {
+    "artifact": null,
+    "attempt_id": "8d6ddeaddfe54997a01859e2182c4278",
+    "attempt_number": 1,
+    "created_at": "2026-12-01T22:25:38.722341Z",
+    "error": {
+      "code": "cancelled_by_user",
+      "message": "The run was cancelled.",
+      "retryable": false
+    },
+    "kind": "eval",
+    "last_sequence": 9,
+    "request": {
+      "kind": "eval",
+      "max_new_tokens": 256,
+      "output_label": "cancel",
+      "suite": {
+        "dataset_id": "921c325d895249248a5f4dd907c1d1c0",
+        "manifest": {
+          "sha256": "ec7959f3b7ba6db0f1c14beb514a4a673585513d1240d6c69a15a85c16657d1b",
+          "size_bytes": 679
+        },
+        "version_id": "2d3a952d73744d5490e4c090b5caece7"
+      },
+      "target": {
+        "kind": "base",
+        "quantization": null,
+        "recipe": {
+          "recipe_id": "llama-3.2-1b-instruct-qlora",
+          "recipe_version": 2
+        }
+      }
+    },
+    "run_id": "91b777b02956424db8cafefc1ec784c4",
+    "state": "cancelled",
+    "updated_at": "2026-12-01T22:26:01.077689Z",
+    "worker": {
+      "health": "disconnected",
+      "last_contact_at": "2026-12-01T22:25:58.944161Z",
+      "worker_id": "local"
+    },
+    "worker_active": false
+  }
+}
