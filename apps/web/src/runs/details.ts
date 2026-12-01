@@ -13,8 +13,11 @@ const settingNames: Record<string, string> = {
   save_every_steps: 'Save a checkpoint every (steps)', keep_checkpoints: 'Checkpoints kept', precision: 'Precision',
 };
 
+/** Only look up this list's own names. Every object also has others, such as `constructor`. */
+const nameIn = (names: Record<string, string>, value: string) => (Object.hasOwn(names, value) ? names[value] : value);
+
 /** A setting this version doesn't know is still shown, by its own name. */
-export const settingName = (field: string) => settingNames[field] ?? field;
+export const settingName = (field: string) => nameIn(settingNames, field);
 
 const sources: Record<SettingResolution['source'], string> = {
   requested: 'Chosen', recipe_default: 'Recipe default', not_applicable: 'Not used', hardware: 'Chosen for the hardware',
@@ -25,7 +28,7 @@ const valueNames: Record<string, string> = { assistant_only: 'Assistant messages
 export function settingValue(value: unknown): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'On' : 'Off';
-  if (typeof value === 'string') return valueNames[value] ?? value;
+  if (typeof value === 'string') return nameIn(valueNames, value);
   if (typeof value === 'number') return String(value);
   return JSON.stringify(value);
 }
@@ -44,7 +47,7 @@ export function settingRows(run: JobRun, attempt: RunAttempt | undefined): Setti
       field, name: settingName(field),
       // The source says where an unset value came from, which isn't always the recipe.
       requested: requested === null || requested === undefined ? 'Not set' : settingValue(requested),
-      resolved: settingValue(value), source: sources[source] ?? source,
+      resolved: settingValue(value), source: nameIn(sources, source),
     }));
   }
   if (run.request?.kind !== 'sft') return null;
@@ -88,7 +91,7 @@ const reasons: Record<NonNullable<ConfigIssue['row']>['reason'], string> = {
   no_supervised_tokens: 'Nothing to train on',
 };
 
-export const reasonName = (reason: string) => reasons[reason as keyof typeof reasons] ?? reason;
+export const reasonName = (reason: string) => nameIn(reasons, reason);
 export const splitName = (split: string) => (split === 'validation' ? 'Validation' : split === 'train' ? 'Training' : split);
 
 /** Problems with the worker come first, because nothing can run until they're fixed. */
