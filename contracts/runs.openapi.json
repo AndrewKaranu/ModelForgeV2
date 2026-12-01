@@ -381,6 +381,593 @@
         "title": "DatasetVersionRef",
         "type": "object"
       },
+      "EvalAdapterModel": {
+        "additionalProperties": false,
+        "description": "The identity and lineage read from the exact adapter manifest at submission.",
+        "properties": {
+          "base_model": {
+            "$ref": "#/components/schemas/BaseModelRef"
+          },
+          "kind": {
+            "const": "adapter",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "run_id",
+          "manifest",
+          "base_model",
+          "recipe"
+        ],
+        "title": "EvalAdapterModel",
+        "type": "object"
+      },
+      "EvalAdapterTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "adapter",
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "run_id"
+        ],
+        "title": "EvalAdapterTarget",
+        "type": "object"
+      },
+      "EvalBaseModel": {
+        "additionalProperties": false,
+        "properties": {
+          "base_model": {
+            "$ref": "#/components/schemas/BaseModelRef"
+          },
+          "kind": {
+            "const": "base",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "base_model"
+        ],
+        "title": "EvalBaseModel",
+        "type": "object"
+      },
+      "EvalBaseTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "base",
+            "title": "Kind",
+            "type": "string"
+          },
+          "quantization": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "4bit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantization"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          }
+        },
+        "required": [
+          "kind",
+          "recipe"
+        ],
+        "title": "EvalBaseTarget",
+        "type": "object"
+      },
+      "EvalCaseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "correct": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EvalFieldResult"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "finish": {
+            "enum": [
+              "stop",
+              "length",
+              "error"
+            ],
+            "title": "Finish",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "json",
+              "tool_call",
+              "text"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "output": {
+            "title": "Output",
+            "type": "string"
+          },
+          "output_tokens": {
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "parse": {
+            "enum": [
+              "parsed",
+              "unparsed",
+              "not_applicable"
+            ],
+            "title": "Parse",
+            "type": "string"
+          },
+          "prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Prompt Sha256",
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Prompt Tokens",
+            "type": "integer"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "kind",
+          "prompt_sha256",
+          "prompt_tokens",
+          "output_tokens",
+          "output",
+          "finish",
+          "parse",
+          "correct"
+        ],
+        "title": "EvalCaseResult",
+        "type": "object"
+      },
+      "EvalCounts": {
+        "additionalProperties": false,
+        "description": "Unparsed and truncated are subsets of incorrect. Failed cases have no score.",
+        "properties": {
+          "correct": {
+            "minimum": 0.0,
+            "title": "Correct",
+            "type": "integer"
+          },
+          "failed": {
+            "minimum": 0.0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "incorrect": {
+            "minimum": 0.0,
+            "title": "Incorrect",
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "truncated": {
+            "minimum": 0.0,
+            "title": "Truncated",
+            "type": "integer"
+          },
+          "unparsed": {
+            "minimum": 0.0,
+            "title": "Unparsed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "correct",
+          "incorrect",
+          "unparsed",
+          "truncated",
+          "failed"
+        ],
+        "title": "EvalCounts",
+        "type": "object"
+      },
+      "EvalFieldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "correct": {
+            "title": "Correct",
+            "type": "boolean"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "correct"
+        ],
+        "title": "EvalFieldResult",
+        "type": "object"
+      },
+      "EvalMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "json_cases": {
+            "$ref": "#/components/schemas/EvalCounts"
+          },
+          "overall": {
+            "$ref": "#/components/schemas/EvalCounts"
+          },
+          "text": {
+            "$ref": "#/components/schemas/EvalCounts"
+          },
+          "tool_call": {
+            "$ref": "#/components/schemas/EvalCounts"
+          }
+        },
+        "required": [
+          "overall",
+          "json_cases",
+          "tool_call",
+          "text"
+        ],
+        "title": "EvalMetrics",
+        "type": "object"
+      },
+      "EvalProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "minimum": 0.0,
+            "title": "Done",
+            "type": "integer"
+          },
+          "total": {
+            "exclusiveMinimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "type": {
+            "const": "eval_progress",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "done",
+          "total"
+        ],
+        "title": "EvalProgress",
+        "type": "object"
+      },
+      "EvalProtocol": {
+        "additionalProperties": false,
+        "description": "Resolved inference and scoring settings shared by both sides of a comparison.",
+        "properties": {
+          "base_model": {
+            "$ref": "#/components/schemas/BaseModelRef"
+          },
+          "batch_size": {
+            "const": 1,
+            "default": 1,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "chat_template_kwargs": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "title": "Chat Template Kwargs",
+            "type": "object"
+          },
+          "chat_template_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Chat Template Sha256",
+            "type": "string"
+          },
+          "decoding": {
+            "const": "greedy",
+            "default": "greedy",
+            "title": "Decoding",
+            "type": "string"
+          },
+          "max_new_tokens": {
+            "maximum": 2048.0,
+            "minimum": 1.0,
+            "title": "Max New Tokens",
+            "type": "integer"
+          },
+          "max_seq_length": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Seq Length",
+            "type": "integer"
+          },
+          "precision": {
+            "enum": [
+              "bf16",
+              "fp16"
+            ],
+            "title": "Precision",
+            "type": "string"
+          },
+          "quantization": {
+            "enum": [
+              "none",
+              "4bit"
+            ],
+            "title": "Quantization",
+            "type": "string"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          },
+          "runtime_id": {
+            "title": "Runtime Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "scorer_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Scorer Version",
+            "type": "integer"
+          },
+          "suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "tokenizer_revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Tokenizer Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "suite",
+          "recipe",
+          "base_model",
+          "tokenizer_revision",
+          "chat_template_sha256",
+          "chat_template_kwargs",
+          "quantization",
+          "precision",
+          "max_seq_length",
+          "max_new_tokens",
+          "runtime_id"
+        ],
+        "title": "EvalProtocol",
+        "type": "object"
+      },
+      "EvalReport": {
+        "additionalProperties": false,
+        "description": "The scored outputs. Validate against the pinned suite before publishing.",
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "eval_report",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/EvalMetrics"
+          },
+          "model": {
+            "discriminator": {
+              "mapping": {
+                "adapter": "#/components/schemas/EvalAdapterModel",
+                "base": "#/components/schemas/EvalBaseModel"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvalBaseModel"
+              },
+              {
+                "$ref": "#/components/schemas/EvalAdapterModel"
+              }
+            ],
+            "title": "Model"
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/EvalProtocol"
+          },
+          "protocol_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Protocol Sha256",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/EvalRequest"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseResult"
+            },
+            "minItems": 1,
+            "title": "Results",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeFingerprint"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "run_id",
+          "attempt_id",
+          "request",
+          "protocol",
+          "protocol_sha256",
+          "model",
+          "runtime",
+          "results",
+          "metrics",
+          "overlap"
+        ],
+        "title": "EvalReport",
+        "type": "object"
+      },
+      "EvalRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "eval",
+            "title": "Kind",
+            "type": "string"
+          },
+          "max_new_tokens": {
+            "default": 256,
+            "maximum": 2048.0,
+            "minimum": 1.0,
+            "title": "Max New Tokens",
+            "type": "integer"
+          },
+          "output_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Label"
+          },
+          "suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "target": {
+            "discriminator": {
+              "mapping": {
+                "adapter": "#/components/schemas/EvalAdapterTarget",
+                "base": "#/components/schemas/EvalBaseTarget"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvalBaseTarget"
+              },
+              {
+                "$ref": "#/components/schemas/EvalAdapterTarget"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "kind",
+          "suite",
+          "target"
+        ],
+        "title": "EvalRequest",
+        "type": "object"
+      },
       "EventPage": {
         "additionalProperties": false,
         "properties": {
@@ -519,7 +1106,8 @@
           "kind": {
             "enum": [
               "cpu_test",
-              "sft"
+              "sft",
+              "eval"
             ],
             "title": "Kind",
             "type": "string"
@@ -1571,6 +2159,7 @@
                 "artifact_ready": "#/components/schemas/ArtifactReady",
                 "attempt_pinned": "#/components/schemas/AttemptPinned",
                 "checkpoint_saved": "#/components/schemas/CheckpointSaved",
+                "eval_progress": "#/components/schemas/EvalProgress",
                 "log": "#/components/schemas/LogLine",
                 "metric": "#/components/schemas/MetricPoint",
                 "preflight_completed": "#/components/schemas/PreflightCompleted",
@@ -1599,6 +2188,9 @@
               },
               {
                 "$ref": "#/components/schemas/ArtifactReady"
+              },
+              {
+                "$ref": "#/components/schemas/EvalProgress"
               }
             ],
             "title": "Payload"
@@ -2626,6 +3218,7 @@
                   "discriminator": {
                     "mapping": {
                       "cpu_test": "#/components/schemas/CpuJobArtifact",
+                      "eval_report": "#/components/schemas/EvalReport",
                       "lora_adapter": "#/components/schemas/ModelArtifactManifest"
                     },
                     "propertyName": "kind"
@@ -2636,6 +3229,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ModelArtifactManifest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/EvalReport"
                     }
                   ],
                   "title": "Response Getrunartifact"

@@ -256,6 +256,8 @@ export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot
         ]} />
       </>
     );
+  } else if (artifact.kind === 'eval_report') {
+    body = <p className="detail-note">This result is an evaluation report.</p>;
   } else {
     const { metrics, verification, resolved_config: config } = artifact;
     body = (

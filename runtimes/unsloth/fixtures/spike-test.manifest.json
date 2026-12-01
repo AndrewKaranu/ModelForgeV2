@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "dataset_id": "ds_mf004a_test",
+  "version_id": "dsv_mf004a_test_1",
+  "version_number": 1,
+  "parent_version_id": null,
+  "name": "MF-004a held-out order support",
+  "created_at": "2026-12-01T00:00:00Z",
+  "sources": [
+    {
+      "source_id": "test-source",
+      "filename": "spike-test.messages.jsonl",
+      "format": "messages_jsonl",
+      "artifact": {
+        "sha256": "0f7c3d72bbf94a91492b52781710d961155301b892fcef97616513f9bc1eadfd",
+        "size_bytes": 15378
+      }
+    }
+  ],
+  "shards": [
+    {
+      "artifact": {
+        "sha256": "92135b1447f13db30af8583b43aa25605131a039c19551919fed4a598f79b761",
+        "size_bytes": 16484
+      },
+      "row_count": 32
+    }
+  ],
+  "validation": {
+    "total_rows": 32,
+    "accepted_rows": 32,
+    "rejected_rows": 0
+  },
+  "rejection_report": null
+}

@@ -30,6 +30,7 @@ GitRevision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Quantization = Literal["none", "4bit"]
 LossTarget = Literal["assistant_only"]
 Precision = Literal["bf16", "fp16"]
+RunKind = Literal["cpu_test", "sft", "eval"]
 RunState = Literal[
     "queued",
     "validating",
@@ -760,8 +761,20 @@ class ArtifactReady(_Contract):
     manifest: ArtifactRef
 
 
+class EvalProgress(_Contract):
+    type: Literal["eval_progress"]
+    done: NonNegativeInt
+    total: PositiveInt
+
+    @model_validator(mode="after")
+    def check_progress(self) -> Self:
+        if self.done > self.total:
+            raise ValueError("Evaluation progress cannot exceed the number of cases")
+        return self
+
+
 EventPayload = Annotated[
-    StateChanged | PreflightCompleted | AttemptPinned | MetricPoint | LogLine | CheckpointSaved | ArtifactReady,
+    StateChanged | PreflightCompleted | AttemptPinned | MetricPoint | LogLine | CheckpointSaved | ArtifactReady | EvalProgress,
     Field(discriminator="type"),
 ]
 
@@ -787,6 +800,7 @@ PAYLOAD_STATES: Mapping[str, frozenset[RunState]] = {
     "preflight_completed": frozenset({"validating"}),
     "attempt_pinned": frozenset({"validating"}),
     "metric": frozenset({"running", "finalizing"}),
+    "eval_progress": frozenset({"running"}),
     "checkpoint_saved": frozenset({"running", "finalizing"}),
     "artifact_ready": frozenset({"finalizing"}),
 }
@@ -800,13 +814,13 @@ _ONCE_PER_ATTEMPT: Mapping[str, str] = {
 }
 
 
-def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
+def validate_run_events(events: Sequence[RunEvent], *, run_kind: RunKind | None = None) -> RunState | None:
     """Check an ordered event log and return the run's current state.
 
     A new attempt may start only when an interrupted run is queued again, and its ID must
     never have been used by the run before. Payloads are accepted only in the states that
     can produce them, and some only once per attempt. A run succeeds only after its current attempt has
-    announced a ready artifact while finalizing.
+    announced a ready artifact while finalizing. Supply the persisted run kind for evaluation progress.
     """
     state: RunState | None = None
     attempt: str | None = None
@@ -833,6 +847,8 @@ def validate_run_events(events: Sequence[RunEvent]) -> RunState | None:
             reported.clear()
         elif event.attempt_id != attempt:
             raise RunEventSequenceError("attempt_changed", index, "The attempt changed without requeueing")
+        if isinstance(event.payload, EvalProgress) and run_kind != "eval":
+            raise RunEventSequenceError("payload_not_allowed", index, "Only evaluation runs report case progress")
         allowed_states = PAYLOAD_STATES.get(event.payload.type)
         if allowed_states is not None and state not in allowed_states:
             raise RunEventSequenceError(

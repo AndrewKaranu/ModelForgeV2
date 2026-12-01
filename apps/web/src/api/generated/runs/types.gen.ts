@@ -240,6 +240,325 @@ export type DatasetVersionRef = {
 };
 
 /**
+ * EvalAdapterModel
+ *
+ * The identity and lineage read from the exact adapter manifest at submission.
+ */
+export type EvalAdapterModel = {
+    base_model: BaseModelRef;
+    /**
+     * Kind
+     */
+    kind: 'adapter';
+    manifest: ArtifactRef;
+    recipe: RecipeRef;
+    /**
+     * Run Id
+     */
+    run_id: string;
+};
+
+/**
+ * EvalAdapterTarget
+ */
+export type EvalAdapterTarget = {
+    /**
+     * Kind
+     */
+    kind: 'adapter';
+    /**
+     * Run Id
+     */
+    run_id: string;
+};
+
+/**
+ * EvalBaseModel
+ */
+export type EvalBaseModel = {
+    base_model: BaseModelRef;
+    /**
+     * Kind
+     */
+    kind: 'base';
+};
+
+/**
+ * EvalBaseTarget
+ */
+export type EvalBaseTarget = {
+    /**
+     * Kind
+     */
+    kind: 'base';
+    /**
+     * Quantization
+     */
+    quantization?: 'none' | '4bit' | null;
+    recipe: RecipeRef;
+};
+
+/**
+ * EvalCaseResult
+ */
+export type EvalCaseResult = {
+    /**
+     * Correct
+     */
+    correct: boolean | null;
+    /**
+     * Error Code
+     */
+    error_code?: string | null;
+    /**
+     * Fields
+     */
+    fields?: Array<EvalFieldResult>;
+    /**
+     * Finish
+     */
+    finish: 'stop' | 'length' | 'error';
+    /**
+     * Kind
+     */
+    kind: 'json' | 'tool_call' | 'text';
+    /**
+     * Output
+     */
+    output: string;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Parse
+     */
+    parse: 'parsed' | 'unparsed' | 'not_applicable';
+    /**
+     * Prompt Sha256
+     */
+    prompt_sha256: string;
+    /**
+     * Prompt Tokens
+     */
+    prompt_tokens: number;
+    /**
+     * Row Id
+     */
+    row_id: string;
+};
+
+/**
+ * EvalCounts
+ *
+ * Unparsed and truncated are subsets of incorrect. Failed cases have no score.
+ */
+export type EvalCounts = {
+    /**
+     * Correct
+     */
+    correct: number;
+    /**
+     * Failed
+     */
+    failed: number;
+    /**
+     * Incorrect
+     */
+    incorrect: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Truncated
+     */
+    truncated: number;
+    /**
+     * Unparsed
+     */
+    unparsed: number;
+};
+
+/**
+ * EvalFieldResult
+ */
+export type EvalFieldResult = {
+    /**
+     * Correct
+     */
+    correct: boolean;
+    /**
+     * Field
+     */
+    field: string;
+};
+
+/**
+ * EvalMetrics
+ */
+export type EvalMetrics = {
+    json_cases: EvalCounts;
+    overall: EvalCounts;
+    text: EvalCounts;
+    tool_call: EvalCounts;
+};
+
+/**
+ * EvalProgress
+ */
+export type EvalProgress = {
+    /**
+     * Done
+     */
+    done: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Type
+     */
+    type: 'eval_progress';
+};
+
+/**
+ * EvalProtocol
+ *
+ * Resolved inference and scoring settings shared by both sides of a comparison.
+ */
+export type EvalProtocol = {
+    base_model: BaseModelRef;
+    /**
+     * Batch Size
+     */
+    batch_size?: 1;
+    /**
+     * Chat Template Kwargs
+     */
+    chat_template_kwargs: {
+        [key: string]: string | boolean | number | number;
+    };
+    /**
+     * Chat Template Sha256
+     */
+    chat_template_sha256: string;
+    /**
+     * Decoding
+     */
+    decoding?: 'greedy';
+    /**
+     * Max New Tokens
+     */
+    max_new_tokens: number;
+    /**
+     * Max Seq Length
+     */
+    max_seq_length: number;
+    /**
+     * Precision
+     */
+    precision: 'bf16' | 'fp16';
+    /**
+     * Quantization
+     */
+    quantization: 'none' | '4bit';
+    recipe: RecipeRef;
+    /**
+     * Runtime Id
+     */
+    runtime_id: string;
+    /**
+     * Schema Version
+     */
+    schema_version?: 1;
+    /**
+     * Scorer Version
+     */
+    scorer_version?: 1;
+    suite: DatasetVersionRef;
+    /**
+     * Tokenizer Revision
+     */
+    tokenizer_revision: string;
+};
+
+/**
+ * EvalReport
+ *
+ * The scored outputs. Validate against the pinned suite before publishing.
+ */
+export type EvalReport = {
+    /**
+     * Attempt Id
+     */
+    attempt_id: string;
+    /**
+     * Kind
+     */
+    kind: 'eval_report';
+    metrics: EvalMetrics;
+    /**
+     * Model
+     */
+    model: ({
+        kind: 'base';
+    } & EvalBaseModel) | ({
+        kind: 'adapter';
+    } & EvalAdapterModel);
+    /**
+     * Overlap
+     */
+    overlap: number | null;
+    protocol: EvalProtocol;
+    /**
+     * Protocol Sha256
+     */
+    protocol_sha256: string;
+    request: EvalRequest;
+    /**
+     * Results
+     */
+    results: Array<EvalCaseResult>;
+    /**
+     * Run Id
+     */
+    run_id: string;
+    runtime: RuntimeFingerprint;
+    /**
+     * Schema Version
+     */
+    schema_version?: 1;
+};
+
+/**
+ * EvalRequest
+ */
+export type EvalRequest = {
+    /**
+     * Kind
+     */
+    kind: 'eval';
+    /**
+     * Max New Tokens
+     */
+    max_new_tokens?: number;
+    /**
+     * Output Label
+     */
+    output_label?: string | null;
+    suite: DatasetVersionRef;
+    /**
+     * Target
+     */
+    target: ({
+        kind: 'base';
+    } & EvalBaseTarget) | ({
+        kind: 'adapter';
+    } & EvalAdapterTarget);
+};
+
+/**
  * EventPage
  */
 export type EventPage = {
@@ -315,7 +634,7 @@ export type JobRun = {
     /**
      * Kind
      */
-    kind: 'cpu_test' | 'sft';
+    kind: 'cpu_test' | 'sft' | 'eval';
     /**
      * Last Sequence
      */
@@ -907,7 +1226,9 @@ export type RunEvent = {
         type: 'checkpoint_saved';
     } & CheckpointSaved) | ({
         type: 'artifact_ready';
-    } & ArtifactReady);
+    } & ArtifactReady) | ({
+        type: 'eval_progress';
+    } & EvalProgress);
     /**
      * Run Id
      */
@@ -1433,7 +1754,9 @@ export type GetRunArtifactResponses = {
         kind: 'cpu_test';
     } & CpuJobArtifact) | ({
         kind: 'lora_adapter';
-    } & ModelArtifactManifest);
+    } & ModelArtifactManifest) | ({
+        kind: 'eval_report';
+    } & EvalReport);
 };
 
 export type GetRunArtifactResponse = GetRunArtifactResponses[keyof GetRunArtifactResponses];
