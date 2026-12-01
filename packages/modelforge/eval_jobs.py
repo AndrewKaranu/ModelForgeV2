@@ -27,6 +27,10 @@ class EvalConfigError(SftConfigError):
     """An evaluation request with typed field issues."""
 
 
+class _DatasetIdentityMismatch(ArtifactIntegrityError):
+    """Verified manifest bytes belong to a different dataset version."""
+
+
 def _refuse(field: tuple[str, ...], message: str) -> EvalConfigError:
     return EvalConfigError([ConfigIssue(code="invalid_value", message=message, field_path=field)])
 
@@ -36,7 +40,7 @@ def _manifest(ref: DatasetVersionRef, datasets: DatasetStore) -> tuple[bytes, Da
         raw = stream.read()
     manifest = DatasetManifest.model_validate_json(raw)
     if (manifest.dataset_id, manifest.version_id) != (ref.dataset_id, ref.version_id):
-        raise ArtifactIntegrityError("The suite manifest does not match its pinned identity.")
+        raise _DatasetIdentityMismatch("The dataset manifest does not match its pinned identity.")
     return raw, manifest
 
 
@@ -53,15 +57,10 @@ def _training_rows(datasets: DatasetStore, refs: Iterable[DatasetVersionRef]) ->
         yield from _rows(datasets, manifest)
 
 
-def _adapter(
-    ledger: JobLedger, run_id: str, ref: ArtifactRef,
-) -> tuple[EvalAdapterModel, ModelArtifactManifest]:
+def _adapter(ledger: JobLedger, ref: ArtifactRef) -> tuple[EvalAdapterModel, ModelArtifactManifest]:
     with ledger.artifacts.open(ref) as stream:
         raw = stream.read()
-    model = EvalAdapterModel.from_manifest(raw)
-    if model.run_id != run_id:
-        raise ArtifactIntegrityError("The adapter manifest belongs to another run.")
-    return model, ModelArtifactManifest.model_validate_json(raw)
+    return EvalAdapterModel.from_manifest(raw), ModelArtifactManifest.model_validate_json(raw)
 
 
 def resolve_eval(
@@ -88,9 +87,9 @@ def resolve_eval(
             raise _refuse(("target", "run_id"), "Choose a succeeded training run with a saved adapter.") from None
         if run.kind != "sft" or run.state != "succeeded" or run.artifact is None:
             raise _refuse(("target", "run_id"), "Choose a succeeded training run with a saved adapter.")
-        model, manifest = _adapter(ledger, run.run_id, run.artifact)
-        if manifest.attempt_id != run.attempt_id:
-            raise ArtifactIntegrityError("The adapter manifest belongs to another attempt.")
+        model, manifest = _adapter(ledger, run.artifact)
+        if (manifest.run_id, manifest.attempt_id) != (run.run_id, run.attempt_id):
+            raise _refuse(("target", "run_id"), "The saved adapter belongs to a different training run or attempt.")
         config = manifest.resolved_config
         recipe, quantization, precision = config.recipe, model.quantization, model.precision
         refs = (config.train_dataset,)
@@ -105,7 +104,10 @@ def resolve_eval(
         raise _refuse(("target",), str(error)) from None
     if datasets.get_version_ref(request.suite.dataset_id, request.suite.version_id) != request.suite.manifest:
         raise _refuse(("suite",), "This suite version is not saved on this controller.")
-    _, suite = _manifest(request.suite, datasets)
+    try:
+        _, suite = _manifest(request.suite, datasets)
+    except _DatasetIdentityMismatch:
+        raise _refuse(("suite",), "The saved manifest belongs to a different dataset version.") from None
     cases = []
     for row in _rows(datasets, suite):
         try:
@@ -117,7 +119,12 @@ def resolve_eval(
         cases.append(case)
     if len(cases) != suite.validation.accepted_rows or len({case.row_id for case in cases}) != len(cases):
         raise _refuse(("suite",), "The suite must contain the advertised number of uniquely identified rows.")
-    overlap = count_overlap(cases, _training_rows(datasets, refs)) if isinstance(model, EvalAdapterModel) else None
+    try:
+        overlap = count_overlap(cases, _training_rows(datasets, refs)) if isinstance(model, EvalAdapterModel) else None
+    except _DatasetIdentityMismatch:
+        raise _refuse(
+            ("target", "run_id"), "The adapter's training or validation manifest belongs to a different dataset version.",
+        ) from None
     return ResolvedEvalConfig(
         request=request, recipe=recipe, model=model, quantization=quantization,
         precision=precision, overlap=overlap, case_count=len(cases),
@@ -130,7 +137,7 @@ def evaluation_spec(ledger: JobLedger, datasets: DatasetStore, attempt: Training
     _, suite = _manifest(config.request.suite, datasets)
     adapter_files = ()
     if isinstance(config.model, EvalAdapterModel):
-        model, manifest = _adapter(ledger, config.model.run_id, config.model.manifest)
+        model, manifest = _adapter(ledger, config.model.manifest)
         if model != config.model:
             raise ArtifactIntegrityError("The pinned adapter lineage does not match the submission.")
         adapter_files = tuple(

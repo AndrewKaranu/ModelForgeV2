@@ -8,6 +8,7 @@ import errno
 import os
 import shutil
 import stat
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
@@ -68,6 +69,7 @@ EVAL_ADAPTER = f"{INPUTS}/adapter"
 CHECKPOINTS = "checkpoints"
 
 STAGE_CHANNEL = "MODELFORGE_STAGE_CHANNEL"
+EVAL_DIAGNOSTICS = "MODELFORGE_EVAL_DIAGNOSTICS"
 
 # How long a launched process has to record its start.
 START_SECONDS = 60.0
@@ -222,6 +224,15 @@ class StageChannel:
     def send(self, message: StageMessage) -> None:
         self._pipe.write(message.model_dump_json().encode("utf-8") + b"\n")
         self._pipe.flush()
+
+
+def evaluation_trace(error: BaseException) -> str:
+    """Record the exception type and code locations without exception text or source lines."""
+    lines = [f"{type(error).__name__} in evaluation worker:"]
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        code = frame.f_code
+        lines.append(f"  {Path(code.co_filename).name}:{line} in {code.co_name}")
+    return "\n".join(lines) + "\n"
 
 
 # ==================== Supervisor to controller ====================

@@ -1,10 +1,16 @@
 """Exercise evaluation jobs through the same durable GPU supervisor with CPU stand-ins."""
 
+import io
 import json
+import os
+import sqlite3
+import sys
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from eval_stage import PRIVATE_OUTPUT
 from local_client import TestClient
@@ -20,7 +26,8 @@ from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import CancelRunRequest, RetryRunRequest
 from modelforge.sft_jobs import SftCoordinator
-from modelforge.training_contracts import validate_run_events
+from modelforge.training_contracts import ModelArtifactManifest, validate_run_events
+from modelforge.worker_protocol import EVAL_DIAGNOSTICS, SPEC, StageFailed
 from runtimes.unsloth import eval_stage as runtime_stage
 from scripts.generate_training_fixtures import evaluation_example
 
@@ -132,6 +139,22 @@ class EvaluationJobTests(TrainingTestCase):
                if event.attempt_id == done.attempt_id and event.payload.type == "eval_progress"]
         self.assertEqual(new, list(range(1, 33)))
 
+    def test_runtime_fault_after_progress_keeps_only_private_diagnostics_and_no_report(self):
+        self.plan(evaluate={"runtime_fault": True})
+        stopped = self.finish(self.baseline())
+        self.assertEqual((stopped.state, stopped.error.code, stopped.error.retryable),
+                         ("interrupted", "runtime_error", True))
+        self.assertIsNone(stopped.artifact)
+        history = self.ledger.events(stopped.run_id, 0, 100).model_dump_json()
+        self.assertNotIn(PRIVATE_OUTPUT, history)
+        self.assertNotIn("RuntimeError in evaluation worker", history)
+        log = self.training.output(stopped.run_id, stopped.attempt_id, 0).text
+        self.assertIn("RuntimeError in evaluation worker", log)
+        self.assertNotIn(PRIVATE_OUTPUT, log)
+        self.plan()
+        retried = self.training.retry(stopped.run_id, RetryRunRequest(**confirmed(self.ledger, stopped.run_id)))
+        self.assertEqual(self.finish(retried).state, "succeeded")
+
     def test_cancel_and_incomplete_output_never_publish_a_report(self):
         active = self.start_until_waiting("evaluate", self.baseline())
         self.ledger.cancel(active.run_id, CancelRunRequest(**confirmed(self.ledger, active.run_id)))
@@ -154,6 +177,40 @@ class EvaluationJobTests(TrainingTestCase):
             self.assertEqual(response.status_code, 422, response.text)
             self.assertIn("no supported parser", response.json()["issues"][0]["message"])
             self.assertEqual(client.get("/api/runs").json()["runs"], [])
+
+    def test_mismatched_saved_manifest_identities_are_field_errors_before_queueing(self):
+        trained = self.finish(self.submit())
+        with self.ledger.artifacts.open(trained.artifact) as stream:
+            adapter = ModelArtifactManifest.model_validate_json(stream.read())
+
+        def set_adapter(manifest):
+            ref = self.ledger.artifacts.put(io.BytesIO(manifest.model_dump_json().encode()))
+            with sqlite3.connect(self.ledger.database_path) as database:
+                database.execute("UPDATE runs SET artifact_json=? WHERE run_id=?",
+                                 (ref.model_dump_json(), trained.run_id))
+
+        def point_test_suite_at_training_manifest():
+            ref = self.request.sft.train_dataset.manifest
+            with self.store.connection() as database, database:
+                database.execute("""UPDATE dataset_versions SET manifest_sha256=?, manifest_size_bytes=?
+                    WHERE dataset_id=? AND version_id=?""",
+                    (ref.sha256, ref.size_bytes, self.suite["dataset_id"], self.suite["version_id"]))
+            return {**self.suite, "manifest": ref.model_dump()}
+
+        with TestClient(build_local_app(setup(self.control))) as client:
+            def assert_refused(request, key, field):
+                response = client.post("/api/runs", json=request.model_dump(mode="json"),
+                                       headers={"Idempotency-Key": key})
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["code"], "config_invalid")
+                self.assertEqual(response.json()["issues"][0]["field_path"], field)
+
+            set_adapter(adapter.model_copy(update={"run_id": "another-run"}))
+            assert_refused(self.request_for(adapter=trained.run_id), "other-run", ["target", "run_id"])
+            set_adapter(adapter.model_copy(update={"attempt_id": "another-attempt", "artifact_id": "model_another-attempt"}))
+            assert_refused(self.request_for(adapter=trained.run_id), "other-attempt", ["target", "run_id"])
+            assert_refused(self.request_for(suite=point_test_suite_at_training_manifest()), "other-suite", ["suite"])
+            self.assertEqual([run["kind"] for run in client.get("/api/runs").json()["runs"]], ["sft"])
 
 
 class GenerationTests(TestCase):
@@ -184,7 +241,43 @@ class GenerationTests(TestCase):
                 self.assertFalse(model.generate.call_args.kwargs["do_sample"])
                 self.assertEqual(model.generate.call_args.kwargs["num_beams"], 1)
                 self.assertEqual(model.generate.call_args.kwargs["max_new_tokens"], 2)
-        model.generate.side_effect = ValueError(PRIVATE_OUTPUT)
+        sequences.__getitem__.return_value = []
         result = generate()
         self.assertEqual((result.finish, result.error_code, result.output), ("error", "generation_failed", ""))
-        self.assertNotIn(PRIVATE_OUTPUT, result.model_dump_json())
+
+        class OutOfMemoryError(RuntimeError):
+            pass
+
+        def fail(_folder, _spec, channel):
+            channel.send(generate())
+
+        torch.OutOfMemoryError = OutOfMemoryError
+        faults = ((RuntimeError(PRIVATE_OUTPUT), "runtime_error"), (OutOfMemoryError(PRIVATE_OUTPUT), "out_of_memory"))
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        (folder / SPEC).write_text("{}")
+        for error, code in faults:
+            with self.subTest(code=code), TemporaryFile(mode="w+") as log:
+                model.generate.side_effect = error
+                channel = Mock()
+                with (patch.dict(os.environ, {EVAL_DIAGNOSTICS: str(log.fileno())}),
+                      patch.dict(sys.modules, {"torch": torch}), patch.object(runtime_stage, "evaluate", fail),
+                      patch.object(runtime_stage, "EvalAttemptSpec"),
+                      patch.object(runtime_stage, "StageChannel", return_value=channel)):
+                    self.assertEqual(runtime_stage.main(["evaluate", str(folder)]), 1)
+                channel.send.assert_called_once()
+                message = channel.send.call_args.args[0]
+                self.assertIsInstance(message, StageFailed)
+                self.assertEqual((message.error.code, message.error.retryable), (code, True))
+                self.assertNotIn(PRIVATE_OUTPUT, message.model_dump_json())
+                log.seek(0)
+                details = log.read()
+                self.assertIn(f"{type(error).__name__} in evaluation worker", details)
+                self.assertIn("in _generate", details)
+                self.assertNotIn(PRIVATE_OUTPUT, details)
+
+        model.generate.reset_mock(side_effect=True)
+        tokenizer.return_value["input_ids"].shape = (1, 4)
+        with self.assertRaises(runtime_stage.EvalStageError) as mismatch:
+            generate()
+        self.assertTrue(mismatch.exception.error.retryable)
+        model.generate.assert_not_called()

@@ -9,10 +9,10 @@ from pathlib import Path
 
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow
 from modelforge.eval_scoring import case_from_row
-from modelforge.training_contracts import ArtifactFile, EvalProgress, RuntimeFingerprint
+from modelforge.training_contracts import ArtifactFile, EvalProgress, RunError, RuntimeFingerprint
 from modelforge.worker_protocol import (
-    EVAL_ADAPTER, EVAL_OUTPUT, OUTBOX, SPEC, EvalAttemptSpec, EvalRawCase, EvaluationDone,
-    PreflightOutcome, StageChannel, write_new,
+    EVAL_ADAPTER, EVAL_DIAGNOSTICS, EVAL_OUTPUT, OUTBOX, SPEC, EvalAttemptSpec, EvalRawCase, EvaluationDone,
+    PreflightOutcome, StageChannel, StageFailed, evaluation_trace, write_new,
 )
 
 PRIVATE_OUTPUT = "SYNTHETIC CONFIDENTIAL OUTPUT"
@@ -57,6 +57,16 @@ def main() -> None:
                 time.sleep(0.02)
         if index == 1 and plan.get("kill"):
             os.kill(os.getpid(), signal.SIGKILL)
+        if index == 1 and plan.get("runtime_fault"):
+            try:
+                raise RuntimeError(PRIVATE_OUTPUT)
+            except RuntimeError as error:
+                with os.fdopen(int(os.environ[EVAL_DIAGNOSTICS]), "w") as log:
+                    log.write(evaluation_trace(error))
+                channel.send(StageFailed(error=RunError(
+                    code="runtime_error", retryable=True, message="The evaluation worker stopped unexpectedly.",
+                )))
+                sys.exit(1)
     if plan.get("missing"):
         outputs.pop()
     data = ("\n".join(outputs) + "\n").encode()

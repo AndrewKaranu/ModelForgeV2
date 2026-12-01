@@ -3,6 +3,7 @@
 import os
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,9 @@ from modelforge.training_contracts import (
 from modelforge.unsloth_loading import load_adapter, load_base, load_tokenizer
 from modelforge.worker_preflight import check_host, check_runtime
 from modelforge.worker_protocol import (
-    CONFIG, EVAL_ADAPTER, EVAL_OUTPUT, OUTBOX, RUNTIME, SPEC, EvalAttemptSpec, EvalRawCase, EvaluationDone,
-    PreflightOutcome, StageChannel, StageFailed, UnsafeFileError, open_worker_file, sync_directory,
+    CONFIG, EVAL_ADAPTER, EVAL_DIAGNOSTICS, EVAL_OUTPUT, OUTBOX, RUNTIME, SPEC, EvalAttemptSpec, EvalRawCase,
+    EvaluationDone, PreflightOutcome, StageChannel, StageFailed, UnsafeFileError, evaluation_trace,
+    open_worker_file, sync_directory,
 )
 
 RUNTIME_DIR = Path(__file__).resolve().parent
@@ -91,11 +93,7 @@ def _prepare(
         except RenderError as error:
             issues.append(_issue(row, error.reason, "The recipe cannot render this evaluation row."))
             continue
-        try:
-            count = len(tokenizer(prompt, add_special_tokens=False)["input_ids"])
-        except Exception:
-            issues.append(_issue(row, "template_error", "The tokenizer could not encode this evaluation prompt."))
-            continue
+        count = len(tokenizer(prompt, add_special_tokens=False)["input_ids"])
         if not count or count + config.request.max_new_tokens > config.recipe.max_seq_length_limit:
             issues.append(_issue(row, "too_long", "The rendered prompt and requested reply do not fit this recipe."))
             continue
@@ -130,27 +128,26 @@ def preflight(folder: Path, spec: EvalAttemptSpec, channel: StageChannel) -> Non
 def _generate(model: Any, tokenizer: Any, torch: Any, protocol: EvalProtocol,
               case: EvalCase, prompt: str, prompt_tokens: int) -> EvalRawCase:
     data = dict(row_id=case.row_id, prompt_sha256=prompt_sha256(prompt), prompt_tokens=prompt_tokens)
-    try:
-        inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to("cuda")
-        if inputs["input_ids"].shape[1] != prompt_tokens:
-            raise ValueError("The tokenizer changed the prompt length")
-        with torch.no_grad():
-            result = model.generate(
-                **inputs, max_new_tokens=protocol.max_new_tokens, do_sample=False, num_beams=1,
-                temperature=None, top_p=None, pad_token_id=tokenizer.pad_token_id,
-                return_dict_in_generate=True,
-            )
-        tokens = result.sequences[0, prompt_tokens:]
-        eos = model.generation_config.eos_token_id
-        stop_ids = (eos,) if isinstance(eos, int) else eos or ()
-        if len(tokens) == 0 or len(tokens) > protocol.max_new_tokens:
-            raise ValueError("Generation returned an invalid number of tokens")
-        finish = "length" if len(tokens) == protocol.max_new_tokens and int(tokens[-1]) not in stop_ids else "stop"
-        output = tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-        return EvalRawCase(**data, output=output, output_tokens=len(tokens), finish=finish)
-    except Exception:
-        # A failed case stays in the report. Never expose library exception text or prompts.
+    inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
+    if inputs["input_ids"].shape[1] != prompt_tokens:
+        raise EvalStageError("runtime_error", "The tokenizer changed the preflight prompt length.", retryable=True)
+    inputs = inputs.to("cuda")
+    with torch.no_grad():
+        result = model.generate(
+            **inputs, max_new_tokens=protocol.max_new_tokens, do_sample=False, num_beams=1,
+            temperature=None, top_p=None, pad_token_id=tokenizer.pad_token_id,
+            return_dict_in_generate=True,
+        )
+    tokens = result.sequences[0, prompt_tokens:]
+    if len(tokens) == 0:
         return EvalRawCase(**data, output="", output_tokens=0, finish="error", error_code="generation_failed")
+    if len(tokens) > protocol.max_new_tokens:
+        raise EvalStageError("runtime_error", "Generation exceeded the pinned token limit.", retryable=True)
+    eos = model.generation_config.eos_token_id
+    stop_ids = (eos,) if isinstance(eos, int) else eos or ()
+    finish = "length" if len(tokens) == protocol.max_new_tokens and int(tokens[-1]) not in stop_ids else "stop"
+    output = tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+    return EvalRawCase(**data, output=output, output_tokens=len(tokens), finish=finish)
 
 
 def evaluate(folder: Path, spec: EvalAttemptSpec, channel: StageChannel) -> None:
@@ -194,6 +191,14 @@ def evaluate(folder: Path, spec: EvalAttemptSpec, channel: StageChannel) -> None
     channel.send(EvaluationDone(output=ArtifactFile(path=EVAL_OUTPUT, artifact=ref)))
 
 
+def _log_error(stage: str, error: Exception) -> None:
+    if (fd := os.environ.get(EVAL_DIAGNOSTICS)) is not None:
+        # Failure reporting still works if the private output cannot be written.
+        with suppress(OSError):
+            with os.fdopen(int(fd), "w", closefd=False) as log:
+                log.write(f"Evaluation {stage}\n{evaluation_trace(error)}")
+
+
 def main(arguments: Sequence[str]) -> int:
     stages = {"preflight": preflight, "evaluate": evaluate}
     if len(arguments) != 2 or arguments[0] not in stages:
@@ -205,12 +210,22 @@ def main(arguments: Sequence[str]) -> int:
         spec = EvalAttemptSpec.model_validate_json((folder / SPEC).read_bytes())
         stages[arguments[0]](folder, spec, channel)
     except (EvalStageError, BaseModelUnavailableError, RecipeRefusedError) as error:
+        _log_error(arguments[0], error)
         channel.send(StageFailed(error=error.error))
         return 1
-    except Exception:
-        channel.send(StageFailed(error=RunError(
-            code="runtime_error", retryable=True, message="The evaluation worker encountered an unexpected problem.",
-        )))
+    except Exception as error:
+        _log_error(arguments[0], error)
+        if isinstance(error, getattr(sys.modules.get("torch"), "OutOfMemoryError", ())):
+            failure = RunError(
+                code="out_of_memory", retryable=True,
+                message="The GPU ran out of memory during evaluation. Free GPU memory, then retry the run.",
+            )
+        else:
+            failure = RunError(
+                code="runtime_error", retryable=True,
+                message="The evaluation worker encountered an unexpected problem. See the worker output, then retry.",
+            )
+        channel.send(StageFailed(error=failure))
         return 1
     return 0
 

@@ -27,6 +27,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -57,6 +58,7 @@ from .worker_protocol import (
     ATTEMPT_SPEC,
     CHECKPOINTS,
     CONFIG,
+    EVAL_DIAGNOSTICS,
     HEARTBEAT,
     JOURNAL,
     KILL,
@@ -96,6 +98,7 @@ from .worker_protocol import (
     ValuesPinned,
     VerificationDone,
     WorkerMessage,
+    evaluation_trace,
     measure_files,
     open_worker_file,
     read_json_file,
@@ -256,12 +259,14 @@ class Supervisor:
             )))
         except _Failed as failure:
             self._journal.write(AttemptFailed(error=failure.error))
-        except Exception:
+        except Exception as error:
             if isinstance(self.spec, AttemptSpec):
                 # This goes to the private training log.
                 traceback.print_exc()
                 message = "The training worker had an unexpected problem."
             else:
+                with suppress(OSError):
+                    print(evaluation_trace(error), file=sys.stderr, end="", flush=True)
                 message = "The evaluation worker had an unexpected problem."
             self._journal.write(AttemptFailed(error=_crashed(message).error))
 
@@ -462,18 +467,27 @@ class Supervisor:
             environment["HF_HUB_OFFLINE"] = "1"
         receive, send = os.pipe()
         environment[STAGE_CHANNEL] = str(send)
+        diagnostics = None
         try:
-            private = subprocess.DEVNULL if isinstance(self.spec, EvalAttemptSpec) else None
+            output = None
+            pass_fds = (send, *self._locks)
+            if isinstance(self.spec, EvalAttemptSpec):
+                # Library output can contain raw prompts. Only explicit, sanitized traces go to the log.
+                output = subprocess.DEVNULL
+                diagnostics = os.dup(sys.stderr.fileno())
+                environment[EVAL_DIAGNOSTICS] = str(diagnostics)
+                pass_fds += (diagnostics,)
             process = subprocess.Popen(
                 [*self.command, name, str(self.folder)], stdin=subprocess.DEVNULL, env=environment,
-                stdout=private, stderr=private,
-                pass_fds=(send, *self._locks),
+                stdout=output, stderr=output, pass_fds=pass_fds,
             )
         except OSError:
             os.close(receive)
             raise _crashed(f"The {name} process couldn't start.") from None
         finally:
             os.close(send)
+            if diagnostics is not None:
+                os.close(diagnostics)
 
         lines: queue.Queue[bytes | None] = queue.Queue(maxsize=1000)
 
@@ -524,7 +538,8 @@ class Supervisor:
         if failure is not None:
             raise _Failed(failure)
         if process.returncode != 0 or result is None:
-            raise _crashed(f"The {name} process stopped unexpectedly. See the training output, then retry.")
+            output_name = "worker output" if isinstance(self.spec, EvalAttemptSpec) else "training output"
+            raise _crashed(f"The {name} process stopped unexpectedly. See the {output_name}, then retry.")
         return result
 
     @staticmethod
