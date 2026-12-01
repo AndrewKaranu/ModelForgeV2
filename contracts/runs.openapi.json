@@ -2283,6 +2283,31 @@
         "title": "TrainingMetrics",
         "type": "object"
       },
+      "TrainingOptions": {
+        "additionalProperties": false,
+        "description": "What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.",
+        "properties": {
+          "available": {
+            "description": "Whether this controller can start training. Preflight still checks the GPU and the datasets when each run starts.",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "recipes": {
+            "description": "Sorted by recipe ID. Empty when training isn't available.",
+            "items": {
+              "$ref": "#/components/schemas/ModelRecipe"
+            },
+            "title": "Recipes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "available",
+          "recipes"
+        ],
+        "title": "TrainingOptions",
+        "type": "object"
+      },
       "WorkerContact": {
         "additionalProperties": false,
         "description": "Worker connectivity, tracked separately from run state.",
@@ -3249,6 +3274,28 @@
         "summary": "Retry Run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/training/options": {
+      "get": {
+        "description": "The recipes that a new training run can use. This doesn't check the GPU.",
+        "operationId": "getTrainingOptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Training Options",
+        "tags": [
+          "training"
         ]
       }
     }

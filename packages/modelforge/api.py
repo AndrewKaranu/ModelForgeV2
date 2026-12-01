@@ -15,7 +15,7 @@ from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
-from .job_api import job_router
+from .job_api import job_router, training_router
 from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
@@ -51,6 +51,7 @@ def create_app(
         app.state.job_coordinator = jobs
         app.state.training = training
         app.include_router(job_router)
+        app.include_router(training_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():

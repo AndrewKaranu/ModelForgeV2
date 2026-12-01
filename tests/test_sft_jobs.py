@@ -29,7 +29,7 @@ from modelforge.dataset_store import DatasetStore
 from modelforge.job_ledger import JobError, JobLedger
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock
-from modelforge.run_contracts import RetryRunRequest, SftJobRequest
+from modelforge.run_contracts import RetryRunRequest, SftJobRequest, TrainingOptions
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import SftConfigError, validate_run_events
 from modelforge.worker_protocol import AttemptSpec, write_new
@@ -1257,6 +1257,7 @@ class SubmissionTests(TrainingTestCase):
             (LocalAttemptHost(self.root, worker.command), {}),
         ):
             unavailable = SftCoordinator(self.ledger, self.store, host, recipes)
+            self.assertEqual(unavailable.options(), TrainingOptions(available=False, recipes=()))
             for attempt in (
                 lambda: unavailable.submit(self.request, "new"),
                 lambda: unavailable.retry(run.run_id, RetryRunRequest(**confirmed(self.ledger, run.run_id))),
@@ -1266,6 +1267,11 @@ class SubmissionTests(TrainingTestCase):
                 self.assertEqual(refused.exception.code, "training_unavailable")
             unavailable.tick()
             self.assertEqual(self.ledger.get(waiting.run_id).state, "queued")
+        # Every loaded recipe is listed, sorted by ID.
+        second = RECIPE.model_copy(update={"recipe_id": "a-second-recipe"})
+        both = SftCoordinator(self.ledger, self.store, LocalAttemptHost(self.root, worker.command),
+                              {RECIPE.recipe_id: RECIPE, second.recipe_id: second})
+        self.assertEqual(both.options(), TrainingOptions(available=True, recipes=(second, RECIPE)))
         # It was claimed before the setup was removed.
         self.assertTrue(self.ledger.claim_training())
         SftCoordinator(self.ledger, self.store, LocalAttemptHost(self.root), {}).tick()
@@ -1526,6 +1532,16 @@ class ApiTests(TrainingTestCase):
             mixed = self.submit_datasets(client, "mixed", {**first_ref, "manifest": second_ref["manifest"]})
             self.assertEqual((mixed.status_code, mixed.json()["code"]), (422, "config_invalid"))
             self.assertEqual(mixed.json()["issues"][0]["field_path"], ["train_dataset"])
+
+    def test_the_options_list_each_loaded_recipe_only_when_training_can_start(self):
+        with TestClient(build_local_app(setup(self.control))) as client:
+            options = client.get("/api/training/options")
+            self.assertEqual(options.status_code, 200, options.text)
+            self.assertEqual(options.json(), {"available": True, "recipes": [RECIPE.model_dump(mode="json")]})
+            # It's a separate route, so it never reaches the run routes.
+            self.assertEqual(client.get("/api/runs/options").json()["code"], "run_not_found")
+        with TestClient(build_local_app(None)) as client:
+            self.assertEqual(client.get("/api/training/options").json(), {"available": False, "recipes": []})
 
     def test_a_normal_install_cannot_start_training(self):
         self.plan(train={"kill": True})

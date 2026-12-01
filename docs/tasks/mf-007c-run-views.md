@@ -1,6 +1,6 @@
 # MF-007c Run and model views
 
-Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) is in review. PR 4 hasn't started, and needs Andrew's approval.
+Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, is in review.
 
 Owner/tool: Claude Code
 Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, did the ninth review.
@@ -13,6 +13,8 @@ Base commit for PR 2: `58fa4f7`
 Branch for PR 2: `mf-007c-pr2-run-details`
 Base for PR 3: `mf-006a-confirmed-controls`, the API PR, which starts from `e7534a9`
 Branch for PR 3: `mf-007c-pr3-run-controls`, in the main checkout
+Base commit for PR 4: `4ba2dee`
+Branch for PR 4: `mf-007c-pr4a-training-options` for the training options route. The start form follows on its own branch.
 
 ## Outcome
 
@@ -34,8 +36,8 @@ Andrew decided these on 2026-11-29:
 |---|---|---|
 | 1 | Run list, live updates, separate statuses, stages, attempts, the current error and activity | Merged |
 | 2 | Loss chart, settings, checks, checkpoints and the model page | Merged |
-| 3 | Training output, cancel and retry | In review. Andrew approved it on 2026-11-30. |
-| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | Not approved. Its GPU session needs separate approval. |
+| 3 | Training output, cancel and retry | Merged. [PR 48](https://github.com/AndrewKaranu/ModelForgeV2/pull/48) merged into the API PR's branch after that PR had merged, so [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51) brought the same branch into `main`. |
+| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | In progress. Andrew approved it on 2026-12-01. Its GPU session needs separate approval. |
 
 PR 4 can't merge until V1–V7 pass on its final code. Those checks complete issue 14's acceptance criteria.
 
@@ -180,6 +182,18 @@ Both open a panel below the run's status, and nothing is sent until the user con
 ### Accessibility
 
 Opening a panel moves the focus to its heading. Escape or the second button closes it and returns the focus to the button that opened it. If that button is gone, or is removed while it has focus, such as after cancelling, the focus moves to the run's name. If the run goes missing or comes back, the whole page is replaced, and the focus moves to its new heading if it would otherwise be lost. The confirm button keeps the focus while it's sending. Progress and problems are announced and appear below the panel, next to the button. The progress text's place on the page is always there while the controls are, so screen readers don't miss the first update. New training output isn't announced, but the output box can be scrolled with the keyboard.
+
+## How PR 4 works
+
+### Training options
+
+`GET /api/training/options` returns `TrainingOptions`: whether this controller can start training, and the recipes a new run can use. The start form needs these, because the API didn't list recipes before.
+
+- **Recipes:** these are the recipes the controller loaded from the training runtime at startup, sorted by recipe ID. Each is the full `ModelRecipe`, including its pinned base model, defaults, limits and verification status.
+- **When training can't start:** the route returns `200` with `available: false` and no recipes. That's the case when no runtime is configured, when the controller can't launch workers (for example on Windows outside WSL2), and when the runtime has no recipes. Submitting would return `training_unavailable`, so listing recipes would only invite a request that can't succeed.
+- **What it doesn't check:** the GPU and datasets. Preflight still checks those when each run starts.
+- **Route:** it uses its own `/api/training` router, so a name such as `options` is never read as a run ID. `/api/runs/options` still returns `run_not_found`. It uses the same typed-error handling as the run routes, and the same local request checks as every route.
+- **Contract:** the run API schema, the generated run client (`getTrainingOptions()`) and the example responses include it. Nothing in existing routes or saved data changes. Codex reviews this shared contract before the form relies on it.
 
 ## Ideas and sources
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from modelforge.job_api import job_router
+from modelforge.job_api import job_router, training_router
 
 
 PATH = Path(__file__).resolve().parents[1] / "contracts" / "runs.openapi.json"
@@ -14,6 +14,7 @@ PATH = Path(__file__).resolve().parents[1] / "contracts" / "runs.openapi.json"
 def build_schema() -> str:
     app = FastAPI(title="ModelForge Run API", version="1.0.0")
     app.include_router(job_router)
+    app.include_router(training_router)
     return json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
 
 
