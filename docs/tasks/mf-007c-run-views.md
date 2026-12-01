@@ -1,6 +1,6 @@
 # MF-007c Run and model views
 
-Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, is in review.
+Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, was merged as [PR 52](https://github.com/AndrewKaranu/ModelForgeV2/pull/52). The start form is [PR 54](https://github.com/AndrewKaranu/ModelForgeV2/pull/54). Checks V1–V7 passed on its final code, `215cd71`, in a real GPU session on 2026-11-30.
 
 Owner/tool: Claude Code
 Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, did the ninth review.
@@ -13,8 +13,8 @@ Base commit for PR 2: `58fa4f7`
 Branch for PR 2: `mf-007c-pr2-run-details`
 Base for PR 3: `mf-006a-confirmed-controls`, the API PR, which starts from `e7534a9`
 Branch for PR 3: `mf-007c-pr3-run-controls`, in the main checkout
-Base commit for PR 4: `4ba2dee`
-Branch for PR 4: `mf-007c-pr4a-training-options` for the training options route. The start form follows on its own branch.
+Base commit for PR 4: `4ba2dee` for the training options route, and `838f3bb` for the start form
+Branch for PR 4: `mf-007c-pr4a-training-options` for the training options route, and `mf-007c-pr4b-start-form` for the start form.
 
 ## Outcome
 
@@ -37,7 +37,7 @@ Andrew decided these on 2026-11-29:
 | 1 | Run list, live updates, separate statuses, stages, attempts, the current error and activity | Merged |
 | 2 | Loss chart, settings, checks, checkpoints and the model page | Merged |
 | 3 | Training output, cancel and retry | Merged. [PR 48](https://github.com/AndrewKaranu/ModelForgeV2/pull/48) merged into the API PR's branch after that PR had merged, so [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51) brought the same branch into `main`. |
-| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | In progress. Andrew approved it on 2026-12-01. Its GPU session needs separate approval. |
+| 4 | `GET /api/training/options`, the start form, and real-run checks V1–V7 | The training options route was merged as PR 52. The start form is PR 54, and V1–V7 passed on its final code. |
 
 PR 4 can't merge until V1–V7 pass on its final code. Those checks complete issue 14's acceptance criteria.
 
@@ -194,6 +194,33 @@ Opening a panel moves the focus to its heading. Escape or the second button clos
 - **What it doesn't check:** the GPU and datasets. Preflight still checks those when each run starts.
 - **Route:** it uses its own `/api/training` router, so a name such as `options` is never read as a run ID. `/api/runs/options` still returns `run_not_found`. It uses the same typed-error handling as the run routes, and the same local request checks as every route.
 - **Contract:** the run API schema, the generated run client (`getTrainingOptions()`) and the example responses include it. Nothing in existing routes or saved data changes. Codex reviews this shared contract before the form relies on it.
+
+### Start form
+
+`#/runs/new` opens **Start a run**, which the sidebar and the run list both link to. The form loads the training options and every page of datasets.
+
+- **When training can't start:** the page says why, and shows no form.
+- **Choices:** an optional name, a training dataset, an optional validation dataset that must be different, and a recipe. The recipe shows its pinned base model, status, longest sequence and what it supports. The list offers each dataset's latest version, with a link to open it. The API can't list older versions yet.
+- **Unverified recipes:** these need their own confirmation, which choosing another recipe clears.
+- **Length:** steps or epochs, starting from the recipe's default.
+- **Advanced settings:** each one starts at the recipe's default, which is also shown beside it. Only values that differ from the default are sent, so the saved run shows where each value came from. Choices the recipe doesn't support, such as packing or other quantization, aren't offered. **Evaluate every** appears only with a validation dataset.
+- **Problems:** the form explains values the server would refuse, beside their fields. The server still decides. Its problems go beside the field in each issue's `field_path`, and anything else goes in a summary with the total count. A problem in **Advanced settings** opens that section, so it can't be hidden.
+- **Review:** before starting, the page shows the exact dataset versions, the recipe and every changed setting. Each dataset reference comes from `getDatasetVersionRef()`, never from the browser. Starting a run queues it, and the page says that the checks and training happen after that.
+
+### Sending the request
+
+The request and a new idempotency key are saved in session storage before sending. Only dataset references are saved, never rows. The request stays saved until it's resolved, so it can be sent again after a lost response or a reload.
+
+| Response | What happens |
+|---|---|
+| A run | The saved request is cleared, and the run's page opens. |
+| `config_invalid`, `invalid_request` or `training_unavailable` | The contract says no run was created, so the saved request is cleared and the form keeps its values. If this answers a saved request sent again, the page also says that the earlier request was never confirmed. |
+| `idempotency_conflict` | The page explains it, and doesn't choose a new key. Nothing new can start until the saved request is dismissed. |
+| A lost connection, `run_storage_unavailable`, or anything else | The run may have started. The page offers to send the same request with the same key, which returns the same run if the first one arrived. It never chooses a new key until the saved request is dismissed, and dismissing it warns that the run might have started. |
+
+- **Double clicks:** a request in progress blocks any other, so a double click sends one request.
+- **Storage unavailable:** if storage can't save the request, the page warns that it can't be sent again after a reload. It can still be sent again from the same page.
+- **Duplicated tabs:** the plan said only one tab should own a saved request. A duplicated tab copies session storage, but sending the same request and key returns the same run. So instead of tracking which tab owns it, the page relies on the idempotency key.
 
 ## Ideas and sources
 
@@ -434,6 +461,85 @@ I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a 
 
 A new review checks the ninth review's fixes in this PR and the API PR. Andrew then reviews both before they're merged together, the API first. PR 4 needs Andrew's approval before it starts.
 
+## PR 4 verification
+
+I ran these on macOS on 2026-12-01, on uncommitted changes based on `838f3bb`, which includes #52.
+
+| Check | Result |
+|---|---|
+| Python suite | 458 tests pass |
+| Typecheck and build | Pass |
+| Node tests | 121 pass |
+| Browser tests (Chromium) | 54 pass. No workers were left running. |
+| Schema exports and client generation | Nothing changed |
+
+### What the new tests cover
+
+- **Form rules** (`start-run.test.mjs`): only changed settings are sent, using the real runtime recipe and the API example's recipe, which is set by epochs. They also cover:
+  - unsupported choices and evaluation without a validation dataset
+  - value checks, and the unverified recipe confirmation
+  - where server problems go
+  - which responses count as refusals, including dropped connections and invalid JSON
+  - the saved request, including broken storage
+- **Browser** (`e2e/start-run.mjs`), with the real controller and stand-in training stages:
+  1. A run started using only the page. It covers a double click, the review, and the request the server saved, compared exactly with the dataset references it gave out. The run then trains to success.
+  2. A lost reply after the server saved the run, and again after a reload. The request is sent again with the same key and body, and only one run exists. A request that never reached the server is sent again the same way and starts one run.
+  3. A refusal beside its field in **Advanced settings**, with the summary count. Also a key conflict, which keeps the saved request until it's dismissed, and a refused resend of a saved request.
+  4. Training that isn't available, 120 datasets across three pages, an unverified recipe whose confirmation clears when the recipe changes, and storage that can't save.
+
+### Checks by hand
+
+I started a run from the page against a controller with stand-in stages, on its own port and with temporary data. The server saved exactly what the review showed: only LoRA rank, the two dataset versions, and the name as plain text. The run succeeded. At 320 px, nothing scrolled sideways, and no text on the form was below 4.5:1 contrast. Its only run had finished and its worker had exited when I stopped the preview.
+
+### Problems found and fixed
+
+| Problem | Found by |
+|---|---|
+| After the server refused an advanced setting, the problem was hidden inside the closed **Advanced settings** section. | Browser test |
+| The unit dropdown stretched across the whole row. | Checking by hand |
+
+### Limits
+
+- **GPU:** V1–V7 passed on PR 4's final code. The next section has the results.
+- **Dataset versions:** the form can only use each dataset's latest version, because the API can't list older ones.
+- **Browsers:** automated tests use Chromium. Edge on Windows loaded the pages in V7. Safari, Firefox and screen readers haven't been tested.
+
+## PR 4 GPU session
+
+Andrew approved the session, with headless Edge on Windows, after PR 54's reviews. It ran on his PC on 2026-11-30, from 22:44 to 22:56 Eastern (03:44–03:56 UTC on 2026-12-01). It used commit `215cd71`, PR 54's final head, checked out unchanged in a new folder, `~/mf-007c/215cd71-1/`. [The session plan](mf-007c-gpu-session-plan.md) has the setup and pass conditions.
+
+A Playwright script on the Mac drove the real page through an SSH tunnel. Every action went through the page: importing, starting, retrying, cancelling and opening output. The script read the API only to compare it with the page. The only actions outside the page simulated crashes, through `target.py` on the PC. Both scripts are in [`evidence/mf-007c/session/`](evidence/mf-007c/session/), and the results record their checksums.
+
+| Check | Conditions | What it showed |
+|---|---|---|
+| V1 | 13 of 13 | Both datasets were imported, and the run started, using only the page. The server saved exactly one changed setting, the name as typed, and the dataset references it gave out. Every training and evaluation loss and the adapter match MF-006b's G3 run. |
+| V5 | 9 of 9 | The model page lists every file with its checksum and exact size, the settings fingerprint, runtime, both dataset versions, and the base model and revision. The reload check doesn't claim quality. |
+| V2 | 11 of 11 | A 900-step run. The page was closed and reopened, then the controller was killed and restarted during training. The page kept **Training** and labelled the worker status as last known. The run succeeded on the same attempt, with complete events in order, each activity item shown once, and every loss matching MF-006b's 900-step run. |
+| V4 | 10 of 10 | The API's output matches `worker.log` byte for byte, by size and SHA-256, and ends at its last byte. The page shows exactly the app's cleaning of it, 91,818 characters. The output wasn't on any other tab, in browser storage or in the address. |
+| V3 | 14 of 14 | The worker group was killed after the checkpoints at steps 10, 20 and 30. The page showed the interruption. The retry was chosen on the page from the **oldest** checkpoint, step 10, trained only steps 11–120, and matches MF-006b's G4 reference. The chart reads attempt 1 at step 10 and attempt 2 from step 11. |
+| V6 | 4 of 4 | The page showed the cancelled run's worker still stopping, then its exit once confirmed. The run has no model and no retry button. |
+| V7 | 5 of 5 | V1–V6 ran in Chromium on the Mac through the tunnel. Headless Edge on Windows loaded the run list and V1's run, and showed the controller as connected on both. The controller listened only on `127.0.0.1`. |
+| After | 2 of 2 | No worker was active, and no session process was left. |
+
+**Evidence.** [`evidence/mf-007c/`](evidence/mf-007c/) has the results and, for each run, its record, attempts, checkpoints, preflight reports, model manifest and events, exported through the API after the session. Raw output, weights, databases and dataset text stayed in the private session folder on the PC. [`tests/test_mf007c_evidence.py`](../../tests/test_mf007c_evidence.py) rechecks the main claims from those files rather than trusting the results:
+
+- every check passed in real mode on `215cd71`, with the scripts in the repository
+- every event, checkpoint, preflight report and model belongs to its run and attempt
+- the page sent only the changed settings, and the runtime recorded them as chosen
+- the three finished runs match their MF-006b references exactly, including the adapter
+- the 900-step run kept one attempt, the retry started from an older checkpoint, and the cancelled run published nothing
+- the evidence has no local paths, tokens or fixture text
+
+The tests can't show that the GPU runs happened. The raw session folder stays on the PC for review.
+
+**On the PC afterwards.** `~/mf-003a` matched its list from before the session, all 40,233 entries. The three MF-006b folders were unchanged. No GPU work or ModelForge process was left, and port 8010 was free. Edge's temporary profile was deleted. `C:` had 136.5 GB free. The session folder uses 14 GB, and stays until Andrew decides to remove it.
+
+**After the session.** The commit that adds the evidence changes only `docs/` and `tests/`, so the app code is still `215cd71`'s.
+
+### Next action
+
+Andrew decides whether to merge PR 54, and whether issue 14 is complete.
+
 ## Review
 
 ### PR 1
@@ -569,3 +675,23 @@ Andrew then chose to make the controller check what the user saw, instead of add
 I also found that cancelling one pointer forgot another that was still held, and reproduced it on `fb6dcc7`. Each pointer is now tracked separately too. An older history test used a run and event that disagreed, which the real controller never saves, so I corrected its data.
 
 A new review needs to check these fixes.
+
+### PR 4
+
+Codex reviewed `acca4cc` and reported four problems. I reproduced each one with a test that failed on that commit, then fixed it.
+
+| Finding | Fix |
+|---|---|
+| P2: if a run was saved but its reply was lost, and the controller restarted without a training runtime, the page hid the saved request. The controller still returns the original run for the same request and key. | The saved-request banner shows whatever else the page shows: loading, a load error, or training that isn't available. A browser test restarts the real controller without training, and sending again opens the original run. |
+| P2: a late reply could clear a newer saved request, or open its run after the user had left. | A reply clears the saved request only if it still holds that request's key. It opens its run only if the page that sent it is still showing. |
+| P2: the form could change while the dataset references loaded, so the review could mix the old request with the new recipe's name. | The form is locked while the references load. Any edit since the lookup started also discards its result. |
+| P3: values such as `1e309` became `Infinity`, which JSON sends as `null`, so the recipe default was used silently. Large whole numbers could also be rounded. | Numbers must be finite, and whole numbers must be safe integers. |
+
+Codex's second review, of `5aef8d9`, found two more problems. I reproduced both with browser tests that failed on that commit.
+
+| Finding | Fix |
+|---|---|
+| P2: a page that had been left could still clear the saved request. Suppose its request was refused after the user returned and sent the same request and key again. The refusal removed the record of the resend. If that resend was saved but its reply was lost, a reload had nothing to send again. | A page that has been left never changes the saved request, whatever its reply. The new test sends the same request again, delivers the old refusal, loses the resend's reply and reloads. The saved request is still there, and sending it again opens the run. |
+| P3: a success could arrive after the address had changed, but before the page closed, and overwrite where the user was going. | A success opens its run only if the page is still open and the address is still **Start a run**. The test changes the address without closing the page, which reproduces that window. |
+
+Codex hasn't checked these changes yet.

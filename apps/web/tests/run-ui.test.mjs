@@ -17,8 +17,10 @@ test('run links open exactly one run, and anything else is not found', async t =
   assert.equal(runPath('a/b', 'model'), '#/runs/a%2Fb/model');
   assert.equal(runPath('run_e', 'overview'), '#/runs/run_e');
   for (const hash of ['#/runs', '#/runs/']) assert.deepEqual(parseRunRoute(hash), { page: 'list' }, hash);
+  // "new" is the start form, never a run.
+  assert.deepEqual(parseRunRoute('#/runs/new'), { page: 'start' });
   for (const hash of [
-    '#/runs/new', '#/runs/run_e/', '#/runs//run_e', '#/runs/%', '#/runs/%E0%A4%A', '#/runs/.', '#/runs/..', '#/runs/%2E%2E',
+    '#/runs/run_e/', '#/runs//run_e', '#/runs/%', '#/runs/%E0%A4%A', '#/runs/.', '#/runs/..', '#/runs/%2E%2E',
     // Overview has no tab name.
     '#/runs/run_e/overview', '#/runs/run_e/output/x', '#/runs/run_e/Settings', '#/runs/run_e/settings/', '#/runs/run_e/model/x',
     '#/runs/new/settings', '#/runs/%2E%2E/model', '#/runs/run_e/constructor', '#/runs/run_e/__proto__',

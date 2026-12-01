@@ -243,7 +243,7 @@ test('every example run shows its training state and worker separately, at every
   }
 
   // Pages that don't exist never show another run.
-  for (const path of ['new', 'run_e/output/x', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
+  for (const path of ['new/x', 'run_e/output/x', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
     await page.goto(`${origin}/#/runs/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
     assert.equal(await page.locator('.run-summary').count(), 0, path);

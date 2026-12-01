@@ -5,7 +5,7 @@ import type { Client } from '../api/generated/runs/client';
 import { wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { emptyRunList, watchRuns } from './run-data';
-import { runName, runPath, runsPath, stateStatus, workerStatus } from './run-ui';
+import { runName, runPath, runsPath, startPath, stateStatus, workerStatus } from './run-ui';
 import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
 
 export function Runs({ client }: { client: Client }) {
@@ -31,6 +31,7 @@ export function Runs({ client }: { client: Client }) {
     <>
       <div className="page-heading">
         <div><h1>Runs</h1><p>Follow training runs and see how they ended.</p></div>
+        <a className="button button-primary" href={startPath}>+ Start a run</a>
       </div>
       {runs === null || loadedAt === null ? (
         problem ? <LoadProblem problem={problem} onRetry={() => polling.current?.wake()} />
@@ -46,7 +47,7 @@ export function Runs({ client }: { client: Client }) {
             <section className="panel empty-state">
               <div className="empty-icon" aria-hidden="true"><i /><i /><i /></div>
               <h2>No runs yet</h2>
-              <p>Runs started through the API appear here.</p>
+              <p>Start a run to train a model on a saved dataset.</p>
             </section>
           )}
           {more && (

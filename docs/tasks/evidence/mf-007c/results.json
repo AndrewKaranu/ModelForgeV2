@@ -1,0 +1,360 @@
+{
+  "mode": "real",
+  "commit": "215cd71413dca2439740d3e97f0cd61088987454",
+  "scripts": {
+    "ui_session.mjs": "d5a710f07983edbdf20a726e0a0d8dda159fed1d62531f3c09e248bc054d05a7",
+    "target.py": "88b32d1688744080face44f9e89fc84e50aa89ce93a5d427dce1fc3498e964e9"
+  },
+  "checks": [
+    {
+      "name": "V1",
+      "conditions": [
+        {
+          "label": "both datasets were saved through the page",
+          "passed": true
+        },
+        {
+          "label": "the run succeeded",
+          "passed": true
+        },
+        {
+          "label": "only the changed setting was sent",
+          "passed": true
+        },
+        {
+          "label": "the datasets are the references the server gave out",
+          "passed": true
+        },
+        {
+          "label": "the name was sent as typed",
+          "passed": true
+        },
+        {
+          "label": "the changed setting is recorded as chosen",
+          "passed": true
+        },
+        {
+          "label": "every other setting came from the recipe or the hardware",
+          "passed": true
+        },
+        {
+          "label": "every training loss matches the reference",
+          "passed": true
+        },
+        {
+          "label": "it trained the same steps as the reference",
+          "passed": true
+        },
+        {
+          "label": "every evaluation loss matches the reference",
+          "passed": true
+        },
+        {
+          "label": "the adapter matches the reference",
+          "passed": true
+        },
+        {
+          "label": "the page shows the run as succeeded",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T03:44:46.227Z",
+      "finished": "2026-12-01T03:46:14.502Z",
+      "passed": true
+    },
+    {
+      "name": "V5",
+      "conditions": [
+        {
+          "label": "every file is listed",
+          "passed": true
+        },
+        {
+          "label": "every checksum is shown",
+          "passed": true
+        },
+        {
+          "label": "every exact size is available",
+          "passed": true
+        },
+        {
+          "label": "the settings fingerprint is shown",
+          "passed": true
+        },
+        {
+          "label": "the runtime is shown",
+          "passed": true
+        },
+        {
+          "label": "both dataset versions are shown",
+          "passed": true
+        },
+        {
+          "label": "the base model and revision are shown",
+          "passed": true
+        },
+        {
+          "label": "the reload check doesn’t claim quality",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T03:46:14.511Z",
+      "finished": "2026-12-01T03:46:15.889Z",
+      "passed": true
+    },
+    {
+      "name": "V2",
+      "conditions": [
+        {
+          "label": "the reopened page shows the same attempt",
+          "passed": true
+        },
+        {
+          "label": "the controller stopped",
+          "passed": true
+        },
+        {
+          "label": "the training state stays Training while the controller is down",
+          "passed": true
+        },
+        {
+          "label": "old worker status is labelled as last known",
+          "passed": true
+        },
+        {
+          "label": "the controller started again",
+          "passed": true
+        },
+        {
+          "label": "the run succeeded on the same attempt",
+          "passed": true
+        },
+        {
+          "label": "the events are complete and in order",
+          "passed": true
+        },
+        {
+          "label": "every event belongs to the first attempt",
+          "passed": true
+        },
+        {
+          "label": "every training loss matches the reference",
+          "passed": true
+        },
+        {
+          "label": "the page shows every activity item once",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T03:46:15.891Z",
+      "finished": "2026-12-01T03:52:34.829Z",
+      "passed": true
+    },
+    {
+      "name": "V4",
+      "conditions": [
+        {
+          "label": "the API’s output matches worker.log byte for byte",
+          "passed": true
+        },
+        {
+          "label": "the last offset is the end of worker.log",
+          "passed": true
+        },
+        {
+          "label": "the page shows exactly the app’s cleaning of the raw output",
+          "passed": true
+        },
+        {
+          "label": "the output isn’t on the overview tab",
+          "passed": true
+        },
+        {
+          "label": "the output isn’t on the /settings tab",
+          "passed": true
+        },
+        {
+          "label": "the output isn’t on the /checkpoints tab",
+          "passed": true
+        },
+        {
+          "label": "the output isn’t on the /model tab",
+          "passed": true
+        },
+        {
+          "label": "nothing is in browser storage",
+          "passed": true
+        },
+        {
+          "label": "the output isn’t in the address",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {
+        "cleaned characters": 91818
+      },
+      "started": "2026-12-01T03:52:34.842Z",
+      "finished": "2026-12-01T03:52:37.064Z",
+      "passed": true
+    },
+    {
+      "name": "V3",
+      "conditions": [
+        {
+          "label": "every worker process was in the supervisor’s group",
+          "passed": true
+        },
+        {
+          "label": "the workers stopped and the GPU lock is free",
+          "passed": true
+        },
+        {
+          "label": "the run is interrupted, and can be retried",
+          "passed": true
+        },
+        {
+          "label": "the page shows the error",
+          "passed": true
+        },
+        {
+          "label": "there were at least two checkpoints",
+          "passed": true
+        },
+        {
+          "label": "the retry succeeded",
+          "passed": true
+        },
+        {
+          "label": "the retry started from the chosen older checkpoint",
+          "passed": true
+        },
+        {
+          "label": "it started at that checkpoint’s step",
+          "passed": true
+        },
+        {
+          "label": "the retry trained only the later steps",
+          "passed": true
+        },
+        {
+          "label": "the first attempt’s losses match the reference",
+          "passed": true
+        },
+        {
+          "label": "every later loss matches the reference",
+          "passed": true
+        },
+        {
+          "label": "after the checkpoint, the chart reads from attempt 2",
+          "passed": true
+        },
+        {
+          "label": "at the checkpoint, the chart reads from attempt 1",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T03:52:37.081Z",
+      "finished": "2026-12-01T03:55:10.757Z",
+      "passed": true
+    },
+    {
+      "name": "V6",
+      "conditions": [
+        {
+          "label": "the page shows the exit once it’s confirmed",
+          "passed": true
+        },
+        {
+          "label": "cancelled, with the worker gone and no model",
+          "passed": true
+        },
+        {
+          "label": "there’s no retry button",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {
+        "saw the worker still stopping": true
+      },
+      "started": "2026-12-01T03:55:10.768Z",
+      "finished": "2026-12-01T03:55:48.072Z",
+      "passed": true
+    },
+    {
+      "name": "V7",
+      "conditions": [
+        {
+          "label": "the controller listens only on loopback",
+          "passed": true
+        },
+        {
+          "label": "Edge loaded #/runs",
+          "passed": true
+        },
+        {
+          "label": "Edge showed the controller as connected on #/runs",
+          "passed": true
+        },
+        {
+          "label": "Edge loaded #/runs/dc87db7d92b8469cb7bea11e7807e296",
+          "passed": true
+        },
+        {
+          "label": "Edge showed the controller as connected on #/runs/dc87db7d92b8469cb7bea11e7807e296",
+          "passed": true
+        }
+      ],
+      "details": {
+        "mac": "V1–V6 ran in Chromium on the Mac, through the tunnel."
+      },
+      "started": "2026-12-01T03:55:48.095Z",
+      "finished": "2026-12-01T03:56:43.772Z",
+      "passed": true
+    },
+    {
+      "name": "after",
+      "conditions": [
+        {
+          "label": "no worker is active",
+          "passed": true
+        },
+        {
+          "label": "no session process is left",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T03:56:43.790Z",
+      "finished": "2026-12-01T03:56:46.004Z",
+      "passed": true
+    }
+  ]
+}
