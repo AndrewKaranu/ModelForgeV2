@@ -31,8 +31,13 @@ async function start(t, { training = true } = {}) {
   await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 } }));
   // Keep this test's GPU lock separate from any real training.
   const env = { XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '' };
-  const app = training ? ['--app-dir', join(root, 'tests'), 'sft_controller:create'] : undefined;
-  const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
+  const trainingApp = ['--app-dir', join(root, 'tests'), 'sft_controller:create'];
+  let worker = await controller(python, join(folder, 'data'), port, origin, { app: training ? trainingApp : undefined, env });
+  // Start the controller again on the same data, with or without training.
+  const restart = async withTraining => {
+    await stop(worker);
+    worker = await controller(python, join(folder, 'data'), port, origin, { app: withTraining ? trainingApp : undefined, env });
+  };
   const api = async (path, options) => {
     const response = await fetch(`${origin}/api${path}`, options);
     assert(response.ok, `${path}: ${response.status} ${response.ok ? '' : await response.text()}`);
@@ -65,7 +70,7 @@ async function start(t, { training = true } = {}) {
     await page.goto(`${origin}/${path}`);
     return page;
   };
-  return { origin, api, open, errors };
+  return { origin, api, open, errors, restart };
 }
 
 /** Import and save a small dataset under this name. */
@@ -274,5 +279,92 @@ test('unverified recipes, many datasets, unavailable training and broken storage
   await page.getByText('This browser couldn’t save the request, so it can’t be sent again after a reload.').waitFor();
   // It can still be sent again from this page.
   await page.getByRole('button', { name: 'Send it again' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a saved request can still be sent again after training stops being available', { timeout: 120000 }, async t => {
+  const { api, open, errors, restart } = await start(t);
+  await publish(api, 'Training');
+  const page = await open();
+  // The controller saves the run, but the reply never arrives.
+  await page.route('**/api/runs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await route.fetch();
+    await route.abort();
+  }, { times: 1 });
+  await review(page);
+  await page.getByRole('button', { name: 'Start run' }).click();
+  // The saved request appears before the reply is lost, so wait for both the lost reply and the run.
+  await page.getByText('The request may not have reached the controller.', { exact: false }).waitFor();
+  const [saved] = await until(async () => { const { runs } = await api('/runs'); return runs.length === 1 && runs; }, 'the saved run');
+  // The controller comes back without the training runtime.
+  await restart(false);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Training isn’t available' }).waitFor();
+  await page.getByRole('button', { name: 'Send it again' }).click();
+  // The same request and key still return the run that was saved.
+  await page.waitForURL(new RegExp(`#/runs/${saved.run_id}$`));
+  assert.equal((await api('/runs')).runs.length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a late reply never clears a newer request, or opens its own run', { timeout: 120000 }, async t => {
+  const { origin, api, open, errors } = await start(t);
+  await publish(api, 'Training');
+  const page = await open();
+  const held = Promise.withResolvers();
+  let sent = 0;
+  await page.route('**/api/runs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent += 1;
+    // Request A waits. Request B is lost.
+    if (sent === 1) {
+      await held.promise;
+      return route.continue();
+    }
+    return route.abort();
+  });
+  await review(page, { label: 'A' });
+  await page.getByRole('button', { name: 'Start run' }).click();
+  await until(() => sent === 1, 'request A to be sent');
+  // Leave while A is waiting, come back, dismiss it, and send B.
+  await page.goto(`${origin}/#/runs`);
+  await page.goto(`${origin}/#/runs/new`);
+  await page.getByRole('button', { name: 'Dismiss it' }).click();
+  await review(page, { label: 'B' });
+  await page.getByRole('button', { name: 'Start run' }).click();
+  await page.getByRole('button', { name: 'Send it again' }).waitFor();
+  const saved = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key))?.body.sft.output_label, pendingKey);
+  assert.equal(await saved(), 'B');
+  // A's reply arrives now.
+  held.resolve();
+  await until(async () => (await api('/runs')).runs.length === 1, 'run A to be saved');
+  await delay(1500);
+  assert.equal(await saved(), 'B');
+  assert.equal(page.url(), `${origin}/#/runs/new`);
+  assert.deepEqual(errors, []);
+});
+
+test('the form can’t change while the review is loading', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t, { training: false });
+  const page = await open('#/runs');
+  const other = { ...realRecipe, recipe_id: 'b-other', display_name: 'Other recipe' };
+  await page.route('**/api/training/options', route => route.fulfill({ json: { available: true, recipes: [realRecipe, other] } }));
+  await page.route('**/api/datasets?*', route => route.fulfill({ json: { datasets: [{ dataset_id: 'd1', latest_version_id: 'v1', name: 'Training' }], next_offset: null } }));
+  const held = Promise.withResolvers();
+  await page.route('**/api/datasets/*/versions/*/ref', async route => {
+    await held.promise;
+    route.fulfill({ json: { dataset_id: 'd1', version_id: 'v1', manifest: { sha256: 'a'.repeat(64), size_bytes: 10 } } });
+  });
+  await page.goto(`${origin}/#/runs/new`);
+  await field(page, 'recipe').selectOption({ label: realRecipe.display_name });
+  await field(page, 'train').selectOption({ label: 'Training' });
+  await page.getByRole('button', { name: 'Review' }).click();
+  // While the references load, nothing on the form can change.
+  for (const name of ['recipe', 'train', 'label', 'length']) assert.equal(await field(page, name).isDisabled(), true, name);
+  held.resolve();
+  await page.getByRole('heading', { name: 'Check the run' }).waitFor();
+  const reviewText = await page.locator('.start-review').innerText();
+  assert(reviewText.includes(realRecipe.display_name) && reviewText.includes(realRecipe.recipe_id), reviewText);
   assert.deepEqual(errors, []);
 });

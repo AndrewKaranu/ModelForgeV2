@@ -84,7 +84,9 @@ function parse(kind: Kind, text: string): number | boolean | string | null {
   if (kind === 'choice') return value;
   if (!/^\d+(\.\d+)?([eE][-+]?\d+)?$/.test(value)) return null;
   const number = Number(value);
-  return kind === 'whole' && !Number.isInteger(number) ? null : number;
+  // JSON can't send Infinity, and whole numbers past the safe range would be rounded.
+  if (!Number.isFinite(number)) return null;
+  return kind === 'whole' && !Number.isSafeInteger(number) ? null : number;
 }
 
 function check(name: Setting, kind: Kind, value: number | boolean | string | null, recipe: ModelRecipe): string | null {
@@ -214,6 +216,11 @@ export function rememberRun(pending: PendingRun | null): boolean {
   } catch {
     return false;
   }
+}
+
+/** Clear the saved request only if it's still this one. A late reply must never clear a newer request. */
+export function forgetRun(key: string) {
+  if (pendingRun()?.key === key) rememberRun(null);
 }
 
 export type Outcome =

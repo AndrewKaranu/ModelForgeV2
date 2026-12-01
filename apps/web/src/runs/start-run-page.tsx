@@ -10,8 +10,8 @@ import { versionPath } from '../data/dataset-ui';
 import { requestError } from '../requests';
 import { runPath, runsPath } from './run-ui';
 import {
-  advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, newKey, offered, outcome,
-  pendingRun, rememberRun, withDatasets,
+  advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, forgetRun, newKey, offered,
+  outcome, pendingRun, rememberRun, withDatasets,
 } from './start-run';
 import type { Built, Field, PendingRun, StartForm } from './start-run';
 
@@ -50,6 +50,15 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const sending = useRef(false);
   const summary = useRef<HTMLDivElement>(null);
+  // A reply that arrives after leaving the page must not open its run.
+  const active = useRef(true);
+  // Every edit changes this, so a review that was loading for an older form is discarded.
+  const edits = useRef(0);
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,6 +85,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     if (advancedSettings.some(setting => found[setting.name])) setAdvancedOpen(true);
   };
   const update = (change: Partial<StartForm>) => {
+    edits.current += 1;
     setForm(current => ({ ...current, ...change }));
     setReview(null);
   };
@@ -90,13 +100,13 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
       const result = await submitRun({ client: runClient, body: request.body, headers: { 'Idempotency-Key': request.key } });
       const answer = outcome(result);
       if (answer.kind === 'started') {
-        rememberRun(null);
-        window.location.hash = runPath(answer.runId);
+        forgetRun(request.key);
+        if (active.current) window.location.hash = runPath(answer.runId);
         return;
       }
       if (answer.kind === 'refused') {
         // The contract says these never create a run, so the saved request isn't needed.
-        rememberRun(null);
+        forgetRun(request.key);
         setPending(null);
         setReview(null);
         showIssues(answer.issues, answer.total, recovering
@@ -143,6 +153,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     }
     setBusy(true);
     setMessage(null);
+    const version = edits.current;
     try {
       // The server works out each version's reference, including its checksum.
       const ref = async (datasetId: string) => {
@@ -154,7 +165,8 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
       };
       const train = await ref(form.trainId);
       const validation = form.validationId ? await ref(form.validationId) : null;
-      setReview({ built: built.request, changed: built.changed, train, validation });
+      // The form is locked while this loads, but never show a review of a form that changed.
+      if (version === edits.current) setReview({ built: built.request, changed: built.changed, train, validation });
     } catch (error) {
       setMessage({ tone: 'error', text: error instanceof Error ? error.message : 'The dataset version could not be loaded.' });
     } finally {
@@ -172,7 +184,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   }
 
   function dismiss() {
-    rememberRun(null);
+    if (pending) forgetRun(pending.key);
     setPending(null);
     setMessage(null);
   }
@@ -183,10 +195,36 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     </div>
   );
   const back = <a className="back-link" href={runsPath}>← Runs</a>;
+  // A saved request can be sent again whatever else the page shows, even if training is no longer available.
+  const messages = (
+    <div ref={summary} tabIndex={-1} className="start-messages">
+      {pending && (
+        <section className="notice pending-run" role="status">
+          <p>
+            <strong>A run request may already have been sent</strong>, using <code>{pending.body.sft.recipe.recipe_id}</code> and
+            {' '}training data <code>{pending.body.sft.train_dataset.version_id}</code>. Send it again to check whether it started.
+            It uses the same key, so it can’t start a second run.
+          </p>
+          <div className="pending-actions">
+            <button className="button button-primary" disabled={busy} onClick={() => void send(pending, true)}>Send it again</button>
+            <button className="button button-secondary" disabled={busy} onClick={dismiss}>Dismiss it</button>
+          </div>
+          <small>If you dismiss it, check the run list before starting another. The run might have started.</small>
+        </section>
+      )}
+      {!storageWorks && <p className="notice">This browser couldn’t save the request, so it can’t be sent again after a reload.</p>}
+      {message && (
+        <div className={message.tone === 'error' ? 'error-banner' : 'notice'} role="alert">
+          <p>{message.text}</p>
+          {message.issues && message.issues.length > 0 && <ul>{message.issues.map((text, index) => <li key={index}>{text}</li>)}</ul>}
+        </div>
+      )}
+    </div>
+  );
   if (!loaded) {
     return (
       <>
-        {back}{heading}
+        {back}{heading}{messages}
         {loadError ? (
           <div className="panel inline-error" role="alert">
             <span>{loadError}</span>
@@ -199,7 +237,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   if (!loaded.options.available) {
     return (
       <>
-        {back}{heading}
+        {back}{heading}{messages}
         <section className="panel empty-state">
           <h2>Training isn’t available</h2>
           <p>This controller can’t start training. It needs the GPU training runtime, which runs on Linux or in WSL2. Existing runs can still be viewed.</p>
@@ -212,30 +250,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   const datasetName = (id: string) => loaded.datasets.find(item => item.dataset_id === id)?.name ?? id;
   return (
     <>
-      {back}{heading}
-      <div ref={summary} tabIndex={-1} className="start-messages">
-        {pending && (
-          <section className="notice pending-run" role="status">
-            <p>
-              <strong>A run request may already have been sent</strong>, using <code>{pending.body.sft.recipe.recipe_id}</code> and
-              {' '}training data <code>{pending.body.sft.train_dataset.version_id}</code>. Send it again to check whether it started.
-              It uses the same key, so it can’t start a second run.
-            </p>
-            <div className="pending-actions">
-              <button className="button button-primary" disabled={busy} onClick={() => void send(pending, true)}>Send it again</button>
-              <button className="button button-secondary" disabled={busy} onClick={dismiss}>Dismiss it</button>
-            </div>
-            <small>If you dismiss it, check the run list before starting another. The run might have started.</small>
-          </section>
-        )}
-        {!storageWorks && <p className="notice">This browser couldn’t save the request, so it can’t be sent again after a reload.</p>}
-        {message && (
-          <div className={message.tone === 'error' ? 'error-banner' : 'notice'} role="alert">
-            <p>{message.text}</p>
-            {message.issues && message.issues.length > 0 && <ul>{message.issues.map((text, index) => <li key={index}>{text}</li>)}</ul>}
-          </div>
-        )}
-      </div>
+      {back}{heading}{messages}
 
       {review ? (
         <section className="panel detail-panel start-review" aria-labelledby="review-heading">
@@ -260,6 +275,8 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
         </section>
       ) : (
         <form className="panel detail-panel start-form" onSubmit={event => { event.preventDefault(); void startReview(); }} noValidate>
+          {/* Nothing can change while the review loads, so the review always matches the form. */}
+          <fieldset className="start-fields" disabled={busy}>
           <Labelled field="label" label="Name (optional)" problems={problems}>
             <input value={form.label} maxLength={200} onChange={event => update({ label: event.target.value })} />
           </Labelled>
@@ -271,6 +288,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
             <select value={form.recipeId} onChange={event => {
               const chosen = loaded.options.recipes.find(item => item.recipe_id === event.target.value);
               if (chosen) {
+                edits.current += 1;
                 setForm(current => chooseRecipe(current, chosen));
                 setReview(null);
               }
@@ -330,6 +348,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
               </details>
             </>
           )}
+          </fieldset>
           <div className="form-actions">
             <button className="button button-primary" type="submit" disabled={busy || !recipe || pending !== null}>{busy ? 'Loading…' : 'Review'}</button>
           </div>

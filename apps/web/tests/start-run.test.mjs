@@ -79,7 +79,11 @@ test('values the server would refuse are explained beside their fields first', a
     lora_dropout: 'Enter a value below 1.', warmup_steps: 'Enter a whole number.',
   });
   assert.deepEqual(problems({ max_seq_length: String(recipe.max_seq_length_limit + 1) }), { max_seq_length: `This recipe allows up to ${recipe.max_seq_length_limit}.` });
-  for (const value of ['', '0', '1.5', 'many']) {
+  // Numbers that JSON can't send, or that would be rounded, are refused instead of changing silently.
+  assert.deepEqual(problems({ learning_rate: '1e309', seed: '9007199254740993', lora_r: '1e400' }), {
+    learning_rate: 'Enter a number.', seed: 'Enter a whole number.', lora_r: 'Enter a whole number.',
+  });
+  for (const value of ['', '0', '1.5', 'many', '1e309', '9007199254740993']) {
     assert.equal(buildRequest({ ...form, trainId: 'train', length: { unit: 'steps', value } }, recipe).problems.length, 'Enter a whole number greater than 0.', value);
   }
 });
@@ -127,7 +131,7 @@ test('only responses that the contract says created no run are treated as refusa
 });
 
 test('the request is saved before sending, and only while it might need sending again', async t => {
-  const { pendingRun, rememberRun } = await rules(t);
+  const { forgetRun, pendingRun, rememberRun } = await rules(t);
   const store = new Map();
   const use = storage => Object.defineProperty(globalThis, 'sessionStorage', { value: storage, configurable: true });
   t.after(() => delete globalThis.sessionStorage);
@@ -137,6 +141,13 @@ test('the request is saved before sending, and only while it might need sending 
   assert.equal(rememberRun(pending), true);
   assert.deepEqual(pendingRun(), pending);
   assert.equal(rememberRun(null), true);
+  assert.equal(pendingRun(), null);
+  // An old request's reply only clears its own saved request, never a newer one.
+  const newer = { ...pending, key: 'key-2' };
+  rememberRun(newer);
+  forgetRun('key-1');
+  assert.deepEqual(pendingRun(), newer);
+  forgetRun('key-2');
   assert.equal(pendingRun(), null);
   for (const damaged of ['not json', '{}', JSON.stringify({ ...pending, key: '' }), JSON.stringify({ ...pending, body: { kind: 'cpu_test' } })]) {
     store.set('modelforge.pending-run.v1', damaged);

@@ -643,3 +643,16 @@ Andrew then chose to make the controller check what the user saw, instead of add
 I also found that cancelling one pointer forgot another that was still held, and reproduced it on `fb6dcc7`. Each pointer is now tracked separately too. An older history test used a run and event that disagreed, which the real controller never saves, so I corrected its data.
 
 A new review needs to check these fixes.
+
+### PR 4
+
+Codex reviewed `acca4cc` and reported four problems. I reproduced each one with a test that failed on that commit, then fixed it.
+
+| Finding | Fix |
+|---|---|
+| P2: if a run was saved but its reply was lost, and the controller restarted without a training runtime, the page hid the saved request. The controller still returns the original run for the same request and key. | The saved-request banner shows whatever else the page shows: loading, a load error, or training that isn't available. A browser test restarts the real controller without training, and sending again opens the original run. |
+| P2: a late reply could clear a newer saved request, or open its run after the user had left. | A reply clears the saved request only if it still holds that request's key. It opens its run only if the page that sent it is still showing. |
+| P2: the form could change while the dataset references loaded, so the review could mix the old request with the new recipe's name. | The form is locked while the references load. Any edit since the lookup started also discards its result. |
+| P3: values such as `1e309` became `Infinity`, which JSON sends as `null`, so the recipe default was used silently. Large whole numbers could also be rounded. | Numbers must be finite, and whole numbers must be safe integers. |
+
+Codex hasn't checked these changes yet.
