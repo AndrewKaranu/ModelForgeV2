@@ -8,7 +8,7 @@ import type { ConfigIssue, DatasetVersionRef, ModelRecipe, TrainingOptions } fro
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { versionPath } from '../data/dataset-ui';
 import { requestError } from '../requests';
-import { runPath, runsPath } from './run-ui';
+import { runPath, runsPath, startPath } from './run-ui';
 import {
   advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, forgetRun, newKey, offered,
   outcome, pendingRun, rememberRun, withDatasets,
@@ -50,7 +50,8 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const sending = useRef(false);
   const summary = useRef<HTMLDivElement>(null);
-  // A reply that arrives after leaving the page must not open its run.
+  // A page that was left must never change the saved request or the address. The same request can be
+  // sent again from the new page, and a late reply from the old one must not remove it.
   const active = useRef(true);
   // Every edit changes this, so a review that was loading for an older form is discarded.
   const edits = useRef(0);
@@ -99,9 +100,11 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     try {
       const result = await submitRun({ client: runClient, body: request.body, headers: { 'Idempotency-Key': request.key } });
       const answer = outcome(result);
+      // Leaving the page changes the address before React closes it, so check both.
+      if (!active.current || window.location.hash !== startPath) return;
       if (answer.kind === 'started') {
         forgetRun(request.key);
-        if (active.current) window.location.hash = runPath(answer.runId);
+        window.location.hash = runPath(answer.runId);
         return;
       }
       if (answer.kind === 'refused') {

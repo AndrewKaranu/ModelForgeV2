@@ -655,4 +655,11 @@ Codex reviewed `acca4cc` and reported four problems. I reproduced each one with 
 | P2: the form could change while the dataset references loaded, so the review could mix the old request with the new recipe's name. | The form is locked while the references load. Any edit since the lookup started also discards its result. |
 | P3: values such as `1e309` became `Infinity`, which JSON sends as `null`, so the recipe default was used silently. Large whole numbers could also be rounded. | Numbers must be finite, and whole numbers must be safe integers. |
 
+Codex's second review, of `5aef8d9`, found two more problems. I reproduced both with browser tests that failed on that commit.
+
+| Finding | Fix |
+|---|---|
+| P2: a page that had been left could still clear the saved request. Suppose its request was refused after the user returned and sent the same request and key again. The refusal removed the record of the resend. If that resend was saved but its reply was lost, a reload had nothing to send again. | A page that has been left never changes the saved request, whatever its reply. The new test sends the same request again, delivers the old refusal, loses the resend's reply and reloads. The saved request is still there, and sending it again opens the run. |
+| P3: a success could arrive after the address had changed, but before the page closed, and overwrite where the user was going. | A success opens its run only if the page is still open and the address is still **Start a run**. The test changes the address without closing the page, which reproduces that window. |
+
 Codex hasn't checked these changes yet.

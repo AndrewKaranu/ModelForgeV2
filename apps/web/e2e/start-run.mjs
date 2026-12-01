@@ -368,3 +368,76 @@ test('the form can’t change while the review is loading', { timeout: 60000 }, 
   assert(reviewText.includes(realRecipe.display_name) && reviewText.includes(realRecipe.recipe_id), reviewText);
   assert.deepEqual(errors, []);
 });
+
+test('a refusal for a page that was left never removes a resend of the same request', { timeout: 120000 }, async t => {
+  const { origin, api, open, errors } = await start(t);
+  await publish(api, 'Training');
+  const page = await open();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  let sent = 0;
+  await page.route('**/api/runs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent += 1;
+    if (sent === 1) {
+      // The first copy is refused, but only after the page has been left.
+      await first.promise;
+      return route.fulfill({ status: 503, json: { code: 'training_unavailable', message: 'Training isn’t available on this controller yet.' } });
+    }
+    if (sent === 2) {
+      // The resend is saved by the controller, but its reply is lost.
+      await second.promise;
+      await route.fetch();
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  await review(page);
+  await page.getByRole('button', { name: 'Start run' }).click();
+  await until(() => sent === 1, 'the first copy to be sent');
+  const saved = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key))?.key ?? null, pendingKey);
+  const key = await saved();
+  // Leave, come back, and send the same request and key again.
+  await page.goto(`${origin}/#/runs`);
+  await page.goto(`${origin}/#/runs/new`);
+  await page.getByRole('button', { name: 'Send it again' }).click();
+  await until(() => sent === 2, 'the resend');
+  // The refusal for the page that was left arrives while the resend is still waiting.
+  first.resolve();
+  await delay(1000);
+  assert.equal(await saved(), key);
+  second.resolve();
+  await until(async () => (await api('/runs')).runs.length === 1, 'the resend to be saved');
+  await page.getByText('The request may not have reached the controller.', { exact: false }).waitFor();
+  // After a reload, it can still be sent again, and that finds the run it saved.
+  await page.reload();
+  await page.getByRole('button', { name: 'Send it again' }).click();
+  const [run] = (await api('/runs')).runs;
+  await page.waitForURL(new RegExp(`#/runs/${run.run_id}$`));
+  assert.equal((await api('/runs')).runs.length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a reply never changes the address after the user has gone somewhere else', { timeout: 120000 }, async t => {
+  const { origin, api, open, errors } = await start(t);
+  await publish(api, 'Training');
+  const page = await open();
+  const held = Promise.withResolvers();
+  let sent = false;
+  await page.route('**/api/runs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent = true;
+    await held.promise;
+    return route.continue();
+  });
+  await review(page);
+  await page.getByRole('button', { name: 'Start run' }).click();
+  await until(() => sent, 'the request');
+  // The address already points somewhere else, but the page hasn't closed yet.
+  await page.evaluate(() => history.replaceState(null, '', '#/data'));
+  held.resolve();
+  await until(async () => (await api('/runs')).runs.length === 1, 'the run to be saved');
+  await delay(1500);
+  assert.equal(page.url(), `${origin}/#/data`);
+  assert.deepEqual(errors, []);
+});
