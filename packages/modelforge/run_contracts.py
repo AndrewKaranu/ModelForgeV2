@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from .dataset_contracts import ArtifactRef, NonBlank, Sha256Digest, _Contract
+from .evaluation_contracts import EvalReport
 from .training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
@@ -21,15 +22,13 @@ from .training_contracts import (
     ResolvedSftConfig,
     RunError,
     RunEvent,
+    RunKind as RunKind,
     RunState,
     RuntimeFingerprint,
     SftRequest,
     WorkerContact,
     WorkerIssue,
 )
-
-RunKind = Literal["cpu_test", "sft"]
-
 
 # ==================== Requests ====================
 
@@ -101,7 +100,7 @@ class CpuJobArtifact(_Contract):
     result_sha256: Sha256Digest
 
 
-RunArtifact = Annotated[CpuJobArtifact | ModelArtifactManifest, Field(discriminator="kind")]
+RunArtifact = Annotated[CpuJobArtifact | ModelArtifactManifest | EvalReport, Field(discriminator="kind")]
 
 
 class TrainingOptions(_Contract):
@@ -119,7 +118,7 @@ class TrainingOptions(_Contract):
             "refuses aren't listed. Empty when training isn't available."
         ),
     )
-RUN_ARTIFACT: TypeAdapter[CpuJobArtifact | ModelArtifactManifest] = TypeAdapter(RunArtifact)
+RUN_ARTIFACT: TypeAdapter[CpuJobArtifact | ModelArtifactManifest | EvalReport] = TypeAdapter(RunArtifact)
 
 
 # ==================== Runs, attempts, and checkpoints ====================

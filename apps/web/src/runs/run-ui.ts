@@ -222,7 +222,8 @@ function describe(payload: RunEvent['payload'], kind: JobRun['kind']): Pick<Acti
     case 'artifact_ready':
       return { title: kind === 'sft' ? 'Model saved' : 'Test result saved', details: [], tone: 'good' };
     case 'log': return { title: payload.text, details: [], tone: 'neutral' };
-    // Metrics are shown as progress. A long run can have thousands of them.
+    // Measurements belong in the progress view rather than the activity feed.
+    case 'eval_progress':
     case 'metric': return null;
   }
 }
