@@ -26,18 +26,20 @@ export function OutputTab({ client, run, attemptId, attempt, number }: {
     window.addEventListener('pagehide', hide);
     return () => window.removeEventListener('pagehide', hide);
   }, []);
+  const evaluation = run.kind === 'eval';
   return (
     <section className="panel detail-panel" aria-labelledby="output-heading">
-      <h2 id="output-heading">Training output <small>Attempt {number}</small></h2>
+      <h2 id="output-heading">{evaluation ? 'Worker output' : 'Training output'} <small>Attempt {number}</small></h2>
       {run.kind === 'cpu_test' ? <p className="detail-note">CPU test runs don’t have training output.</p> : (
         <>
           <p className="notice">
-            This is the raw output from the training worker. It can include text from your datasets and local
-            file paths. Check it before you share it or take a screenshot.
+            {evaluation
+              ? 'This is the evaluation worker’s private log. It records error types and code locations, and can include local file paths. Check it before you share it or take a screenshot.'
+              : 'This is the raw output from the training worker. It can include text from your datasets and local file paths. Check it before you share it or take a screenshot.'}
           </p>
           <div className="output-actions">
             <button className="button button-secondary" aria-expanded={shown} onClick={() => setShown(!shown)}>
-              {shown ? 'Hide training output' : 'Show training output'}
+              {`${shown ? 'Hide' : 'Show'} ${evaluation ? 'worker' : 'training'} output`}
             </button>
           </div>
           {shown && (

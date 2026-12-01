@@ -189,39 +189,41 @@ export function fieldFor({ field_path: path = [] }: ConfigIssue): Field | null {
 // ==================== Sending ====================
 
 export type PendingRun = { key: string; body: SftJobRequest & { kind: 'sft' } };
-const pendingKey = 'modelforge.pending-run.v1';
-
 /**
- * A request that may have reached the server, kept so that it can be sent again with the same
- * key. It holds dataset references, never rows. A duplicated tab copies it, which is safe: the
- * same key and request return the same run.
+ * Keep a possibly accepted submission so it can be sent again with the same key. Bodies
+ * contain references only. Different forms use separate keys and a late reply only clears its own entry.
  */
-export function pendingRun(): PendingRun | null {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(pendingKey) ?? 'null');
-    return saved && typeof saved.key === 'string' && saved.key && saved.body?.kind === 'sft'
-      && typeof saved.body.sft?.recipe?.recipe_id === 'string' && typeof saved.body.sft?.train_dataset?.version_id === 'string'
-      ? saved : null;
-  } catch {
-    return null;
+export function savedSubmission<Body>(storageKey: string, matches: (body: unknown) => body is Body) {
+  type Pending = { key: string; body: Body };
+  function read(): Pending | null {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+      return saved && typeof saved.key === 'string' && saved.key && matches(saved.body) ? saved : null;
+    } catch {
+      return null;
+    }
   }
+  function remember(pending: Pending | null): boolean {
+    try {
+      if (pending) sessionStorage.setItem(storageKey, JSON.stringify(pending));
+      else sessionStorage.removeItem(storageKey);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function forget(key: string) {
+    if (read()?.key === key) remember(null);
+  }
+  return { read, remember, forget };
 }
 
-/** False when browser storage isn't available, so the request couldn't be recovered after a reload. */
-export function rememberRun(pending: PendingRun | null): boolean {
-  try {
-    if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));
-    else sessionStorage.removeItem(pendingKey);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Clear the saved request only if it's still this one. A late reply must never clear a newer request. */
-export function forgetRun(key: string) {
-  if (pendingRun()?.key === key) rememberRun(null);
-}
+const trainingSubmission = savedSubmission('modelforge.pending-run.v1', (body): body is PendingRun['body'] => {
+  const saved = body as PendingRun['body'] | null | undefined;
+  return saved?.kind === 'sft' && typeof saved.sft?.recipe?.recipe_id === 'string'
+    && typeof saved.sft?.train_dataset?.version_id === 'string';
+});
+export const { read: pendingRun, remember: rememberRun, forget: forgetRun } = trainingSubmission;
 
 export type Outcome =
   | { kind: 'started'; runId: string }

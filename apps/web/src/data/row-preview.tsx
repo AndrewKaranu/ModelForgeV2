@@ -18,7 +18,7 @@ export function RowCounts({ counts, saved = false }: { counts: ValidationSummary
   );
 }
 
-function Conversation({ row }: { row: ConversationRow }) {
+export function Conversation({ row }: { row: ConversationRow }) {
   return (
     <>
       <ol className="conversation" aria-label="Messages in source order">

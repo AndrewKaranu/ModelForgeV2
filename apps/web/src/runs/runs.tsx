@@ -5,7 +5,8 @@ import type { Client } from '../api/generated/runs/client';
 import { wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { emptyRunList, watchRuns } from './run-data';
-import { runName, runPath, runsPath, startPath, stateStatus, workerStatus } from './run-ui';
+import { evaluatePath } from '../evaluation/evaluation-data';
+import { runKindName, runName, runPath, runsPath, startPath, stateStatus, workerStatus } from './run-ui';
 import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
 
 export function Runs({ client }: { client: Client }) {
@@ -30,8 +31,11 @@ export function Runs({ client }: { client: Client }) {
   return (
     <>
       <div className="page-heading">
-        <div><h1>Runs</h1><p>Follow training runs and see how they ended.</p></div>
-        <a className="button button-primary" href={startPath}>+ Start a run</a>
+        <div><h1>Runs</h1><p>Follow training and evaluation runs.</p></div>
+        <div className="pending-actions">
+          <a className="button button-secondary" href={evaluatePath}>Start an evaluation</a>
+          <a className="button button-primary" href={startPath}>+ Start a run</a>
+        </div>
       </div>
       {runs === null || loadedAt === null ? (
         problem ? <LoadProblem problem={problem} onRetry={() => polling.current?.wake()} />
@@ -71,7 +75,7 @@ function RunItem({ run, outdated }: { run: JobRun; outdated: boolean }) {
         <span className="run-identity">
           <strong>{runName(run)}</strong>
           <small>
-            {run.kind === 'sft' ? 'Training' : 'CPU test'} · Attempt {run.attempt_number} · <code>{run.run_id.slice(0, 8)}</code>
+            {runKindName(run.kind)} · Attempt {run.attempt_number} · <code>{run.run_id.slice(0, 8)}</code>
           </small>
         </span>
         <span className="run-statuses">

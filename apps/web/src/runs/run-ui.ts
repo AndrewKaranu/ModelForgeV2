@@ -2,7 +2,7 @@ import type { JobRun, RunAttempt, RunEvent } from '../api/generated/runs';
 
 export type RunState = JobRun['state'];
 export type Tone = 'good' | 'active' | 'warning' | 'bad' | 'neutral';
-export const runTabs = ['overview', 'settings', 'checkpoints', 'model', 'output'] as const;
+export const runTabs = ['overview', 'settings', 'checkpoints', 'model', 'output', 'results'] as const;
 export type RunTab = typeof runTabs[number];
 export type RunRoute = { page: 'list' } | { page: 'start' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
 
@@ -39,9 +39,12 @@ export function parseRunRoute(hash: string): RunRoute | null {
 // ==================== Runs ====================
 
 export function runName(run: JobRun) {
-  const label = run.request?.kind === 'sft' ? run.request.sft.output_label : null;
-  return label || (run.kind === 'sft' ? 'Training run' : 'CPU test run');
+  const label = run.request?.kind === 'sft' ? run.request.sft.output_label
+    : run.request?.kind === 'eval' ? run.request.output_label : null;
+  return label || (run.kind === 'eval' ? 'Evaluation' : `${runKindName(run.kind)} run`);
 }
+
+export const runKindName = (kind: JobRun['kind']) => ({ sft: 'Training', cpu_test: 'CPU test', eval: 'Evaluation' })[kind];
 
 const states: Record<RunState, { label: string; tone: Tone }> = {
   queued: { label: 'Queued', tone: 'neutral' },
@@ -60,6 +63,8 @@ export function isRunState(state: unknown): state is RunState {
 
 /** This uses only the saved state. The worker's connection must never change it. */
 export function stateStatus(state: RunState, kind: JobRun['kind']) {
+  if (kind === 'eval' && state === 'running') return { ...states.running, label: 'Evaluating' };
+  if (kind === 'eval' && state === 'finalizing') return { ...states.finalizing, label: 'Saving' };
   return kind === 'cpu_test' && state === 'running' ? { ...states.running, label: 'Running' } : states[state];
 }
 
@@ -143,8 +148,8 @@ export function stages(run: JobRun, events: RunEvent[], attemptId: string): Stag
     ? changes.map(change => change.to_state).filter(isStage).at(-1) ?? null
     : null;
   const labels: Record<StageState, string> = {
-    queued: 'Queued', validating: 'Checks', running: run.kind === 'sft' ? 'Training' : 'Running',
-    finalizing: run.kind === 'sft' ? 'Verifying' : 'Finishing', succeeded: 'Done',
+    queued: 'Queued', validating: 'Checks', running: stateStatus('running', run.kind).label,
+    finalizing: run.kind === 'cpu_test' ? 'Finishing' : stateStatus('finalizing', run.kind).label, succeeded: 'Done',
   };
   return stageStates.map(stage => {
     const finished = stage === 'succeeded'
@@ -160,6 +165,13 @@ export function stages(run: JobRun, events: RunEvent[], attemptId: string): Stag
 
 /** The current attempt's progress. Without a step limit, the total isn't known, so this never guesses it. */
 export function progress(run: JobRun, events: RunEvent[], attempts: RunAttempt[]): string | null {
+  if (run.kind === 'eval') {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const { attempt_id, payload } = events[index];
+      if (attempt_id === run.attempt_id && payload.type === 'eval_progress') return `Case ${payload.done} of ${payload.total}`;
+    }
+    return null;
+  }
   let latest: { step: number; epoch: number } | null = null;
   let startStep = 0;
   for (const { attempt_id, payload } of events) {
@@ -188,8 +200,8 @@ function changeTitle({ from_state, to_state }: StateChange, kind: JobRun['kind']
   switch (to_state) {
     case 'queued': return from_state === null ? 'Run queued' : 'Retry queued';
     case 'validating': return 'Checks started';
-    case 'running': return training ? 'Training started' : 'CPU test started';
-    case 'finalizing': return training ? 'Verifying the model' : 'Finishing the CPU test';
+    case 'running': return kind === 'eval' ? 'Evaluation started' : training ? 'Training started' : 'CPU test started';
+    case 'finalizing': return kind === 'eval' ? 'Saving the evaluation report' : training ? 'Verifying the model' : 'Finishing the CPU test';
     case 'succeeded': return 'Run succeeded';
     case 'failed': return 'Run failed';
     case 'cancelled': return 'Run cancelled';
@@ -220,7 +232,7 @@ function describe(payload: RunEvent['payload'], kind: JobRun['kind']): Pick<Acti
     case 'checkpoint_saved':
       return { title: `Checkpoint saved at step ${payload.global_step}`, details: [], tone: 'neutral' };
     case 'artifact_ready':
-      return { title: kind === 'sft' ? 'Model saved' : 'Test result saved', details: [], tone: 'good' };
+      return { title: kind === 'eval' ? 'Evaluation report saved' : kind === 'sft' ? 'Model saved' : 'Test result saved', details: [], tone: 'good' };
     case 'log': return { title: payload.text, details: [], tone: 'neutral' };
     // Measurements belong in the progress view rather than the activity feed.
     case 'eval_progress':

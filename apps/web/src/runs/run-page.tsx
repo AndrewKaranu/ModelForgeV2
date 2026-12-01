@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { JobRun } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
+import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
+import { ResultsTab } from '../evaluation/results';
 import { wakeOnReturn } from '../polling';
 import { emptyRun, watchRun } from './run-data';
 import type { RunSnapshot, RunWatcher } from './run-data';
@@ -11,7 +13,7 @@ import { formatValue, LossChart } from './loss-chart';
 import { latest, metricPath } from './metrics';
 import { OutputTab } from './output-tab';
 import { RunControls } from './run-controls';
-import { activity, attemptState, nextStep, progress, runName, runPath, runsPath, stages, stateStatus, workerStatus } from './run-ui';
+import { activity, attemptState, nextStep, progress, runKindName, runName, runPath, runsPath, stages, stateStatus, workerStatus } from './run-ui';
 import type { Activity, RunTab, StageStatus } from './run-ui';
 import { RunNotFound } from './runs';
 import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
@@ -21,10 +23,10 @@ const longText = 160;
 
 /** Use the run's ID as this component's key, so another run never starts with this one's data. */
 const tabNames: Record<RunTab, string> = {
-  overview: 'Overview', settings: 'Settings', checkpoints: 'Checkpoints', model: 'Model', output: 'Output',
+  overview: 'Overview', settings: 'Settings', checkpoints: 'Checkpoints', model: 'Model', output: 'Output', results: 'Results',
 };
 
-export function RunPage({ client, runId, tab }: { client: Client; runId: string; tab: RunTab }) {
+export function RunPage({ client, datasetClient, runId, tab }: { client: Client; datasetClient: DatasetClient; runId: string; tab: RunTab }) {
   const [snapshot, setSnapshot] = useState(emptyRun);
   // Null follows the current attempt, so it moves to a new one after a retry.
   const [chosen, setChosen] = useState<string | null>(null);
@@ -65,8 +67,10 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
   const earlier = snapshot.attempts.find(attempt => attempt.attempt_id === chosen && chosen !== run.attempt_id) ?? null;
   const attemptId = earlier?.attempt_id ?? run.attempt_id;
   const attempt = snapshot.attempts.find(item => item.attempt_id === attemptId);
-  // CPU test runs don't have checkpoints or training output, and their result isn't a model.
-  const tabs = run.kind === 'sft' ? runTabsFor.sft : runTabsFor.cpu;
+  const tabs = runTabsFor[run.kind];
+  if (tab === 'results' && run.kind !== 'eval') return <RunNotFound message="This run doesn’t have evaluation results." />;
+  // Evaluations have no checkpoints or model, so links to those tabs don't open an empty page.
+  if (run.kind === 'eval' && !(tabs as readonly RunTab[]).includes(tab)) return <RunNotFound message="This evaluation doesn’t have that page." />;
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
@@ -106,6 +110,9 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
           )}
           {tab === 'checkpoints' && <CheckpointsTab run={run} snapshot={snapshot} />}
           {tab === 'model' && <ModelTab run={run} snapshot={snapshot} />}
+          {tab === 'results' && (earlier
+            ? <section className="panel detail-panel"><h2>Results</h2><p className="detail-note">This earlier attempt has no saved evaluation report.</p></section>
+            : <ResultsTab client={datasetClient} runClient={client} run={run} />)}
           {tab === 'output' && (
             // Another attempt's output, or output from before the history was replaced, starts hidden.
             <OutputTab
@@ -121,8 +128,9 @@ export function RunPage({ client, runId, tab }: { client: Client; runId: string;
 
 const runTabsFor = {
   sft: ['overview', 'settings', 'checkpoints', 'model', 'output'],
-  cpu: ['overview', 'settings', 'model'],
-} satisfies Record<string, RunTab[]>;
+  cpu_test: ['overview', 'settings', 'model'],
+  eval: ['overview', 'settings', 'results', 'output'],
+} satisfies Record<JobRun['kind'], RunTab[]>;
 
 /** The loss chart and latest values, along the path that led to the chosen attempt. */
 function Measurements({ snapshot, attemptId }: { snapshot: RunSnapshot; attemptId: string }) {
@@ -183,7 +191,7 @@ function RunHeader({ run, snapshot, loadedAt, heading }: {
       {problem && <OutdatedNotice problem={problem} loadedAt={loadedAt} />}
       <dl className="panel run-summary">
         <div>
-          <dt>{run.kind === 'sft' ? 'Training' : 'Test'}</dt>
+          <dt>{run.kind === 'cpu_test' ? 'Test' : runKindName(run.kind)}</dt>
           <dd><Badge {...state} /> <span>Attempt {run.attempt_number}{steps && ` · ${steps}`}{steps && snapshot.outdated.events && ' (may be out of date)'}</span></dd>
         </div>
         {worker && (

@@ -1,0 +1,429 @@
+{
+  "mode": "real",
+  "commit": "c2b57dab186459e268e63cb983161c822c0bf659",
+  "scripts": {
+    "ui_session.mjs": "7867e85ede66119378a314a99ae536495ca3587343a2de5cff16f23ab87af24f",
+    "target.py": "e75b5d0709ba490a251ea184e914ae2a650de94ce5a3899ec6386e0aa9e18fd7",
+    "e3_diagnostic.py": "5217e9850fa1022cc981aa172db4196f45d18808bbda326e153c057255eb2e8f"
+  },
+  "runs": {
+    "adapter": "25a77c724af542f4a29a8847d257411c",
+    "base": "3177dab64c1b43e4b9cf5cefb784fa0f",
+    "tuned": "fb2d42cf377f412a82e326320dfc25c5",
+    "baseAgain": "86b7bdef3c8e488281059baeb09eecc1",
+    "interrupted": "110ab2477e09424d8082b3ba1417f5cc",
+    "restart": "c11d54f851174ada948a29e1446d020b",
+    "queueTrain": "4ec7f9986df64efab3d8f07ca9a3828b",
+    "queued": "5f350f8ec8864a34b2002396c54d0a3c",
+    "cancel": "91b777b02956424db8cafefc1ec784c4"
+  },
+  "checks": [
+    {
+      "name": "E1",
+      "conditions": [
+        {
+          "label": "all three datasets were saved through the page",
+          "passed": true
+        },
+        {
+          "label": "the training run succeeded",
+          "passed": true
+        },
+        {
+          "label": "training used only the recipe’s settings",
+          "passed": true
+        },
+        {
+          "label": "every training loss matches G3",
+          "passed": true
+        },
+        {
+          "label": "every evaluation loss matches G3",
+          "passed": true
+        },
+        {
+          "label": "the adapter matches G3",
+          "passed": true
+        },
+        {
+          "label": "both evaluations succeeded on their first attempt",
+          "passed": true
+        },
+        {
+          "label": "the base request is exactly what the page showed",
+          "passed": true
+        },
+        {
+          "label": "the adapter request names the training run",
+          "passed": true
+        },
+        {
+          "label": "every suite row has exactly one base result",
+          "passed": true
+        },
+        {
+          "label": "every suite row has exactly one adapter result",
+          "passed": true
+        },
+        {
+          "label": "both reports have the same protocol checksum",
+          "passed": true
+        },
+        {
+          "label": "the protocol pins greedy decoding, the reply limit and the recipe’s sequence limit",
+          "passed": true
+        },
+        {
+          "label": "both use the adapter’s quantization and precision",
+          "passed": true
+        },
+        {
+          "label": "the adapter report is the training run’s saved adapter",
+          "passed": true
+        },
+        {
+          "label": "both use the exact pinned base model",
+          "passed": true
+        },
+        {
+          "label": "the adapter’s training data doesn’t overlap the suite",
+          "passed": true
+        },
+        {
+          "label": "the adapter changes at least one output",
+          "passed": true
+        },
+        {
+          "label": "the API says the pair is comparable",
+          "passed": true
+        },
+        {
+          "label": "the comparison’s counts are the reports’ counts",
+          "passed": true
+        },
+        {
+          "label": "each row’s change follows the two reports",
+          "passed": true
+        },
+        {
+          "label": "the adapter’s Results show its counts",
+          "passed": true
+        },
+        {
+          "label": "the only compatible baseline offered is the base evaluation",
+          "passed": true
+        },
+        {
+          "label": "the comparison page shows both scores and the change",
+          "passed": true
+        },
+        {
+          "label": "the page lists the improved and regressed cases",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {
+        "scores": {
+          "base": {
+            "total": 32,
+            "correct": 2,
+            "incorrect": 30,
+            "unparsed": 13,
+            "truncated": 5,
+            "failed": 0
+          },
+          "adapter": {
+            "total": 32,
+            "correct": 32,
+            "incorrect": 0,
+            "unparsed": 0,
+            "truncated": 0,
+            "failed": 0
+          },
+          "changed_outputs": 30
+        },
+        "precision": "bf16",
+        "seconds": {
+          "base": 30,
+          "adapter": 23
+        }
+      },
+      "started": "2026-12-01T22:18:53.924Z",
+      "finished": "2026-12-01T22:21:36.290Z",
+      "passed": true
+    },
+    {
+      "name": "E2",
+      "conditions": [
+        {
+          "label": "the repeat evaluation succeeded",
+          "passed": true
+        },
+        {
+          "label": "it used the same protocol",
+          "passed": true
+        },
+        {
+          "label": "every output is identical, by SHA-256",
+          "passed": true
+        },
+        {
+          "label": "every count is identical",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:21:36.298Z",
+      "finished": "2026-12-01T22:22:14.680Z",
+      "passed": true
+    },
+    {
+      "name": "E4",
+      "conditions": [
+        {
+          "label": "every worker process was in the supervisor’s group",
+          "passed": true
+        },
+        {
+          "label": "the workers stopped and the GPU lock is free",
+          "passed": true
+        },
+        {
+          "label": "the evaluation is interrupted, and can be retried",
+          "passed": true
+        },
+        {
+          "label": "the page shows the error",
+          "passed": true
+        },
+        {
+          "label": "the retry succeeded",
+          "passed": true
+        },
+        {
+          "label": "the retry evaluated every case once, from case 1",
+          "passed": true
+        },
+        {
+          "label": "the report belongs to the retry",
+          "passed": true
+        },
+        {
+          "label": "its outputs match E1’s base evaluation",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:22:14.689Z",
+      "finished": "2026-12-01T22:23:21.090Z",
+      "passed": true
+    },
+    {
+      "name": "E5",
+      "conditions": [
+        {
+          "label": "the controller stopped",
+          "passed": true
+        },
+        {
+          "label": "the page keeps the last saved state while the controller is down",
+          "passed": true
+        },
+        {
+          "label": "old worker status is labelled as last known",
+          "passed": true
+        },
+        {
+          "label": "the controller started again",
+          "passed": true
+        },
+        {
+          "label": "the evaluation succeeded on the same attempt",
+          "passed": true
+        },
+        {
+          "label": "the events are complete and in order",
+          "passed": true
+        },
+        {
+          "label": "every event belongs to the first attempt",
+          "passed": true
+        },
+        {
+          "label": "every case was counted once",
+          "passed": true
+        },
+        {
+          "label": "its outputs match E1’s adapter evaluation",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:23:21.099Z",
+      "finished": "2026-12-01T22:23:53.071Z",
+      "passed": true
+    },
+    {
+      "name": "E6",
+      "conditions": [
+        {
+          "label": "the evaluation waited in the queue while training ran",
+          "passed": true
+        },
+        {
+          "label": "the two were never active together",
+          "passed": true
+        },
+        {
+          "label": "the evaluation launched only after the training worker was released",
+          "passed": true
+        },
+        {
+          "label": "both succeeded",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {
+        "polls": 210
+      },
+      "started": "2026-12-01T22:23:53.078Z",
+      "finished": "2026-12-01T22:25:37.054Z",
+      "passed": true
+    },
+    {
+      "name": "E7",
+      "conditions": [
+        {
+          "label": "cancelled, with the worker gone and no report",
+          "passed": true
+        },
+        {
+          "label": "there’s no retry button",
+          "passed": true
+        },
+        {
+          "label": "Results say no report was saved",
+          "passed": true
+        },
+        {
+          "label": "the page won’t start an evaluation of the training data",
+          "passed": true
+        },
+        {
+          "label": "the controller refuses the training data as a suite",
+          "passed": true
+        },
+        {
+          "label": "no run was created",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:25:37.071Z",
+      "finished": "2026-12-01T22:26:03.627Z",
+      "passed": true
+    },
+    {
+      "name": "E8",
+      "conditions": [
+        {
+          "label": "the base Results show every count",
+          "passed": true
+        },
+        {
+          "label": "the base Results show the protocol checksum",
+          "passed": true
+        },
+        {
+          "label": "the adapter Results show every count",
+          "passed": true
+        },
+        {
+          "label": "the adapter Results show the protocol checksum",
+          "passed": true
+        },
+        {
+          "label": "no output on #/runs",
+          "passed": true
+        },
+        {
+          "label": "no output on #/runs/fb2d42cf377f412a82e326320dfc25c5",
+          "passed": true
+        },
+        {
+          "label": "no output on #/runs/fb2d42cf377f412a82e326320dfc25c5/settings",
+          "passed": true
+        },
+        {
+          "label": "no output on #/runs/3177dab64c1b43e4b9cf5cefb784fa0f",
+          "passed": true
+        },
+        {
+          "label": "no output on #/runs/3177dab64c1b43e4b9cf5cefb784fa0f/settings",
+          "passed": true
+        },
+        {
+          "label": "nothing is in browser storage",
+          "passed": true
+        },
+        {
+          "label": "no output is in the address",
+          "passed": true
+        },
+        {
+          "label": "the controller listens only on loopback",
+          "passed": true
+        },
+        {
+          "label": "the page had no errors",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:26:03.635Z",
+      "finished": "2026-12-01T22:26:11.611Z",
+      "passed": true
+    },
+    {
+      "name": "after",
+      "conditions": [
+        {
+          "label": "no worker is active",
+          "passed": true
+        },
+        {
+          "label": "no session process is left",
+          "passed": true
+        }
+      ],
+      "details": {},
+      "started": "2026-12-01T22:26:11.634Z",
+      "finished": "2026-12-01T22:26:14.197Z",
+      "passed": true
+    }
+  ]
+}
