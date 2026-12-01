@@ -10,7 +10,7 @@ test('run links open exactly one run, and anything else is not found', async t =
   const { parseRunRoute, runPath } = await (await moduleLoader(t))('/src/runs/run-ui.ts');
   for (const id of ['run_e', 'a/b', 'a b', 'café ☕', '100%', '?x#y', '%2F', 'settings']) {
     assert.deepEqual(parseRunRoute(runPath(id)), { page: 'run', runId: id, tab: 'overview' }, id);
-    for (const tab of ['overview', 'settings', 'checkpoints', 'model']) {
+    for (const tab of ['overview', 'settings', 'checkpoints', 'model', 'output']) {
       assert.deepEqual(parseRunRoute(runPath(id, tab)), { page: 'run', runId: id, tab }, `${id} ${tab}`);
     }
   }
@@ -19,8 +19,8 @@ test('run links open exactly one run, and anything else is not found', async t =
   for (const hash of ['#/runs', '#/runs/']) assert.deepEqual(parseRunRoute(hash), { page: 'list' }, hash);
   for (const hash of [
     '#/runs/new', '#/runs/run_e/', '#/runs//run_e', '#/runs/%', '#/runs/%E0%A4%A', '#/runs/.', '#/runs/..', '#/runs/%2E%2E',
-    // Overview has no tab name, and training output arrives in a later change.
-    '#/runs/run_e/overview', '#/runs/run_e/output', '#/runs/run_e/Settings', '#/runs/run_e/settings/', '#/runs/run_e/model/x',
+    // Overview has no tab name.
+    '#/runs/run_e/overview', '#/runs/run_e/output/x', '#/runs/run_e/Settings', '#/runs/run_e/settings/', '#/runs/run_e/model/x',
     '#/runs/new/settings', '#/runs/%2E%2E/model', '#/runs/run_e/constructor', '#/runs/run_e/__proto__',
   ]) assert.deepEqual(parseRunRoute(hash), { page: 'not-found' }, hash);
   for (const hash of ['', '#/data', '#/data/import', '#/runsomething']) assert.equal(parseRunRoute(hash), null, hash);

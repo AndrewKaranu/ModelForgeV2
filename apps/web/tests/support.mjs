@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
@@ -31,4 +32,39 @@ export async function moduleLoader(t) {
   });
   t.after(() => server.close());
   return path => server.ssrLoadModule(path);
+}
+
+/** Run the watcher, but let the test decide when each wait ends. */
+export function watch(start) {
+  const updates = [];
+  const delays = [];
+  let wake = null;
+  let waiting = Promise.withResolvers();
+  const wait = (milliseconds, signal) => new Promise(resolve => {
+    delays.push(milliseconds);
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    wake = done;
+    signal.addEventListener('abort', done);
+    waiting.resolve();
+  });
+  const polling = start(update => updates.push(update), wait);
+  const idle = async () => {
+    await Promise.race([waiting.promise, delay(5000).then(() => { throw new Error('It never finished refreshing'); })]);
+    return updates.at(-1);
+  };
+  return {
+    polling, updates, delays, idle,
+    /** End the wait, then wait for the next refresh to finish. */
+    async next() {
+      await idle();
+      waiting = Promise.withResolvers();
+      wake();
+      return idle();
+    },
+    /** Expect another refresh, such as after `wake`. */
+    expect() { waiting = Promise.withResolvers(); },
+  };
 }

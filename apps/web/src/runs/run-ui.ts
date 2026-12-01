@@ -2,7 +2,7 @@ import type { JobRun, RunAttempt, RunEvent } from '../api/generated/runs';
 
 export type RunState = JobRun['state'];
 export type Tone = 'good' | 'active' | 'warning' | 'bad' | 'neutral';
-export const runTabs = ['overview', 'settings', 'checkpoints', 'model'] as const;
+export const runTabs = ['overview', 'settings', 'checkpoints', 'model', 'output'] as const;
 export type RunTab = typeof runTabs[number];
 export type RunRoute = { page: 'list' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
 
@@ -50,6 +50,10 @@ const states: Record<RunState, { label: string; tone: Tone }> = {
   cancelled: { label: 'Cancelled', tone: 'neutral' },
   interrupted: { label: 'Interrupted', tone: 'warning' },
 };
+
+export function isRunState(state: unknown): state is RunState {
+  return typeof state === 'string' && Object.hasOwn(states, state);
+}
 
 /** This uses only the saved state. The worker's connection must never change it. */
 export function stateStatus(state: RunState, kind: JobRun['kind']) {

@@ -27,6 +27,15 @@ test('settings show what was requested, what was used, and where it came from', 
   assert.equal(settingRows(runs.run_unreadable, undefined), null);
 });
 
+test('names that JavaScript objects already have are shown as they are', async t => {
+  const { reasonName, settingName, settingRows, settingValue } = await (await moduleLoader(t))('/src/runs/details.ts');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    assert.deepEqual([settingName(name), settingValue(name), reasonName(name)], [name, name, name]);
+    const attempt = { resolved_config: { resolutions: [{ field: name, requested: name, resolved: name, value: name, source: name }] } };
+    assert.equal(settingRows({}, attempt)[0].source, name);
+  }
+});
+
 test('checks say whether they passed, failed, are still running, never finished, or haven’t loaded', async t => {
   const { checkStatus, issues } = await (await moduleLoader(t))('/src/runs/details.ts');
   const g8 = gpuRun('g8');

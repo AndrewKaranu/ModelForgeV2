@@ -207,7 +207,8 @@ export function CheckpointsTab({ run, snapshot }: { run: JobRun; snapshot: RunSn
       <h2 id="checkpoints-heading">Checkpoints</h2>
       <Outdated snapshot={snapshot} part="checkpoints" />
       {run.kind === 'cpu_test' ? <p className="detail-note">CPU test runs don’t save checkpoints.</p>
-        : !rows.length ? <p className="detail-note">{snapshot.outdated.checkpoints ? '' : 'No checkpoints have been saved yet.'}</p>
+        : !rows.length ? <p className="detail-note">{snapshot.outdated.checkpoints ? ''
+          : snapshot.checkpointsLoaded ? 'No checkpoints have been saved yet.' : 'Loading checkpoints…'}</p>
         : (
           <>
             <p className="detail-note">Older checkpoints are removed to save space. Their history stays here.</p>

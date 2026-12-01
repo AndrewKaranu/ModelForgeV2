@@ -79,6 +79,21 @@ async function submit(api, key, request) {
   });
 }
 
+/** Import and save a small dataset, and return its reference. */
+async function publishDataset(api) {
+  const content = await readFile(join(root, 'runtimes/unsloth/fixtures/spike-validation.messages.jsonl'));
+  const body = new FormData();
+  body.set('file', new Blob([content]), 'train.jsonl');
+  body.set('format_hint', 'messages_jsonl');
+  const { import_id: importId } = await api('/datasets/imports', { method: 'POST', body });
+  await until(async () => (await api(`/datasets/imports/${importId}`)).state === 'ready', 'the import');
+  const { dataset_id, version_id } = await api(`/datasets/imports/${importId}/publish`, {
+    method: 'POST', body: JSON.stringify({ name: 'Training' }),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'publish' },
+  });
+  return api(`/datasets/${dataset_id}/versions/${version_id}/ref`);
+}
+
 /** Cancel or retry a run without the page. The controller needs the last event, and a run can add another first. */
 async function change(api, runId, action) {
   for (;;) {
@@ -109,6 +124,8 @@ async function allEvents(api, runId) {
 const summary = (page, name) => page.locator('.run-summary > div').filter({ has: page.getByText(name, { exact: true }) });
 const state = page => page.locator('.run-summary .run-badge');
 const titles = page => page.locator('.activity .activity-title').allTextContents();
+/** Wait until the run can be changed, once its history has been checked. `press` doesn't wait for this. */
+const controlsReady = page => page.locator('.run-controls-buttons > .button[aria-disabled="false"]').first().waitFor();
 const stage = (page, name) => page.locator('.stages li').filter({ hasText: name });
 
 /** Serve the shared example responses instead of the controller's runs. */
@@ -226,7 +243,7 @@ test('every example run shows its training state and worker separately, at every
   }
 
   // Pages that don't exist never show another run.
-  for (const path of ['new', 'run_e/output', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
+  for (const path of ['new', 'run_e/output/x', 'run_e/overview', '%E0%A4%A', '..', 'missing']) {
     await page.goto(`${origin}/#/runs/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
     assert.equal(await page.locator('.run-summary').count(), 0, path);
@@ -326,7 +343,7 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   await page.reload();
   await page.getByRole('heading', { name: 'Model' }).waitFor();
   assert.equal(page.url(), `${origin}/#/runs/${runId}/model`);
-  for (const path of ['output', 'overview', 'Model']) {
+  for (const path of ['outputs', 'overview', 'Model']) {
     await page.goto(`${origin}/#/runs/${runId}/${path}`);
     await page.getByRole('heading', { name: 'Not found' }).waitFor();
   }
@@ -539,17 +556,7 @@ test('training that continues without its controller is shown correctly', { time
   await writeFile(join(control, 'plan.json'), JSON.stringify({
     train: { steps: 6, save_every: 2, wait_at: 3, print: `${privateText}\n` },
   }));
-  const content = await readFile(join(root, 'runtimes/unsloth/fixtures/spike-validation.messages.jsonl'));
-  const body = new FormData();
-  body.set('file', new Blob([content]), 'train.jsonl');
-  body.set('format_hint', 'messages_jsonl');
-  const { import_id: importId } = await api('/datasets/imports', { method: 'POST', body });
-  await until(async () => (await api(`/datasets/imports/${importId}`)).state === 'ready', 'the import');
-  const { dataset_id, version_id } = await api(`/datasets/imports/${importId}/publish`, {
-    method: 'POST', body: JSON.stringify({ name: 'Training' }),
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'publish' },
-  });
-  const train_dataset = await api(`/datasets/${dataset_id}/versions/${version_id}/ref`);
+  const train_dataset = await publishDataset(api);
   const { run_id: runId, attempt_id: attemptId } = await submit(api, 'training', {
     kind: 'sft',
     sft: { schema_version: 1, method: 'sft_lora', recipe, train_dataset, output_label: '<b>Ticket helper</b>' },
@@ -629,5 +636,701 @@ test('training that continues without its controller is shown correctly', { time
   }
   assert.deepEqual(requests.filter(url => url.includes('/output')), []);
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  assert.deepEqual(errors, []);
+});
+
+test('cancelling needs confirmation, and keyboard users never lose their place', { timeout: 90000 }, async t => {
+  const { api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const page = await open(`#/runs/${runId}`);
+  const requests = [];
+  page.on('request', request => { if (request.method() === 'POST') requests.push(new URL(request.url()).pathname); });
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  await state(page).getByText('Running', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Retry run' }).count(), 0);
+
+  await controlsReady(page);
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('The test stops, and no result is saved.', { exact: false }).waitFor();
+  assert.equal(await focused(), 'Cancel this run?');
+  for (const close of [() => page.keyboard.press('Escape'), () => page.getByRole('button', { name: 'Keep run' }).press('Enter')]) {
+    if (!await page.getByRole('heading', { name: 'Cancel this run?' }).count()) await opener.press('Enter');
+    await close();
+    await page.getByRole('heading', { name: 'Cancel this run?' }).waitFor({ state: 'detached' });
+    assert.equal(await focused(), 'Cancel run');
+  }
+  assert.deepEqual([requests, (await api(`/runs/${runId}`)).state], [[], 'running']);
+
+  // Two quick presses send one request.
+  await opener.press('Enter');
+  const held = Promise.withResolvers();
+  await page.route('**/cancel', async route => {
+    await held.promise;
+    await route.continue();
+  });
+  const confirm = page.getByRole('button', { name: 'Yes, cancel run' });
+  await confirm.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.getByText('Cancelling the run…').waitFor();
+  // The request has been sent, so closing the panel can't keep the run.
+  assert.equal(await page.getByRole('button', { name: 'Keep run' }).count(), 0);
+  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+  assert.equal(await focused(), 'Yes, cancel run');
+  // Nothing is shown as cancelled until the controller says so.
+  assert.equal(await state(page).textContent(), 'Running');
+  held.resolve();
+  await state(page).getByText('Cancelled', { exact: true }).waitFor();
+  assert.deepEqual(requests, [`/api/runs/${runId}/cancel`]);
+  await page.getByRole('region', { name: 'Run controls' }).waitFor({ state: 'detached' });
+  // Its buttons are gone, so the focus moves to the run's name.
+  assert.equal(await focused(), 'CPU test run');
+  assert.equal((await api(`/runs/${runId}`)).state, 'cancelled');
+  assert.deepEqual(errors, []);
+});
+
+test('a retry whose reply is lost starts one attempt, and an old page can’t start another', { timeout: 90000 }, async t => {
+  const { server, api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const interrupt = async () => {
+    await until(async () => (await api(`/runs/${runId}`)).state === 'running', 'the run to start');
+    await server.stop('SIGKILL');
+    await server.start();
+    await until(async () => (await api(`/runs/${runId}`)).state === 'interrupted', 'the interruption');
+  };
+  await interrupt();
+  // Another tab has the same panel open, and won't load the run again until it's released.
+  const old = await open(`#/runs/${runId}`);
+  await old.getByRole('button', { name: 'Retry run' }).click();
+  await old.getByRole('button', { name: 'Start attempt 2 from the beginning' }).waitFor();
+  const waiting = Promise.withResolvers();
+  await old.route(`**/api/runs/${runId}`, async route => {
+    await waiting.promise;
+    await route.continue();
+  });
+  const page = await open(`#/runs/${runId}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('CPU test runs always start from the beginning.').waitFor();
+
+  // The controller saves the retry, but its reply never arrives.
+  let sent = 0;
+  await page.route('**/retry', async route => {
+    sent += 1;
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  await page.getByRole('button', { name: 'Start attempt 2 from the beginning' }).click();
+  await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
+  await page.getByRole('heading', { name: 'Retry this run' }).waitFor({ state: 'detached' });
+  // It doesn't claim to know who started attempt 2.
+  await page.locator('.run-controls [role=alert]').getByText(/^The reply to your retry was lost\. When last checked, the run was on attempt 2/).waitFor();
+  assert.equal(sent, 1);
+
+  // The other tab still shows attempt 1, but attempt 2 has been interrupted too. Only the controller can tell.
+  await interrupt();
+  const first = await api(`/runs/${runId}`);
+  const replies = [];
+  old.on('response', response => { if (response.request().method() === 'POST') replies.push(response.status()); });
+  await old.getByRole('button', { name: 'Start attempt 2 from the beginning' }).click();
+  await old.getByText('This run is on another attempt, so the request was not applied.').waitFor();
+  waiting.resolve();
+  await old.locator('.run-controls [role=alert]').getByText('This run is on another attempt, so the request was not applied.').waitFor();
+  assert.deepEqual(replies, [409]);
+  assert.equal((await api(`/runs/${runId}`)).attempt_id, first.attempt_id);
+  // The panel for the old attempt has closed. Its replacement is for the next one.
+  await old.getByRole('button', { name: 'Retry run' }).click();
+  await old.getByRole('button', { name: 'Start attempt 3 from the beginning' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+/** G8's saved data, just after its first attempt was interrupted. */
+function interruptedG8(data) {
+  const events = data.events.slice(0, 33);
+  const attempts = data.attempts.filter(attempt => attempt.number === 1);
+  const { attempt_id } = attempts[0];
+  return {
+    ...data, events, attempts,
+    checkpoints: data.checkpoints.filter(item => item.attempt_id === attempt_id)
+      .map(item => ({ ...item, available: true })).toSorted((a, b) => b.global_step - a.global_step),
+    run: {
+      ...data.run, attempt_id, attempt_number: 1, state: 'interrupted', error: events.at(-1).payload.error,
+      last_sequence: 33, artifact: null, worker_active: false,
+    },
+  };
+}
+
+test('one confirmation sends one request, even if a key is held or the mouse is clicked again', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  let posts = 0;
+  // The controller refuses each one straight away, so it's soon possible to try again.
+  await page.route('**/retry', route => {
+    posts += 1;
+    return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Retry run' });
+  const confirm = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
+  const refused = page.locator('.run-controls [role=alert]').getByText('Refused.');
+
+  // Screen readers need the empty region to exist before its first update.
+  await controlsReady(page);
+  const progress = page.locator('.run-controls').getByRole('status');
+  assert.deepEqual([await progress.count(), await progress.textContent()], [1, '']);
+
+  for (const press of [
+    async () => {
+      await confirm.focus();
+      for (let repeat = 0; repeat < 20; repeat += 1) {
+        await page.keyboard.down('Enter');
+        await delay(50);
+      }
+      await page.keyboard.up('Enter');
+    },
+    async () => {
+      const box = await confirm.boundingBox();
+      for (let click = 0; click < 5; click += 1) {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await delay(150);
+      }
+    },
+  ]) {
+    posts = 0;
+    await opener.press('Enter');
+    await confirm.waitFor();
+    await press();
+    await refused.waitFor();
+    assert.equal(posts, 1);
+    // Trying again needs a new decision.
+    await confirm.waitFor({ state: 'detached' });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a replaced history closes a retry that was chosen from the old one', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  // Attempt 2 was interrupted before it trained, but not because of its checkpoint.
+  const { saved } = await serveSaved(page, 'g8', data => {
+    const first = interruptedG8(data);
+    const attempts = data.attempts.filter(attempt => attempt.number <= 2);
+    const { attempt_id } = attempts.find(attempt => attempt.number === 2);
+    const events = structuredClone(data.events.slice(0, 36));
+    events.at(-1).payload.error = { code: 'worker_disconnected', message: 'Stopped.', retryable: true };
+    return { ...first, attempts, events, run: { ...first.run, attempt_id, attempt_number: 2, error: events.at(-1).payload.error, last_sequence: 36 } };
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  const confirm = page.getByRole('button', { name: 'Start attempt 3 from step 20' });
+  await confirm.waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'false');
+
+  // A restored history has the same attempt and number of events, but that checkpoint was refused.
+  const error = { code: 'checkpoint_invalid', message: 'This checkpoint is damaged.', retryable: true };
+  saved.events.at(-1).payload.error = error;
+  Object.assign(saved.run, { error, updated_at: '2026-11-30T12:00:00Z' });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByText(error.message, { exact: true }).first().waitFor();
+  await page.getByText(/may be out of date/).first().waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('radio', { checked: true }).count(), 0);
+  assert.equal(await confirm.count(), 0);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('Attempt 2 couldn’t start from the step 20 checkpoint. Choose where to start.').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a click never confirms something different from what the panel said when it started', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const queued = data => ({
+    ...interruptedG8(data), events: data.events.slice(0, 1),
+    run: { ...interruptedG8(data).run, state: 'queued', error: null, last_sequence: 1, worker: null },
+  });
+  const { saved } = await serveSaved(page, 'g8', queued);
+  let posts = 0;
+  page.on('request', request => { if (request.method() === 'POST') posts += 1; });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  await opener.click();
+  await page.getByText('This attempt won’t start.', { exact: false }).waitFor();
+  const box = await page.getByRole('button', { name: 'Yes, cancel run' }).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  // The run starts while the button is held down.
+  const started = JSON.parse(await readFile(join(root, 'docs/tasks/evidence/mf-006b/runs/g8.events.jsonl'), 'utf8').then(text => text.split('\n')[1]));
+  saved.events.push(started);
+  Object.assign(saved.run, { state: 'validating', last_sequence: 2, updated_at: '2026-11-30T12:00:00Z' });
+  await state(page).getByText('Running checks', { exact: true }).waitFor();
+  await page.mouse.up();
+  await delay(500);
+  assert.equal(posts, 0);
+  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
+  // Opening it again says what would happen now.
+  await opener.click();
+  await page.getByText('Training stops, and no model is saved.', { exact: false }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('closing the panel during a cancel doesn’t lose the keyboard’s place', { timeout: 60000 }, async t => {
+  const { api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  const page = await open(`#/runs/${runId}`, { width: 375, height: 800 });
+  const held = Promise.withResolvers();
+  await page.route('**/cancel', async route => {
+    await held.promise;
+    await route.continue();
+  });
+  await controlsReady(page);
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Yes, cancel run' }).press('Enter');
+  await page.getByText('Cancelling the run…').waitFor();
+  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  assert.equal(await focused(), 'Cancel run');
+  // Another panel can't be opened until it finishes, and page updates don't move the focus.
+  await page.keyboard.press('Enter');
+  await page.getByText(/CPU test step \d+ of 200/).first().waitFor();
+  const steps = await page.locator('.activity > li').count();
+  await until(async () => await page.locator('.activity > li').count() > steps, 'the page to update');
+  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
+  assert.equal(await focused(), 'Cancel run');
+  held.resolve();
+  await state(page).getByText('Cancelled', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await focused(), 'CPU test run');
+  assert.deepEqual(errors, []);
+});
+
+test('a press only confirms what the button said and allowed when the press started', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  for (const way of ['Space', 'mouse', 'Space with Shift', 'Space with Enter', 'mouse with another pointer']) {
+    const page = await open();
+    const { saved } = await serveSaved(page, 'g8', interruptedG8);
+    let posts = 0;
+    await page.route('**/retry', route => {
+      posts += 1;
+      return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+    });
+    const held = Promise.withResolvers();
+    await page.route('**/checkpoints*', async route => {
+      await held.promise;
+      await route.fallback();
+    });
+    await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+    await page.getByRole('button', { name: 'Retry run' }).click();
+    const loading = page.getByRole('button', { name: 'Start attempt 2', exact: true });
+    assert.equal(await loading.getAttribute('aria-disabled'), 'true');
+    if (way.startsWith('Space')) {
+      await loading.focus();
+      await page.keyboard.down('Space');
+      // Pressing another key doesn't end this press.
+      if (way !== 'Space') await page.keyboard.press(way.slice('Space with '.length));
+      await delay(50);
+    } else {
+      const box = await loading.boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.down();
+      // Neither does another pointer.
+      if (way !== 'mouse') {
+        await page.locator('body').dispatchEvent('pointerup', { pointerId: 99, pointerType: 'touch' });
+        await page.locator('body').dispatchEvent('pointercancel', { pointerId: 99, pointerType: 'touch' });
+      }
+    }
+    // The button becomes available, and says something else, during the press.
+    held.resolve();
+    const ready = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
+    await ready.waitFor();
+    if (way.startsWith('Space')) await page.keyboard.up('Space');
+    else {
+      // The panel has grown, so follow the button.
+      const box = await ready.boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.up();
+    }
+    await delay(500);
+    assert.equal(posts, 0, way);
+    // A new press works, and so does a click without one, as from a screen reader.
+    if (way.startsWith('Space')) await ready.press('Space');
+    else await ready.evaluate(button => button.click());
+    await page.getByText('Refused.', { exact: true }).waitFor();
+    assert.equal(posts, 1, way);
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a press only confirms the checkpoint that was chosen when it started, even if two are from the same step', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', data => {
+    const first = interruptedG8(data);
+    const copy = { ...first.checkpoints[0], checkpoint_id: 'same-step' };
+    return { ...first, checkpoints: [first.checkpoints[0], copy] };
+  });
+  const posts = [];
+  await page.route('**/retry', route => {
+    posts.push(route.request().postDataJSON().checkpoint_id);
+    return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  const confirm = page.getByRole('button', { name: 'Start attempt 2 from step 20' });
+  await confirm.waitFor();
+  const box = await confirm.boundingBox();
+  await page.mouse.move(box.x + 10, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.getByRole('radio').nth(1).evaluate(radio => radio.click());
+  assert.equal(await page.getByRole('radio').nth(1).isChecked(), true);
+  // The button still says the same thing.
+  await confirm.waitFor();
+  await page.mouse.up();
+  await delay(300);
+  assert.deepEqual(posts, []);
+  // A new press confirms the new choice.
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.getByText('Refused.', { exact: true }).waitFor();
+  assert.deepEqual(posts, ['same-step']);
+
+  for (const way of ['a click without a pointer ID', 'a key pressed again as soon as it’s released']) {
+    await page.getByRole('button', { name: 'Retry run' }).click();
+    await confirm.waitFor();
+    const click = await confirm.evaluateHandle((button, isPointer) => {
+      if (isPointer) {
+        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 5, pointerType: 'touch' }));
+        // Some browsers send this instead of a PointerEvent.
+        return () => button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      }
+      for (const type of ['keydown', 'keyup', 'keydown']) {
+        button.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: ' ', code: 'Space' }));
+      }
+      return () => button.click();
+    }, way.includes('pointer'));
+    await delay(50);
+    await page.getByRole('radio').nth(1).check();
+    await click.evaluate(send => send());
+    await delay(300);
+    assert.deepEqual(posts, ['same-step'], way);
+    await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).click();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a press that’s abandoned never stops the next click, such as from a screen reader', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  for (const way of ['mouse', 'mouse, then a click with a pointer type', 'cancelled touch', 'Space']) {
+    const page = await open();
+    const { saved } = await serveSaved(page, 'g8', interruptedG8);
+    const posts = [];
+    await page.route('**/retry', route => {
+      posts.push(route.request().postDataJSON().start_from);
+      return route.fulfill({ status: 404, json: { code: 'checkpoint_not_found', message: 'Refused.', issues: [], total_issues: 0 } });
+    });
+    await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+    await page.getByRole('button', { name: 'Retry run' }).click();
+    const confirm = page.getByRole('button', { name: /^Start attempt 2 from/ });
+    await confirm.waitFor();
+    if (way.startsWith('mouse')) {
+      const box = await confirm.boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(1, 1);
+      await page.mouse.up();
+    } else if (way === 'cancelled touch') {
+      await confirm.dispatchEvent('pointerdown', { pointerId: 9, pointerType: 'touch' });
+      await confirm.dispatchEvent('pointercancel', { pointerId: 9, pointerType: 'touch' });
+    } else {
+      await confirm.focus();
+      await page.keyboard.down('Space');
+      await page.getByRole('radio').first().focus();
+      await page.keyboard.up('Space');
+    }
+    await delay(100);
+    assert.deepEqual(posts, [], way);
+    await page.getByRole('radio', { name: /^The beginning/ }).check();
+    await confirm.evaluate((button, pointer) => button.dispatchEvent(new PointerEvent('click', {
+      bubbles: true, cancelable: true, ...pointer,
+    })), way === 'mouse' || way === 'Space' ? {} : { detail: 1, pointerType: 'mouse' });
+    await page.getByText('Refused.', { exact: true }).waitFor({ timeout: 5000 });
+    assert.deepEqual(posts, ['beginning'], way);
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('if the run goes missing or comes back, keyboard users keep their place', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  let missing = false;
+  await page.route(`**/api/runs/${saved.run.run_id}`, route => (missing
+    ? route.fulfill({ status: 404, json: { code: 'run_not_found', message: 'Missing.', issues: [], total_issues: 0 } })
+    : route.fallback()));
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await controlsReady(page);
+  // Loading the page doesn't move the focus.
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  for (const place of ['opener', 'confirm']) {
+    if (place === 'confirm') {
+      await opener.click();
+      await page.getByRole('button', { name: 'Yes, cancel run' }).focus();
+    } else await opener.focus();
+    missing = true;
+    await refresh();
+    await page.getByRole('heading', { name: 'Not found' }).waitFor();
+    await until(async () => await focused() === 'Not found', `the focus to move from the ${place}`);
+    missing = false;
+    await refresh();
+    await page.locator('.run-heading h1').waitFor();
+    const name = await page.locator('.run-heading h1').textContent();
+    await until(async () => await focused() === name, 'the focus to move back');
+    await controlsReady(page);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('training can be cancelled from the page after its latest measurement', { timeout: 120000 }, async t => {
+  const { control, api, open, errors } = await start(t, { training: true });
+  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 6, save_every: 4, wait_at: 3 } }));
+  const { run_id: runId } = await submit(api, 'training', {
+    kind: 'sft', sft: { schema_version: 1, method: 'sft_lora', recipe, train_dataset: await publishDataset(api) },
+  });
+  await until(() => existsSync(join(control, 'step.waiting')), 'training to reach step 3', 40);
+  await until(async () => (await allEvents(api, runId)).at(-1).payload.type === 'metric', 'a measurement');
+  const page = await open(`#/runs/${runId}`);
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.postDataJSON()); });
+  await controlsReady(page);
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, cancel run' }).click();
+  await state(page).getByText('Cancelled', { exact: true }).waitFor();
+  // The browser writes some of its numbers differently, and the controller still accepts them.
+  assert.deepEqual(posts.map(({ expected_event: event }) => event.payload.type), ['metric']);
+  assert.equal((await api(`/runs/${runId}`)).state, 'cancelled');
+  assert.deepEqual(errors, []);
+});
+
+test('no panel opens until the run’s activity has loaded', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  const held = Promise.withResolvers();
+  await page.route('**/events*', async route => {
+    await held.promise;
+    await route.fallback();
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  const opener = page.getByRole('button', { name: 'Cancel run', exact: true });
+  // An ordinary click would wait until the button is enabled.
+  await opener.click({ force: true });
+  await page.getByText('You can cancel or retry this run once its activity has loaded.').waitFor();
+  assert.deepEqual([await opener.getAttribute('aria-disabled'), await page.locator('.control-panel').count()], ['true', 0]);
+  held.resolve();
+  await controlsReady(page);
+  await opener.click();
+  await page.getByRole('heading', { name: 'Cancel this run?' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an old cancel panel never stops an attempt that it didn’t show', { timeout: 90000 }, async t => {
+  const { server, api, open, errors } = await start(t);
+  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
+  await until(async () => (await api(`/runs/${runId}`)).state === 'running', 'the run to start');
+  await server.stop('SIGKILL');
+  await server.start();
+  await until(async () => (await api(`/runs/${runId}`)).state === 'interrupted', 'the interruption');
+  const page = await open(`#/runs/${runId}`);
+  await page.getByRole('button', { name: 'Cancel run', exact: true }).click();
+  await page.getByText('You won’t be able to retry it.', { exact: false }).waitFor();
+  const replies = [];
+  page.on('response', response => { if (response.request().method() === 'POST') replies.push(response.status()); });
+  // This page refreshes every 10 seconds, so it's still showing attempt 1.
+  await change(api, runId, 'retry');
+  await page.getByRole('button', { name: 'Yes, cancel run' }).click();
+  await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor();
+  await page.getByText('This run is on another attempt, so the request was not applied.').waitFor();
+  assert.deepEqual(replies, [409]);
+  assert.notEqual((await api(`/runs/${runId}`)).state, 'cancelled');
+  assert.deepEqual(errors, []);
+});
+
+test('leaving the page removes the output before the browser can keep a copy of the page', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', interruptedG8);
+  // Count the page's own requests, so that none can be missed.
+  let requests = 0;
+  page.on('request', request => { if (request.url().includes('/output')) requests += 1; });
+  await page.route('**/output*', route => {
+    const { attempt_id, run_id } = saved.run;
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset') ?? 0);
+    const next_offset = Buffer.byteLength(privateText);
+    return route.fulfill({ json: { run_id, attempt_id, offset, next_offset, text: offset ? '' : privateText, complete: false } });
+  });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}/output`);
+  const show = page.getByRole('button', { name: 'Show training output' });
+  await show.click();
+  await page.locator('.output-text').getByText(privateText).waitFor();
+  // The browser can freeze the page as soon as this event finishes. A later update would be too late.
+  const left = await page.evaluate(text => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    return document.body.textContent.includes(text);
+  }, privateText);
+  assert.equal(left, false);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await delay(300);
+  await show.waitFor();
+  assert.equal(requests, 1);
+  assert(!(await page.content()).includes(privateText));
+  assert.deepEqual(errors, []);
+});
+
+test('a chosen start is never replaced, and can’t be confirmed while the details are loading', { timeout: 60000 }, async t => {
+  const { origin, open, errors } = await start(t);
+  const page = await open();
+  const { saved } = await serveSaved(page, 'g8', data => ({ ...interruptedG8(data), run: { ...interruptedG8(data).run, worker_active: true } }));
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.postDataJSON()); });
+  await page.goto(`${origin}/#/runs/${saved.run.run_id}`);
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  const confirm = page.getByRole('button', { name: /^Start attempt 2/ });
+  await page.getByRole('button', { name: 'Start attempt 2 from step 20' }).waitFor();
+
+  // The worker stops, which reloads the checkpoints. The newest one's files have been removed.
+  const held = Promise.withResolvers();
+  await page.route('**/checkpoints*', async route => {
+    await held.promise;
+    await route.fallback();
+  });
+  saved.checkpoints[0].available = false;
+  saved.run.worker_active = false;
+  await page.getByText('Loading the latest attempts and checkpoints…').waitFor();
+  assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+  await confirm.press('Enter');
+  held.resolve();
+  await page.getByText('The checkpoint you chose is no longer available. Choose where to start.').waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [false, false]);
+  assert.deepEqual([await confirm.textContent(), await confirm.getAttribute('aria-disabled')], ['Start attempt 2', 'true']);
+  await confirm.press('Enter');
+  await delay(200);
+  assert.deepEqual(posts, []);
+  assert.deepEqual(errors, []);
+});
+
+test('a training run retries from the exact checkpoint chosen, and its output stays private until opened', { timeout: 150000 }, async t => {
+  const { origin, data, control, server, api, open, errors } = await start(t, { training: true });
+  const plan = train => writeFile(join(control, 'plan.json'), JSON.stringify({ train }));
+  await plan({ steps: 6, save_every: 2, kill_at: 5, print: `${privateText}-1 \u001b[31m<b>red</b>\u001b[0m\r\n` });
+  const { run_id: runId, attempt_id: firstId } = await submit(api, 'training', {
+    kind: 'sft', sft: { schema_version: 1, method: 'sft_lora', recipe, train_dataset: await publishDataset(api) },
+  });
+  const stopped = async () => until(async () => {
+    const run = await api(`/runs/${runId}`);
+    return run.state === 'interrupted' && !run.worker_active;
+  }, 'the interruption', 40);
+  await stopped();
+  const { checkpoints } = await api(`/runs/${runId}/checkpoints`);
+  assert.deepEqual(checkpoints.map(checkpoint => checkpoint.global_step), [4, 2]);
+
+  // Damage the newest checkpoint, as in G8.
+  const page = await open(`#/runs/${runId}/output`);
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), request.url(), request.postData()]));
+  const outputRequests = () => requests.filter(([, url]) => url.includes('/output'));
+  const posts = () => requests.filter(([method]) => method === 'POST').map(([, url, body]) => [new URL(url).pathname, JSON.parse(body)]);
+  const weights = join(data, 'checkpoints', checkpoints[0].checkpoint_id, 'adapter_model.safetensors');
+  assert(existsSync(weights), weights);
+  await rm(weights);
+  await writeFile(weights, 'damaged');
+
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByRole('radio', { name: /^Step 4 \(suggested\)/ }).waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [true, false, false]);
+  await page.getByRole('button', { name: 'Start attempt 2 from step 4' }).click();
+  await page.getByText('This checkpoint is missing or damaged.', { exact: false }).first().waitFor({ timeout: 20000 });
+  await stopped();
+
+  // Nothing is chosen for the user now, and the damaged checkpoint is marked.
+  await page.getByRole('button', { name: 'Retry run' }).click();
+  await page.getByText('Attempt 2 couldn’t start from the step 4 checkpoint. Choose where to start.').waitFor();
+  assert.deepEqual(await page.getByRole('radio').evaluateAll(items => items.map(item => item.checked)), [false, false, false]);
+  await page.getByText('Attempt 2 couldn’t start from this checkpoint', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Start attempt 3', exact: true }).getAttribute('aria-disabled'), 'true');
+  for (const width of [768, 375, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${width}px`);
+  }
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await plan({ steps: 6, save_every: 2, wait_at: 5, print: `${privateText}-3 first line\n` });
+  await page.getByRole('radio', { name: /^Step 2/ }).check();
+  await page.getByRole('button', { name: 'Start attempt 3 from step 2' }).click();
+  await until(() => existsSync(join(control, 'step.waiting')), 'attempt 3 to reach step 5');
+  const { attempts } = await api(`/runs/${runId}/attempts`);
+  // Each one names the attempt that was shown, and the event that interrupted it.
+  const interruptions = (await allEvents(api, runId)).filter(event => event.payload.to_state === 'interrupted');
+  assert.deepEqual(posts(), [0, 1].map(index => [`/api/runs/${runId}/retry`, {
+    start_from: 'checkpoint', checkpoint_id: checkpoints[index].checkpoint_id,
+    expected_attempt_id: attempts[2 - index].attempt_id, expected_event: interruptions[index],
+  }]));
+  assert.deepEqual(attempts.map(attempt => attempt.start_checkpoint_id), [checkpoints[1].checkpoint_id, checkpoints[0].checkpoint_id, null]);
+
+  // Output starts hidden, and each attempt is opened separately.
+  await page.getByRole('heading', { name: 'Training output Attempt 3' }).waitFor();
+  const box = page.locator('.output-text');
+  const show = page.getByRole('button', { name: 'Show training output' });
+  await show.waitFor();
+  assert.deepEqual([outputRequests(), await box.count()], [[], 0]);
+  await show.click();
+  await box.getByText(`${privateText}-3 first line`).waitFor();
+  await page.getByText('New output appears here automatically.').waitFor();
+
+  // It continues after a controller restart, without repeating anything.
+  await server.stop('SIGKILL');
+  await page.locator('.detail-panel').getByText(/Could not reach the local controller.*Showing output loaded/).waitFor({ timeout: 15000 });
+  assert((await box.textContent()).includes(`${privateText}-3`));
+  await server.start();
+  await writeFile(join(control, 'continue'), '');
+  await page.getByText('This attempt’s output is complete.').waitFor({ timeout: 30000 });
+  const saved = await api(`/runs/${runId}/attempts/${attempts[0].attempt_id}/output`);
+  assert.deepEqual([await box.textContent(), saved.complete], [saved.text, true]);
+  await state(page).getByText('Succeeded', { exact: true }).waitFor();
+
+  // Choosing another attempt, hiding it, or changing tabs removes it.
+  await page.locator('.attempts button').filter({ hasText: 'Attempt 1' }).click();
+  await show.waitFor();
+  assert(!(await page.content()).includes(privateText));
+  await show.click();
+  await box.getByText(`${privateText}-1 <b>red</b>`).waitFor();
+  assert.equal(await box.textContent(), `${privateText}-1 <b>red</b>\n`);
+  assert.equal(await box.locator('b').count(), 0);
+  await page.getByRole('button', { name: 'Hide training output' }).click();
+  assert(!(await page.content()).includes(privateText));
+  await show.click();
+  await box.waitFor();
+  const tabs = page.getByRole('navigation', { name: 'Run details' });
+  await tabs.getByRole('link', { name: 'Settings' }).click();
+  // The link changes the address first, so wait for the tab itself.
+  await page.getByRole('heading', { name: /^Settings/ }).waitFor();
+  assert(!(await page.content()).includes(privateText));
+  await tabs.getByRole('link', { name: 'Output' }).click();
+  await show.waitFor();
+  assert(!(await page.content()).includes(privateText));
+
+  // Attempt 2 never started a worker, so it has no output. Output is only requested for the attempts that were opened.
+  await page.locator('.attempts button').filter({ hasText: 'Attempt 2' }).click();
+  await show.click();
+  await page.getByText('This attempt doesn’t have any training output.').waitFor();
+  assert.deepEqual([...new Set(outputRequests().map(([, url]) => new URL(url).pathname.split('/')[5]))],
+    [attempts[0].attempt_id, firstId, attempts[1].attempt_id]);
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  assert(!page.url().includes(privateText) && page.url().startsWith(origin));
   assert.deepEqual(errors, []);
 });

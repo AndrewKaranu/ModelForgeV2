@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import type { JobRun } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { wakeOnReturn } from '../polling';
@@ -84,12 +85,12 @@ function RunItem({ run, outdated }: { run: JobRun; outdated: boolean }) {
   );
 }
 
-export function RunNotFound({ message }: { message: string }) {
+export function RunNotFound({ message, heading }: { message: string; heading?: RefObject<HTMLHeadingElement | null> }) {
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
       <section className="panel empty-state">
-        <h1>Not found</h1>
+        <h1 ref={heading} tabIndex={-1}>Not found</h1>
         <p>{message}</p>
         <a className="button button-secondary" href={runsPath}>View all runs</a>
       </section>
