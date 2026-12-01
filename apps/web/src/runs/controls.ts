@@ -14,7 +14,7 @@ export function cancelEffect(run: JobRun) {
   switch (run.state) {
     case 'queued': return 'This attempt won’t start.';
     case 'interrupted': return 'You won’t be able to retry it.';
-    default: return run.kind === 'sft' ? 'Training stops, and no model is saved.' : 'The test stops, and no result is saved.';
+    default: return run.kind === 'eval' ? 'Evaluation stops, and no report is saved.' : run.kind === 'sft' ? 'Training stops, and no model is saved.' : 'The test stops, and no result is saved.';
   }
 }
 
@@ -103,7 +103,7 @@ export function startOptions(
   run: JobRun, attempts: RunAttempt[], checkpoints: RunCheckpoint[], events: RunEvent[],
 ): StartOptions {
   const start: StartOption = { id: beginning, step: 0, attempt: null, savedAt: null, refusedBy: null };
-  if (run.kind === 'cpu_test') return { options: [start], suggested: beginning, reason: null };
+  if (run.kind !== 'sft') return { options: [start], suggested: beginning, reason: null };
 
   const numbers = new Map(attempts.map(attempt => [attempt.attempt_id, attempt.number]));
   const refused = refusals(attempts, events);

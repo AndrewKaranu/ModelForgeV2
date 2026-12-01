@@ -264,7 +264,8 @@ export function RetryPanel({ run, snapshot, busy, blocked: notReady, onConfirm, 
     >
       <p>This starts a new attempt in the same run, with the same request. Earlier attempts stay in its history.</p>
       {run.worker_active && <p>The previous worker is still stopping. The new attempt waits until it has stopped.</p>}
-      {run.kind === 'cpu_test' ? <p>CPU test runs always start from the beginning.</p> : chosen !== undefined && (
+      {run.kind === 'cpu_test' ? <p>CPU test runs always start from the beginning.</p>
+        : run.kind === 'eval' ? <p>Evaluation restarts from the first case.</p> : chosen !== undefined && (
         <>
           <fieldset className="start-options" disabled={busy}>
             <legend>Start from</legend>

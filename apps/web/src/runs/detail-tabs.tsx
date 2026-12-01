@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { JobRun, ResolvedSftConfig, RunAttempt, RuntimeFingerprint } from '../api/generated/runs';
+import { evaluationPath } from '../evaluation/evaluation-data';
+import { runPath } from './run-ui';
 import { versionPath } from '../data/dataset-ui';
 import { checkpointRows, checkStatus, fieldPath, fileSize, issues, memory, reasonName, settingRows, splitName } from './details';
 import { formatValue } from './loss-chart';
@@ -46,7 +48,18 @@ export function SettingsTab({ run, snapshot, attemptId, number, attempt }: {
   return (
     <>
       <Checks run={run} snapshot={snapshot} attemptId={attemptId} number={number} />
-      <Settings run={run} snapshot={snapshot} attempt={attempt} number={number} />
+      {run.request?.kind === 'eval' ? (
+        <section className="panel detail-panel">
+          <h2>Requested evaluation settings</h2>
+          <Facts items={[
+            ['Suite', <DatasetLink dataset={run.request.suite} />],
+            ['Target', run.request.target.kind === 'base'
+              ? <>{run.request.target.recipe.recipe_id} · Version {run.request.target.recipe.recipe_version}</>
+              : <a href={runPath(run.request.target.run_id, 'model')}>Saved adapter · <code>{run.request.target.run_id}</code></a>],
+            ['Maximum reply tokens', run.request.max_new_tokens ?? 256],
+          ]} />
+        </section>
+      ) : <Settings run={run} snapshot={snapshot} attempt={attempt} number={number} />}
     </>
   );
 }
@@ -70,7 +83,7 @@ function Checks({ run, snapshot, attemptId, number }: { run: JobRun; snapshot: R
       <>
         {snapshot.outdated.reports && <p className="notice">{snapshot.outdated.reports.message} These results may be out of date.</p>}
         <p className="detail-note">
-          {check.status === 'passed' ? 'The checks passed.' : 'The checks found problems, so training didn’t start.'}
+          {check.status === 'passed' ? 'The checks passed.' : run.kind === 'eval' ? 'The checks found problems, so evaluation didn’t start.' : 'The checks found problems, so training didn’t start.'}
           {' '}Finished <Time at={check.report.created_at} />.
         </p>
         {worker.length > 0 && (
@@ -256,8 +269,6 @@ export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot
         ]} />
       </>
     );
-  } else if (artifact.kind === 'eval_report') {
-    body = <p className="detail-note">This result is an evaluation report.</p>;
   } else {
     const { metrics, verification, resolved_config: config } = artifact;
     body = (
@@ -279,6 +290,7 @@ export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot
           ['Settings fingerprint', <Hash value={config.config_sha256} />],
           ['Runtime', <code>{artifact.runtime.runtime_id}</code>],
         ]} />
+        {run.state === 'succeeded' && <a className="button button-primary" href={evaluationPath(run.run_id)}>Evaluate this adapter</a>}
         <h3 className="detail-subheading">Reload check</h3>
         <p className="detail-note">
           Passed <Time at={verification.verified_at} />. The saved files loaded cleanly and generated text. This shows the

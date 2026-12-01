@@ -1,6 +1,6 @@
 # MF-004a Compare the exact base model with a tuned adapter
 
-Status: PR 1 merged. PR 2 adds the evaluation execution and comparison API. The web workflow and GPU verification follow.
+Status: PRs 1 and 2 merged. PR 3 adds the browser evaluation workflow. GPU acceptance is pending.
 
 - Owner: Codex. Reviewer: Claude Code.
 - Milestone: first complete experiment.
@@ -8,6 +8,7 @@ Status: PR 1 merged. PR 2 adds the evaluation execution and comparison API. The 
 - Issue: [ModelForgeV2 #15](https://github.com/AndrewKaranu/ModelForgeV2/issues/15).
 - PR 1 base: `c25f976`, the merge of [PR #54](https://github.com/AndrewKaranu/ModelForgeV2/pull/54). Branch: `mf-004a-evaluation-contracts`.
 - PR 2 base: `696f961`, the merge of [PR #55](https://github.com/AndrewKaranu/ModelForgeV2/pull/55). Branch: `mf-004a-evaluation-jobs`.
+- PR 3 base: `54cfc02`, the merge of [PR #56](https://github.com/AndrewKaranu/ModelForgeV2/pull/56). Branch: `mf-004a-evaluation-web`.
 
 ## Outcome
 
@@ -30,6 +31,12 @@ Compare the committed adapter with the exact base revision on a pinned, held-out
 - `GET /api/runs/{run_id}/artifact` returns the saved report. `GET /api/evaluations/compare?base=…&tuned=…` compares saved reports and returns reasons if the pair is incompatible. The web browser can use these routes in PR 3.
 - Andrew approved the shared Unsloth loader split. It preserves the training call signature and changes the trainer fingerprint. Checkpoints saved before this change are incompatible with the new trainer. GPU verification will retrain before checking the evaluation workflow.
 
+## PR 3 browser workflow
+
+- [Start an evaluation](../../apps/web/src/evaluation/start-evaluation.tsx) lets the user pick any saved suite version and either a base recipe or a completed training run. The Model tab preselects its adapter. The browser stores the request and idempotency key for a lost submission response, and sends both again unchanged. The browser flags the adapter’s training and validation versions and the controller checks the actual pinned versions.
+- [Results](../../apps/web/src/evaluation/results.tsx) show scores, denominators, failure counts, and the protocol. Opening a case fetches its prompt and expected answer from the exact saved suite. The output is plain text. Evaluation reports load on Results, with no prompts or outputs in browser storage or routes.
+- [Comparison](../../apps/web/src/evaluation/comparison-page.tsx) offers baselines approved by the same comparison API that supplies the metrics and row changes. It shows only incompatibility reasons for a refused comparison. Improved and regressed cases open with the same input and both completions.
+
 ## Acceptance evidence
 
 - [Known-case tests](../../tests/test_evaluation.py) cover scoring, invalid syntax, numeric and nested type differences, tool order, truncation, failed cases, fingerprint sensitivity, exact suite coverage, comparison refusals, and evaluation-only progress.
@@ -39,11 +46,13 @@ Compare the committed adapter with the exact base revision on a pinned, held-out
 
 PR 1 passed 477 Python tests, 121 Node tests, TypeScript, the production build, and repeatable schema and fixture generation on macOS. Local Chromium could not launch because macOS denied its process bootstrap. The Linux workflow provides browser verification.
 
-PR 2 passed 487 Python tests and 121 Node tests, plus TypeScript, the production build, and repeatable schema, client, and fixture generation. The CPU stand-in exercises the shared queue, controller restart, retry, cancellation, report publication, and base-to-adapter comparison. Browser and real-model verification are still pending.
+PR 2 passed 487 Python tests and 121 Node tests, plus TypeScript, the production build, and repeatable schema, client, and fixture generation. The CPU stand-in exercises the shared queue, controller restart, retry, cancellation, report publication, and base-to-adapter comparison. Both GitHub verification checks passed on the review-fix commit.
+
+PR 3 passed 489 Python tests, 127 Node tests, TypeScript, the production build, and repeatable API and fixture generation. With CPU stand-ins, the in-app browser showed 31/32 for the base and 32/32 for the adapter, one improved case, and no scores for an incompatible comparison. It also blocked use of the adapter’s training split. The macOS sandbox blocked headless Chromium, so the automated browser test still needs Linux CI.
 
 ## Next review and implementation
 
-Claude Code reviews the job and worker integration before PR 3 adds the web flow. The GPU session must verify PR 3's final code.
+Claude Code reviews the web flow. The separately approved GPU session must verify PR 3’s final code before merge.
 
 ### E3 validation diagnostic
 

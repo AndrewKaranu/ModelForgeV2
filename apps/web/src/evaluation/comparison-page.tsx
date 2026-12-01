@@ -1,0 +1,132 @@
+import { useEffect, useState } from 'react';
+import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
+import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../api/generated/runs';
+import type { Client as RunClient } from '../api/generated/runs/client';
+import { runPath, runsPath } from '../runs/run-ui';
+import { comparison, kindNames, loadReport } from './evaluation-data';
+import { CaseInput, CaseInputStatus, CaseOutput, useSuiteRows } from './results';
+
+type ComparisonProps = { client: DatasetClient; runClient: RunClient; base: string; tuned: string };
+
+export function ComparisonPage({ client, runClient, base, tuned }: ComparisonProps) {
+  const [answer, setAnswer] = useState<CompareEvaluationsResponse | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setFailed(false);
+    void comparison(runClient, base, tuned, signal).then(value => {
+      if (!signal.aborted) setAnswer(value);
+    }).catch(() => { if (!signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [runClient, base, tuned, reload]);
+
+  return (
+    <>
+      <a className="back-link" href={runsPath}>← Runs</a>
+      <div className="page-heading"><div><h1>Compare evaluations</h1><p>See which held-out cases changed after training.</p></div></div>
+      <section className="panel detail-panel evaluation-panel">
+        <div className="evaluation-run-links">
+          <a href={runPath(base, 'results')}>Base results · <code title={base}>{base.slice(0, 8)}</code></a>
+          <a href={runPath(tuned, 'results')}>Tuned results · <code title={tuned}>{tuned.slice(0, 8)}</code></a>
+        </div>
+        {failed ? <p role="alert">The comparison couldn’t be loaded.
+          {' '}<button className="text-button" onClick={() => setReload(reload + 1)}>Retry comparison</button></p>
+          : !answer ? <p role="status">Checking compatibility…</p>
+          : !answer.comparable ? (
+            <div className="notice">
+              <h2>These evaluations can’t be compared</h2>
+              <ul>{answer.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+            </div>
+          ) : (
+            <>
+              <h2>Compatible evaluations</h2>
+              <p className="detail-note">Both evaluations used the same suite and protocol. Changes are counts of correct cases, and these scores apply to this suite.</p>
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th scope="col">Case type</th><th scope="col">Base correct / total</th>
+                    <th scope="col">Tuned correct / total</th><th scope="col">Change in correct cases</th></tr></thead>
+                  <tbody>{answer.counts.map(count => (
+                    <tr key={count.kind}><th scope="row">{kindNames[count.kind]}</th>
+                      <td>{count.base.correct} / {count.base.total}</td><td>{count.tuned.correct} / {count.tuned.total}</td>
+                      <td>{count.delta_correct > 0 ? `+${count.delta_correct}` : count.delta_correct}</td></tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </>
+          )}
+      </section>
+      {answer?.comparable && <CaseChanges client={client} runClient={runClient} base={base} tuned={tuned} changes={answer.rows} />}
+    </>
+  );
+}
+
+function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProps & { changes: ComparableEval['rows'] }) {
+  const [opened, setOpened] = useState<string | null>(null);
+  const [reports, setReports] = useState<{ base: EvalReport; tuned: EvalReport } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  const shouldLoad = opened !== null && reports === null;
+  const input = useSuiteRows(client, opened ? reports?.base ?? null : null);
+
+  useEffect(() => {
+    if (!shouldLoad) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setFailed(false);
+    void Promise.all([loadReport(runClient, base, signal), loadReport(runClient, tuned, signal)]).then(([baseReport, tunedReport]) => {
+      if (signal.aborted) return;
+      if (baseReport.model.kind !== 'base' || tunedReport.model.kind !== 'adapter'
+        || baseReport.protocol_sha256 !== tunedReport.protocol_sha256) throw new Error('Reports changed');
+      setReports({ base: baseReport, tuned: tunedReport });
+    }).catch(() => { if (!signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [runClient, base, tuned, shouldLoad, reload]);
+
+  const row = opened ? input.rows?.get(opened) : undefined;
+  const baseResult = reports?.base.results.find(result => result.row_id === opened);
+  const tunedResult = reports?.tuned.results.find(result => result.row_id === opened);
+
+  return (
+    <section className="panel detail-panel evaluation-panel">
+      <h2>Changed cases</h2>
+      {(['fixed', 'regressed'] as const).map(change => {
+        const group = changes.filter(row => row.change === change);
+        return (
+          <section key={change} className="evaluation-changes">
+            <h3>{change === 'fixed' ? 'Improved' : 'Regressed'} ({group.length})</h3>
+            {!group.length && <p className="detail-note">No cases in this group.</p>}
+            <ul className="evaluation-cases">
+              {group.map(item => (
+                <li key={item.row_id}>
+                  <button type="button" className="evaluation-case-toggle" aria-expanded={opened === item.row_id}
+                    onClick={() => setOpened(opened === item.row_id ? null : item.row_id)}>
+                    <span>{kindNames[item.kind]} <code>{item.row_id}</code></span>
+                  </button>
+                  {opened === item.row_id && (
+                    <div className="evaluation-case-detail">
+                      {failed ? <p role="alert">The case outputs couldn’t be loaded.
+                        {' '}<button className="text-button" onClick={() => setReload(reload + 1)}>Retry outputs</button></p>
+                        : !reports ? <p role="status">Loading case outputs…</p>
+                        : !baseResult || !tunedResult ? <p role="alert">This case is missing from one of the saved reports.</p>
+                        : (
+                          <>
+                            {row ? <CaseInput row={row} /> : <CaseInputStatus failed={input.failed} retry={input.retry} />}
+                            <div className="evaluation-output-pair">
+                              <CaseOutput result={baseResult} heading="Base output" />
+                              <CaseOutput result={tunedResult} heading="Tuned output" />
+                            </div>
+                          </>
+                        )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </section>
+  );
+}

@@ -92,7 +92,7 @@ const reasons: Record<NonNullable<ConfigIssue['row']>['reason'], string> = {
 };
 
 export const reasonName = (reason: string) => nameIn(reasons, reason);
-export const splitName = (split: string) => (split === 'validation' ? 'Validation' : split === 'train' ? 'Training' : split);
+export const splitName = (split: string) => (split === 'validation' ? 'Validation' : split === 'train' ? 'Training' : split === 'evaluation' ? 'Evaluation' : split);
 
 /** Problems with the worker come first, because nothing can run until they're fixed. */
 export function issues(report: PreflightReport): { worker: WorkerIssue[]; rows: ConfigIssue[]; other: ConfigIssue[] } {

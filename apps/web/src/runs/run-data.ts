@@ -55,6 +55,8 @@ const isNullOr = (value: unknown, check: (value: Record<string, unknown>) => boo
 function isRequest(request: Record<string, unknown>, kind: JobRun['kind']) {
   if (request.kind !== kind) return false;
   if (kind === 'cpu_test') return Number.isInteger(request.steps);
+  if (kind === 'eval') return isObject(request.suite) && isObject(request.target)
+    && (request.output_label == null || typeof request.output_label === 'string');
   const { sft } = request;
   return isObject(sft) && (sft.output_label === undefined || sft.output_label === null || typeof sft.output_label === 'string')
     && (sft.settings === undefined || isObject(sft.settings));
@@ -62,7 +64,7 @@ function isRequest(request: Record<string, unknown>, kind: JobRun['kind']) {
 
 /** Whether a response has everything needed to show a run and decide what happened to it. */
 function isRun(run: JobRun, runId: string) {
-  return run?.run_id === runId && ['cpu_test', 'sft'].includes(run.kind) && isRunState(run.state) && typeof run.attempt_id === 'string' && run.attempt_id !== ''
+  return run?.run_id === runId && ['cpu_test', 'sft', 'eval'].includes(run.kind) && isRunState(run.state) && typeof run.attempt_id === 'string' && run.attempt_id !== ''
     && Number.isInteger(run.attempt_number) && Number.isInteger(run.last_sequence)
     && typeof run.updated_at === 'string' && typeof run.worker_active === 'boolean'
     && typeof run.created_at === 'string' && isNullOr(run.request, request => isRequest(request, run.kind))
@@ -105,7 +107,7 @@ export function problemFrom(error: unknown, fallback: string): Problem {
 }
 
 /** Load every page. A new item can move the others to a later page, so each ID is kept only once. */
-async function loadAll<Item>(
+export async function loadAll<Item>(
   load: (offset: number) => Promise<{ items: Item[]; next_offset: number | null }>, id: (item: Item) => string,
 ): Promise<Item[]> {
   const items = new Map<string, Item>();
@@ -113,7 +115,9 @@ async function loadAll<Item>(
   while (offset !== null) {
     const page: { items: Item[]; next_offset: number | null } = await load(offset);
     for (const item of page.items) if (!items.has(id(item))) items.set(id(item), item);
-    if (page.next_offset !== null && page.next_offset <= offset) throw new Error('The next page has to be later');
+    if (page.next_offset !== null && (!Number.isInteger(page.next_offset) || page.next_offset <= offset)) {
+      throw new Error('The next page has to be later');
+    }
     offset = page.next_offset;
   }
   return [...items.values()];
@@ -192,7 +196,7 @@ export type RunSnapshot = {
   action: RunAction | null;
   /** Each attempt's full preflight report, once its checks have finished. Event payloads can be shortened. */
   reports: Partial<Record<string, PreflightReport>>;
-  /** The current attempt's model or CPU test result. */
+  /** The current attempt's model or CPU test result. Evaluation reports load only on Results. */
   artifact: RunArtifact | null;
   /** Why each part is out of date. A part that isn't here is up to date. */
   outdated: Partial<Record<Part, Problem>>;
@@ -215,7 +219,7 @@ export type RunWatcher = Polling & {
   retry: (shown: Confirmable, start: RetryStart) => void;
 };
 
-export type RunArtifact = GetRunArtifactResponse;
+type RunArtifact = Exclude<GetRunArtifactResponse, { kind: 'eval_report' }>;
 type Part = 'events' | 'attempts' | 'checkpoints' | 'reports' | 'artifact';
 
 export const emptyRun: RunSnapshot = {
@@ -613,7 +617,7 @@ export function watchRun(
       try {
         const artifact = await request(signal, fallback, signal => getRunArtifact({ client, signal, path }));
         // It must belong to this run's current attempt. A model from another run is never shown.
-        if (artifact.run_id !== runId || artifact.attempt_id !== run.attempt_id) throw new WrongHistory();
+        if (artifact.kind === 'eval_report' || artifact.run_id !== runId || artifact.attempt_id !== run.attempt_id) throw new WrongHistory();
         loadedArtifact = sha256;
         publish({ artifact, ...setOutdated('artifact') });
       } catch (error) {
@@ -665,7 +669,8 @@ export function watchRun(
     const ready = !reloadEvents && !attemptsDue && !checkpointsDue && snapshot.events.length === run.last_sequence;
     if (ready !== snapshot.detailsReady) publish({ detailsReady: ready });
     if (!reloadEvents && !signal.aborted) await loadReports();
-    if (!signal.aborted) await loadArtifact(run);
+    // Results fetch the scored evaluation output only when opened.
+    if (run.kind !== 'eval' && !signal.aborted) await loadArtifact(run);
   }
 
   const polling = startPolling(refresh, () => {

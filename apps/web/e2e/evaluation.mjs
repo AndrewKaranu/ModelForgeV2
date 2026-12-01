@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+import { controller, controllerPython, freePort, root, stop } from './support.mjs';
+
+const privateOutput = 'SYNTHETIC CONFIDENTIAL OUTPUT';
+const storageKey = 'modelforge.pending-evaluation.v1';
+
+async function until(check, name, seconds = 30) {
+  const deadline = Date.now() + seconds * 1000;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result) return result;
+    await delay(70);
+  }
+  assert.fail(`Timed out waiting for ${name}`);
+}
+
+test('evaluate an exact base and adapter, recover a lost submission, and compare their scored cases', { timeout: 120000 }, async t => {
+  const python = controllerPython();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const folder = await mkdtemp(join(tmpdir(), 'modelforge-evaluate-browser-'));
+  const control = join(folder, 'control');
+  await mkdir(control);
+  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 }, evaluate: { wait_for: 'go' } }));
+  const app = ['--app-dir', join(root, 'tests'), 'sft_controller:create'];
+  const env = { XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '' };
+  const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
+
+  const fetchApi = (path, options) => fetch(`${origin}/api${path}`, options);
+  const api = async (path, options) => {
+    const response = await fetchApi(path, options);
+    assert(response.ok, `${path}: ${response.status} ${response.ok ? '' : await response.text()}`);
+    return response.json();
+  };
+  const post = (path, body, key) => api(path, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
+  });
+
+  t.after(async () => {
+    try {
+      for (const run of (await api('/runs')).runs) {
+        if (['succeeded', 'failed', 'cancelled'].includes(run.state)) continue;
+        const { events: [event] } = await api(`/runs/${run.run_id}/events?after=${run.last_sequence - 1}&limit=1`);
+        await fetchApi(`/runs/${run.run_id}/cancel`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expected_attempt_id: run.attempt_id, expected_event: event }),
+        });
+      }
+      await until(async () => (await api('/runs')).runs.every(run => !run.worker_active), 'workers to exit', 60);
+    } finally {
+      await stop(worker);
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  async function publish(split) {
+    const content = await readFile(join(root, 'runtimes/unsloth/fixtures', `spike-${split}.messages.jsonl`));
+    const body = new FormData();
+    body.set('file', new Blob([content]), `${split}.jsonl`);
+    body.set('format_hint', 'messages_jsonl');
+    const { import_id: id } = await api('/datasets/imports', { method: 'POST', body });
+    await until(async () => (await api(`/datasets/imports/${id}`)).state === 'ready', `${split} import`);
+    const { dataset_id, version_id } = await post(`/datasets/imports/${id}/publish`, { name: split }, split);
+    return api(`/datasets/${dataset_id}/versions/${version_id}/ref`);
+  }
+
+  const suite = await publish('test');
+  const train = await publish('train');
+  const validation = await publish('validation');
+  const { recipes: [recipe] } = await api('/training/options');
+  const ref = { recipe_id: recipe.recipe_id, recipe_version: recipe.recipe_version };
+  const trained = await post('/runs', { kind: 'sft', sft: {
+    schema_version: 1, method: 'sft_lora', recipe: ref, train_dataset: train, validation_dataset: validation,
+    output_label: 'Support adapter',
+  } }, 'training');
+  const finished = id => until(async () => {
+    const run = await api(`/runs/${id}`);
+    assert(!['failed', 'interrupted', 'cancelled'].includes(run.state), JSON.stringify(run.error));
+    return run.state === 'succeeded' && !run.worker_active ? run : null;
+  }, `run ${id} to finish`);
+  await finished(trained.run_id);
+
+  const page = await browser.newPage();
+  const errors = [];
+  const sent = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${origin}/#/evaluate`);
+  await page.getByLabel(/^Dataset/).selectOption(suite.dataset_id);
+  await page.getByLabel('Saved version').selectOption(suite.version_id);
+  await page.getByLabel('Run name').fill('Exact baseline');
+
+  // The controller accepts the first request, but the browser never sees its response.
+  await page.route('**/api/runs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/runs') {
+      sent.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    }
+  });
+  await page.getByRole('button', { name: 'Start evaluation', exact: true }).click();
+  await page.getByText('Send the saved request again to check.', { exact: false }).waitFor();
+  await page.unroute('**/api/runs');
+  await page.reload();
+  await page.getByRole('button', { name: 'Send it again' }).click();
+  await page.waitForURL(/#\/runs\/[0-9a-f]{32}$/);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0]);
+  assert.deepEqual(sent[0].body.suite, suite);
+  const base = new URL(page.url()).hash.split('/').at(-1);
+  await page.getByText('Case 1 of 32', { exact: false }).waitFor();
+  assert.equal(await page.getByText(privateOutput, { exact: true }).count(), 0);
+  await writeFile(join(control, 'go'), '');
+  await finished(base);
+  await page.getByRole('link', { name: 'Results', exact: true }).click();
+  await page.getByRole('heading', { name: 'Cases', exact: true }).waitFor();
+  await page.getByRole('row', { name: /Overall/ }).waitFor();
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32/);
+  await page.getByLabel(/^Outcome/).selectOption('unparsed');
+  await page.getByRole('button', { name: /JSON extraction.*Unparsed/ }).click();
+  await page.getByRole('heading', { name: 'Prompt messages' }).waitFor();
+  await page.getByRole('heading', { name: 'Expected answer' }).waitFor();
+  await page.getByText(privateOutput, { exact: true }).waitFor();
+  assert.equal(await page.evaluate(key => sessionStorage.getItem(key), storageKey), null);
+
+  const mismatch = await post('/runs', { kind: 'eval', suite, target: { kind: 'base', recipe: ref }, max_new_tokens: 64 }, 'different-protocol');
+  await finished(mismatch.run_id);
+  await page.goto(`${origin}/#/runs/${trained.run_id}/model`);
+  await page.getByRole('link', { name: 'Evaluate this adapter' }).click();
+  assert.equal(await page.getByLabel(/^Training run/).inputValue(), trained.run_id);
+  await page.getByLabel(/^Dataset/).selectOption(train.dataset_id);
+  await page.getByText('Choose a version different', { exact: false }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Start evaluation', exact: true }).isDisabled(), true);
+  await page.getByLabel(/^Dataset/).selectOption(suite.dataset_id);
+  await page.getByLabel('Saved version').selectOption(suite.version_id);
+  await page.getByRole('button', { name: 'Start evaluation', exact: true }).click();
+  await page.waitForURL(/#\/runs\/[0-9a-f]{32}$/);
+  const tuned = new URL(page.url()).hash.split('/').at(-1);
+  await finished(tuned);
+  await page.getByRole('link', { name: 'Results', exact: true }).click();
+  await page.getByRole('button', { name: 'Compare with a baseline' }).click();
+  const baselines = page.getByLabel('Compatible baseline');
+  await baselines.selectOption(base);
+  assert.deepEqual(await baselines.locator('option').evaluateAll(options => options.map(option => option.value)), ['', base]);
+  await page.getByRole('link', { name: 'Open comparison' }).click();
+  await page.getByRole('heading', { name: 'Compatible evaluations', exact: true }).waitFor();
+  const compared = await api(`/evaluations/compare?base=${base}&tuned=${tuned}`);
+  assert.equal(compared.counts[0].delta_correct, 1);
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32\s+32\s*\/\s*32\s+\+1/u);
+  await page.getByRole('button', { name: /JSON extraction/ }).click();
+  await page.getByRole('heading', { name: /Base output/ }).waitFor();
+  await page.getByRole('heading', { name: /Tuned output/ }).waitFor();
+  await page.getByText(privateOutput, { exact: true }).waitFor();
+  assert(!decodeURIComponent(page.url()).includes(privateOutput));
+
+  await page.goto(`${origin}/#/evaluations/compare/${mismatch.run_id}/${tuned}`);
+  await page.getByRole('heading', { name: 'These evaluations can’t be compared' }).waitFor();
+  assert.equal(await page.getByRole('table').count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Changed cases' }).count(), 0);
+  await page.goto(`${origin}/#/runs`);
+  await page.getByRole('link', { name: /Exact baseline.*Evaluation/ }).waitFor();
+  assert.equal(await page.getByText(privateOutput, { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
