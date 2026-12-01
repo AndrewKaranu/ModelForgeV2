@@ -45,10 +45,14 @@ def rows(split):
             for line in (FIXTURES / f"spike-{split}.rows.jsonl").read_bytes().splitlines()]
 
 
-def row(expected, *, before=None):
+def row(expected, *, before=None, after=()):
     return ConversationRow.model_validate_json(json.dumps({
         "row_id": "row", "source": {"source_id": "example", "line_number": 1},
-        "messages": [*(before or [{"role": "user", "content": "Example input"}]), {"role": "assistant", **expected}],
+        "messages": [
+            *(before or [{"role": "user", "content": "Example input"}]),
+            {"role": "assistant", **expected},
+            *after,
+        ],
     }))
 
 
@@ -133,6 +137,31 @@ class ScoringTests(TestCase):
         self.assertFalse(score(case, "first line\nSecond line").correct)
         self.assertFalse(score(case, "First line\n Second line").correct)
 
+    def test_suite_case_refuses_trailing_user_and_tool_turns(self):
+        trailing_user = row({"content": "Answer"}, after=[{"role": "user", "content": "Follow-up"}])
+        trailing_tool = row(
+            {"tool_calls": [{"id": "one", "name": "lookup", "arguments": {"id": 42}}]},
+            after=[{"role": "tool", "tool_call_id": "one", "content": "Result"}],
+        )
+        for item in (trailing_user, trailing_tool):
+            with self.subTest(role=item.messages[-1].role):
+                with self.assertRaisesRegex(ValueError, "must end with an assistant"):
+                    case_from_row(item)
+
+    def test_overlap_counts_earlier_turns_and_deduplicates_reference_matches(self):
+        suite = case_from_row(row({"content": "First answer"}))
+        longer = row({"content": "Second answer"}, before=[
+            {"role": "user", "content": "Example input"},
+            {"role": "assistant", "content": "First answer"},
+            {"role": "user", "content": "Follow-up"},
+        ])
+        different_context = row({"content": "First answer"}, before=[
+            {"role": "user", "content": "Different input"},
+        ])
+        self.assertEqual(count_overlap([suite], [different_context]), 0)
+        self.assertEqual(count_overlap([suite], [longer, longer]), 1)
+        self.assertEqual(count_overlap([suite, suite.model_copy(update={"row_id": "other"})], [longer]), 2)
+
     def test_decimal_values_do_not_match_through_binary_rounding(self):
         case = case_from_row(row({"content": '{"value": 0.1}'}))
         self.assertTrue(score(case, '{"value": 1e-1}').correct)
@@ -178,9 +207,13 @@ class ReportTests(TestCase):
 
     def report(self, *, adapter=False, protocol=None, wrong=(), results=None):
         protocol = protocol or self.protocol
-        model = (EvalAdapterModel(kind="adapter", run_id="training", manifest=ArtifactRef.from_bytes(b"adapter"),
-                                  base_model=protocol.base_model, recipe=protocol.recipe) if adapter
-                 else EvalBaseModel(kind="base", base_model=protocol.base_model))
+        model = (EvalAdapterModel(
+            kind="adapter", run_id="training", manifest=ArtifactRef.from_bytes(b"adapter"),
+            base_model=protocol.base_model, recipe=protocol.recipe,
+            quantization=protocol.quantization, precision=protocol.precision,
+            tokenizer_revision=protocol.tokenizer_revision, chat_template_sha256=protocol.chat_template_sha256,
+            chat_template_kwargs=protocol.chat_template_kwargs,
+        ) if adapter else EvalBaseModel.from_recipe(RECIPE))
         request = EvalRequest.model_validate({
             "kind": "eval", "suite": protocol.suite, "max_new_tokens": protocol.max_new_tokens,
             "target": {"kind": "adapter", "run_id": "training"} if adapter else {
@@ -229,6 +262,9 @@ class ReportTests(TestCase):
             validate_report_suite(report, self.manifest + b"\n", self.rows)
         with self.assertRaisesRegex(ValueError, "exactly one result"):
             validate_report_suite(self.report(results=report.results[:-1]), self.manifest, self.rows)
+        trailing = row({"content": "Incomplete dialogue"}, after=[{"role": "user", "content": "Follow-up"}])
+        with self.assertRaisesRegex(ValueError, "must end with an assistant"):
+            validate_report_suite(report, self.manifest, [*self.rows[:-1], trailing])
         wrong_row = report.results[-1].model_copy(update={"row_id": "other"})
         with self.assertRaisesRegex(ValueError, "exactly one result"):
             validate_report_suite(self.report(results=(*report.results[:-1], wrong_row)), self.manifest, self.rows)
@@ -249,7 +285,41 @@ class ReportTests(TestCase):
         self.assertEqual(stored.manifest, ArtifactRef.from_bytes(raw))
         payload = json.loads(raw)
         self.assertEqual(stored.run_id, payload["run_id"])
-        self.assertEqual(stored.recipe.recipe_id, payload["resolved_config"]["recipe"]["recipe_id"])
+        config = payload["resolved_config"]
+        recipe = config["recipe"]
+        self.assertEqual(stored.recipe.recipe_id, recipe["recipe_id"])
+        self.assertEqual(stored.quantization, config["settings"]["quantization"])
+        self.assertEqual(stored.precision, config["precision"])
+        self.assertEqual(stored.tokenizer_revision, recipe["tokenizer_revision"])
+        self.assertEqual(stored.chat_template_sha256, recipe["chat_template_sha256"])
+        self.assertEqual(dict(stored.chat_template_kwargs), recipe.get("chat_template_kwargs", {}))
+
+    def test_adapter_report_rejects_drift_from_saved_inference_settings(self):
+        protocol = EvalProtocol.model_validate({
+            **dict(self.protocol), "chat_template_kwargs": {"enable_tools": True},
+        })
+        tuned = self.report(adapter=True, protocol=protocol)
+        for change in (
+            {"quantization": "none"}, {"precision": "bf16"}, {"tokenizer_revision": "e" * 40},
+            {"chat_template_sha256": "e" * 64}, {"chat_template_kwargs": {"enable_tools": 1}},
+        ):
+            with self.subTest(change=change):
+                changed = EvalProtocol.model_validate({**dict(protocol), **change})
+                with self.assertRaisesRegex(ValidationError, "adapter's saved inference settings"):
+                    EvalReport.model_validate({
+                        **dict(tuned), "protocol": changed, "protocol_sha256": changed.fingerprint(),
+                    })
+
+    def test_base_protocol_requires_explicit_quantization_or_recipe_default(self):
+        report = self.report()
+        self.assertIsNone(report.request.target.quantization)
+        protocol = self.protocol.model_copy(update={"quantization": "none"})
+        changed = {**dict(report), "protocol": protocol, "protocol_sha256": protocol.fingerprint()}
+        with self.assertRaisesRegex(ValidationError, "requested or default quantization"):
+            EvalReport.model_validate(changed)
+        target = report.request.target.model_copy(update={"quantization": "none"})
+        explicit = EvalReport.model_validate({**changed, "request": report.request.model_copy(update={"target": target})})
+        self.assertEqual(explicit.protocol.quantization, "none")
 
     def test_compare_outputs_for_same_cases_and_prompt_hashes(self):
         base = self.report(wrong=(0, 1))
@@ -305,9 +375,9 @@ class FixtureAndEventTests(TestCase):
         self.assertTrue(test_orders.isdisjoint(used))
         cases = [case_from_row(row) for row in rows("test")]
         self.assertEqual(Counter(case.kind for case in cases), {"json": 12, "tool_call": 10, "text": 10})
-        prior = [case_from_row(row) for split in ("train", "validation") for row in rows(split)]
+        prior = [item for split in ("train", "validation") for item in rows(split)]
         self.assertEqual(count_overlap(cases, prior), 0)
-        self.assertEqual(count_overlap(cases, [cases[0].model_copy(update={"row_id": "different-dataset"})]), 1)
+        self.assertEqual(count_overlap(cases, [rows("test")[0].model_copy(update={"row_id": "different-dataset"})]), 1)
 
     def test_progress_requires_a_running_eval_and_cannot_exceed_total(self):
         def event(seq, payload):

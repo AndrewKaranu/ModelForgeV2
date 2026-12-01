@@ -388,6 +388,31 @@
           "base_model": {
             "$ref": "#/components/schemas/BaseModelRef"
           },
+          "chat_template_kwargs": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "title": "Chat Template Kwargs",
+            "type": "object"
+          },
+          "chat_template_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Chat Template Sha256",
+            "type": "string"
+          },
           "kind": {
             "const": "adapter",
             "title": "Kind",
@@ -396,11 +421,32 @@
           "manifest": {
             "$ref": "#/components/schemas/ArtifactRef"
           },
+          "precision": {
+            "enum": [
+              "bf16",
+              "fp16"
+            ],
+            "title": "Precision",
+            "type": "string"
+          },
+          "quantization": {
+            "enum": [
+              "none",
+              "4bit"
+            ],
+            "title": "Quantization",
+            "type": "string"
+          },
           "recipe": {
             "$ref": "#/components/schemas/RecipeRef"
           },
           "run_id": {
             "title": "Run Id",
+            "type": "string"
+          },
+          "tokenizer_revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Tokenizer Revision",
             "type": "string"
           }
         },
@@ -409,7 +455,12 @@
           "run_id",
           "manifest",
           "base_model",
-          "recipe"
+          "recipe",
+          "quantization",
+          "precision",
+          "tokenizer_revision",
+          "chat_template_sha256",
+          "chat_template_kwargs"
         ],
         "title": "EvalAdapterModel",
         "type": "object"
@@ -444,11 +495,24 @@
             "const": "base",
             "title": "Kind",
             "type": "string"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          },
+          "recipe_default_quantization": {
+            "enum": [
+              "none",
+              "4bit"
+            ],
+            "title": "Recipe Default Quantization",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "base_model"
+          "base_model",
+          "recipe",
+          "recipe_default_quantization"
         ],
         "title": "EvalBaseModel",
         "type": "object"

@@ -11,6 +11,7 @@ from .training_contracts import (
     DatasetVersionRef,
     GitRevision,
     ModelArtifactManifest,
+    ModelRecipe,
     Precision,
     Quantization,
     RecipeRef,
@@ -70,6 +71,13 @@ class EvalProtocol(_Contract):
 class EvalBaseModel(_Contract):
     kind: Literal["base"]
     base_model: BaseModelRef
+    recipe: RecipeRef
+    recipe_default_quantization: Quantization
+
+    @classmethod
+    def from_recipe(cls, recipe: ModelRecipe) -> Self:
+        return cls(kind="base", base_model=recipe.base_model, recipe=recipe.ref,
+                   recipe_default_quantization=recipe.defaults.quantization)
 
 
 class EvalAdapterModel(_Contract):
@@ -80,12 +88,24 @@ class EvalAdapterModel(_Contract):
     manifest: ArtifactRef
     base_model: BaseModelRef
     recipe: RecipeRef
+    quantization: Quantization
+    precision: Precision
+    tokenizer_revision: GitRevision
+    chat_template_sha256: Sha256Digest
+    chat_template_kwargs: TemplateArguments
 
     @classmethod
     def from_manifest(cls, payload: bytes) -> Self:
         manifest = ModelArtifactManifest.model_validate_json(payload)
-        return cls(kind="adapter", run_id=manifest.run_id, manifest=ArtifactRef.from_bytes(payload),
-                   base_model=manifest.base_model, recipe=manifest.resolved_config.recipe.ref)
+        config = manifest.resolved_config
+        recipe = config.recipe
+        assert config.precision is not None  # A validated model manifest always has a resolved precision.
+        return cls(
+            kind="adapter", run_id=manifest.run_id, manifest=ArtifactRef.from_bytes(payload),
+            base_model=manifest.base_model, recipe=recipe.ref, quantization=config.settings.quantization,
+            precision=config.precision, tokenizer_revision=recipe.tokenizer_revision,
+            chat_template_sha256=recipe.chat_template_sha256, chat_template_kwargs=recipe.chat_template_kwargs,
+        )
 
 
 class EvalCase(_Contract):
@@ -220,13 +240,24 @@ class EvalReport(_Contract):
             if (not isinstance(self.request.target, EvalAdapterTarget)
                     or self.model.run_id != self.request.target.run_id or self.model.recipe != self.protocol.recipe):
                 raise ValueError("The adapter lineage must match the request and protocol")
+            if (
+                self.model.quantization != self.protocol.quantization
+                or self.model.precision != self.protocol.precision
+                or self.model.tokenizer_revision != self.protocol.tokenizer_revision
+                or self.model.chat_template_sha256 != self.protocol.chat_template_sha256
+                or _canonical_sha256(dict(self.model.chat_template_kwargs))
+                != _canonical_sha256(dict(self.protocol.chat_template_kwargs))
+            ):
+                raise ValueError("The protocol must match the adapter's saved inference settings")
             if self.overlap is None or self.overlap > len(self.results):
                 raise ValueError("An adapter report needs an overlap count bounded by the suite size")
         else:
             target = self.request.target
-            if (not isinstance(target, EvalBaseTarget) or target.recipe != self.protocol.recipe
-                    or (target.quantization is not None and target.quantization != self.protocol.quantization)):
-                raise ValueError("The base recipe and quantization must match the request")
+            if not isinstance(target, EvalBaseTarget) or target.recipe != self.model.recipe:
+                raise ValueError("The base recipe must match the request")
+            quantization = target.quantization or self.model.recipe_default_quantization
+            if self.model.recipe != self.protocol.recipe or quantization != self.protocol.quantization:
+                raise ValueError("The protocol must match the base recipe and requested or default quantization")
             if self.overlap is not None:
                 raise ValueError("A base report cannot count training overlap")
         if len({result.row_id for result in self.results}) != len(self.results):

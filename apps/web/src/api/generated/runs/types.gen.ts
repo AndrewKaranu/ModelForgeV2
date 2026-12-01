@@ -247,15 +247,37 @@ export type DatasetVersionRef = {
 export type EvalAdapterModel = {
     base_model: BaseModelRef;
     /**
+     * Chat Template Kwargs
+     */
+    chat_template_kwargs: {
+        [key: string]: string | boolean | number | number;
+    };
+    /**
+     * Chat Template Sha256
+     */
+    chat_template_sha256: string;
+    /**
      * Kind
      */
     kind: 'adapter';
     manifest: ArtifactRef;
+    /**
+     * Precision
+     */
+    precision: 'bf16' | 'fp16';
+    /**
+     * Quantization
+     */
+    quantization: 'none' | '4bit';
     recipe: RecipeRef;
     /**
      * Run Id
      */
     run_id: string;
+    /**
+     * Tokenizer Revision
+     */
+    tokenizer_revision: string;
 };
 
 /**
@@ -281,6 +303,11 @@ export type EvalBaseModel = {
      * Kind
      */
     kind: 'base';
+    recipe: RecipeRef;
+    /**
+     * Recipe Default Quantization
+     */
+    recipe_default_quantization: 'none' | '4bit';
 };
 
 /**

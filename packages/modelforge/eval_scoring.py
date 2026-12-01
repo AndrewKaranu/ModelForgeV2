@@ -2,11 +2,12 @@
 
 import json
 import math
+from collections import Counter
 from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from .dataset_contracts import ArtifactRef, AssistantMessage, ConversationRow, DatasetManifest
+from .dataset_contracts import ArtifactRef, AssistantMessage, ConversationRow, DatasetManifest, Message, ToolDefinition
 from .evaluation_contracts import (
     CASE_KINDS,
     ComparableEval,
@@ -80,11 +81,11 @@ def _same_json(left: Any, right: Any) -> bool:
 
 
 def case_from_row(row: ConversationRow) -> EvalCase:
-    """Use the last assistant turn as the target and only its preceding messages as context."""
-    index = max(i for i, message in enumerate(row.messages) if isinstance(message, AssistantMessage))
-    expected = row.messages[index]
-    assert isinstance(expected, AssistantMessage)
-    prompt = row.messages[:index]
+    """Score the final turn, using all preceding messages as context."""
+    expected = row.messages[-1]
+    if not isinstance(expected, AssistantMessage):
+        raise ValueError("An evaluation row must end with an assistant message")
+    prompt = row.messages[:-1]
     if not any(message.role == "user" for message in prompt):
         raise ValueError("An evaluation case needs a user turn before the expected assistant turn")
     if expected.tool_calls:
@@ -170,13 +171,29 @@ def score_case(
     )
 
 
-def _case_fingerprint(case: EvalCase) -> str:
-    return _canonical_sha256(case.model_dump(mode="json", exclude={"row_id", "kind"}))
+def _turn_fingerprint(
+    messages: tuple[Message, ...], tools: tuple[ToolDefinition, ...], expected: AssistantMessage,
+) -> str:
+    return _canonical_sha256({
+        "messages": [message.model_dump(mode="json") for message in messages],
+        "tools": [tool.model_dump(mode="json") for tool in tools],
+        "expected": expected.model_dump(mode="json"),
+    })
 
 
-def count_overlap(suite: Iterable[EvalCase], training_or_validation: Iterable[EvalCase]) -> int:
-    existing = {_case_fingerprint(case) for case in training_or_validation}
-    return sum(_case_fingerprint(case) in existing for case in suite)
+def count_overlap(suite: Iterable[EvalCase], training_or_validation: Iterable[ConversationRow]) -> int:
+    """Count each suite case once if its context and answer match any prior assistant turn."""
+    unmatched = Counter(_turn_fingerprint(case.messages, case.tools, case.expected) for case in suite)
+    if not unmatched:
+        return 0
+    overlap = 0
+    for row in training_or_validation:
+        for index, message in enumerate(row.messages):
+            if isinstance(message, AssistantMessage):
+                overlap += unmatched.pop(_turn_fingerprint(row.messages[:index], row.tools, message), 0)
+                if not unmatched:
+                    return overlap
+    return overlap
 
 
 def validate_report_suite(report: EvalReport, manifest_bytes: bytes, rows: Iterable[ConversationRow]) -> None:
