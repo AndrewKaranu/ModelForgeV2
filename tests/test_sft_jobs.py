@@ -1267,11 +1267,23 @@ class SubmissionTests(TrainingTestCase):
                 self.assertEqual(refused.exception.code, "training_unavailable")
             unavailable.tick()
             self.assertEqual(self.ledger.get(waiting.run_id).state, "queued")
-        # Every loaded recipe is listed, sorted by ID.
+        # Every usable recipe is listed, sorted by ID.
+        host = LocalAttemptHost(self.root, worker.command)
         second = RECIPE.model_copy(update={"recipe_id": "a-second-recipe"})
-        both = SftCoordinator(self.ledger, self.store, LocalAttemptHost(self.root, worker.command),
-                              {RECIPE.recipe_id: RECIPE, second.recipe_id: second})
+        both = SftCoordinator(self.ledger, self.store, host, {RECIPE.recipe_id: RECIPE, second.recipe_id: second})
         self.assertEqual(both.options(), TrainingOptions(available=True, recipes=(second, RECIPE)))
+        # Submission refuses version 1 of the Llama recipe, which doesn't record its template arguments,
+        # so it's never listed. Without another recipe, training isn't available.
+        refused = RECIPE.model_copy(update={"recipe_version": 1})
+        only_refused = SftCoordinator(self.ledger, self.store, host, {refused.recipe_id: refused})
+        request = self.request.model_copy(update={"sft": self.request.sft.model_copy(update={
+            "recipe": self.request.sft.recipe.model_copy(update={"recipe_version": 1})})})
+        with self.assertRaises(SftConfigError) as rejected:
+            only_refused.submit(request, "refused")
+        self.assertEqual(rejected.exception.issues[0].field_path, ("recipe",))
+        self.assertEqual(only_refused.options(), TrainingOptions(available=False, recipes=()))
+        mixed = SftCoordinator(self.ledger, self.store, host, {refused.recipe_id: refused, second.recipe_id: second})
+        self.assertEqual(mixed.options(), TrainingOptions(available=True, recipes=(second,)))
         # It was claimed before the setup was removed.
         self.assertTrue(self.ledger.claim_training())
         SftCoordinator(self.ledger, self.store, LocalAttemptHost(self.root), {}).tick()

@@ -109,11 +109,16 @@ class TrainingOptions(_Contract):
 
     available: bool = Field(
         description=(
-            "Whether this controller can start training. Preflight still checks the GPU and the "
-            "datasets when each run starts."
+            "Whether this controller can start training. It's false when no loaded recipe can be used. "
+            "Preflight still checks the GPU and the datasets when each run starts."
         ),
     )
-    recipes: tuple[ModelRecipe, ...] = Field(description="Sorted by recipe ID. Empty when training isn't available.")
+    recipes: tuple[ModelRecipe, ...] = Field(
+        description=(
+            "The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always "
+            "refuses aren't listed. Empty when training isn't available."
+        ),
+    )
 RUN_ARTIFACT: TypeAdapter[CpuJobArtifact | ModelArtifactManifest] = TypeAdapter(RunArtifact)
 
 

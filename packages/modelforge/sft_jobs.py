@@ -156,9 +156,17 @@ class SftCoordinator:
 
     def options(self) -> TrainingOptions:
         """The recipes a new run can use. None are listed when training can't start."""
-        if not self.available:
-            return TrainingOptions(available=False, recipes=())
-        return TrainingOptions(available=True, recipes=tuple(self.recipes[key] for key in sorted(self.recipes)))
+        usable = [self.recipes[key] for key in sorted(self.recipes) if self._usable(self.recipes[key])] if self.available else []
+        return TrainingOptions(available=bool(usable), recipes=tuple(usable))
+
+    @staticmethod
+    def _usable(recipe: ModelRecipe) -> bool:
+        """Whether submission accepts this recipe at all. It uses the same check as `submit`."""
+        try:
+            template_arguments(recipe)
+        except RecipeRefusedError:
+            return False
+        return True
 
     # ==================== Requests ====================
 
