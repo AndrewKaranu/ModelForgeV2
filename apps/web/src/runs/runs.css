@@ -158,6 +158,30 @@
 .output-text { max-height: 60vh; min-height: 90px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #f6f8fa; font-size: 12px; line-height: 1.5; overflow: auto; }
 .output-text:focus-visible { outline-offset: 2px; }
 
+/* Start a run. */
+.start-messages { display: grid; gap: 12px; margin-bottom: 14px; outline: none; }
+.start-messages:empty { display: none; }
+.start-messages .notice, .start-messages .error-banner { margin: 0; }
+.start-messages .error-banner ul { margin: 6px 0 0; padding-left: 18px; }
+.pending-run { display: grid; gap: 9px; }
+.pending-actions, .form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.start-form { display: grid; gap: 16px; max-width: 760px; }
+.start-form .field-note, .length-field small { color: var(--muted); font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+.field-problem { color: #a3261c; font-size: 12px; font-weight: 650; }
+.field-invalid input, .field-invalid select { border-color: #c2412f; }
+.check-field { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border: 1px solid #efd9a7; border-radius: 8px; background: #fdf6e6; color: #694105; font-size: 13px; font-weight: 600; }
+.check-field input { margin-top: 3px; }
+.recipe-facts { margin-top: -6px; }
+.length-field { display: grid; gap: 7px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.length-field legend { margin-bottom: 7px; padding: 0; font-size: 13px; font-weight: 650; }
+.length-inputs { display: grid; grid-template-columns: minmax(0, 200px) auto; justify-content: start; align-items: start; gap: 8px; }
+.length-inputs select { min-height: 38px; border: 1px solid #cbd3de; border-radius: 7px; padding: 8px 10px; background: var(--paper); color: var(--ink); }
+.advanced summary { cursor: pointer; color: var(--primary); font-size: 14px; font-weight: 700; }
+.advanced-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 18px; margin-top: 12px; }
+.start-review { display: grid; gap: 6px; max-width: 760px; }
+.start-review .form-actions { margin-top: 14px; }
+.changed-settings { display: grid; gap: 5px; margin-top: 8px; padding-left: 18px; font-size: 13px; }
+
 @media (max-width: 1000px) {
   .run-layout { grid-template-columns: 180px minmax(0, 1fr); }
 }

@@ -1,6 +1,6 @@
 # MF-007c Run and model views
 
-Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, is in review.
+Status: In progress. PR 1 (run list, live status and activity) was merged as [PR 46](https://github.com/AndrewKaranu/ModelForgeV2/pull/46). PR 2 (chart, settings, checks, checkpoints and model) was merged as [PR 47](https://github.com/AndrewKaranu/ModelForgeV2/pull/47). PR 3 (training output, cancel and retry) was merged as [PR 51](https://github.com/AndrewKaranu/ModelForgeV2/pull/51). PR 4 is in progress. Its first part, the training options route, was merged as [PR 52](https://github.com/AndrewKaranu/ModelForgeV2/pull/52). The start form is in review. PR 4 can't merge until checks V1–V7 pass on its final code, and that GPU session needs Andrew's approval.
 
 Owner/tool: Claude Code
 Reviewer: Codex for PRs 1 and 2, and PR 3 up to its eighth review. Gemini 4 Neon, through Cursor, did the ninth review.
@@ -13,8 +13,8 @@ Base commit for PR 2: `58fa4f7`
 Branch for PR 2: `mf-007c-pr2-run-details`
 Base for PR 3: `mf-006a-confirmed-controls`, the API PR, which starts from `e7534a9`
 Branch for PR 3: `mf-007c-pr3-run-controls`, in the main checkout
-Base commit for PR 4: `4ba2dee`
-Branch for PR 4: `mf-007c-pr4a-training-options` for the training options route. The start form follows on its own branch.
+Base commit for PR 4: `4ba2dee` for the training options route, and `838f3bb` for the start form
+Branch for PR 4: `mf-007c-pr4a-training-options` for the training options route, and `mf-007c-pr4b-start-form` for the start form.
 
 ## Outcome
 
@@ -194,6 +194,33 @@ Opening a panel moves the focus to its heading. Escape or the second button clos
 - **What it doesn't check:** the GPU and datasets. Preflight still checks those when each run starts.
 - **Route:** it uses its own `/api/training` router, so a name such as `options` is never read as a run ID. `/api/runs/options` still returns `run_not_found`. It uses the same typed-error handling as the run routes, and the same local request checks as every route.
 - **Contract:** the run API schema, the generated run client (`getTrainingOptions()`) and the example responses include it. Nothing in existing routes or saved data changes. Codex reviews this shared contract before the form relies on it.
+
+### Start form
+
+`#/runs/new` opens **Start a run**, which the sidebar and the run list both link to. The form loads the training options and every page of datasets.
+
+- **When training can't start:** the page says why, and shows no form.
+- **Choices:** an optional name, a training dataset, an optional validation dataset that must be different, and a recipe. The recipe shows its pinned base model, status, longest sequence and what it supports. The list offers each dataset's latest version, with a link to open it. The API can't list older versions yet.
+- **Unverified recipes:** these need their own confirmation, which choosing another recipe clears.
+- **Length:** steps or epochs, starting from the recipe's default.
+- **Advanced settings:** each one starts at the recipe's default, which is also shown beside it. Only values that differ from the default are sent, so the saved run shows where each value came from. Choices the recipe doesn't support, such as packing or other quantization, aren't offered. **Evaluate every** appears only with a validation dataset.
+- **Problems:** the form explains values the server would refuse, beside their fields. The server still decides. Its problems go beside the field in each issue's `field_path`, and anything else goes in a summary with the total count. A problem in **Advanced settings** opens that section, so it can't be hidden.
+- **Review:** before starting, the page shows the exact dataset versions, the recipe and every changed setting. Each dataset reference comes from `getDatasetVersionRef()`, never from the browser. Starting a run queues it, and the page says that the checks and training happen after that.
+
+### Sending the request
+
+The request and a new idempotency key are saved in session storage before sending. Only dataset references are saved, never rows. The request stays saved until it's resolved, so it can be sent again after a lost response or a reload.
+
+| Response | What happens |
+|---|---|
+| A run | The saved request is cleared, and the run's page opens. |
+| `config_invalid`, `invalid_request` or `training_unavailable` | The contract says no run was created, so the saved request is cleared and the form keeps its values. If this answers a saved request sent again, the page also says that the earlier request was never confirmed. |
+| `idempotency_conflict` | The page explains it, and doesn't choose a new key. Nothing new can start until the saved request is dismissed. |
+| A lost connection, `run_storage_unavailable`, or anything else | The run may have started. The page offers to send the same request with the same key, which returns the same run if the first one arrived. It never chooses a new key until the saved request is dismissed, and dismissing it warns that the run might have started. |
+
+- **Double clicks:** a request in progress blocks any other, so a double click sends one request.
+- **Storage unavailable:** if storage can't save the request, the page warns that it can't be sent again after a reload. It can still be sent again from the same page.
+- **Duplicated tabs:** the plan said only one tab should own a saved request. A duplicated tab copies session storage, but sending the same request and key returns the same run. So instead of tracking which tab owns it, the page relies on the idempotency key.
 
 ## Ideas and sources
 
@@ -433,6 +460,53 @@ I looked at G8's saved data at 1200 and 375 px, showing a refused checkpoint, a 
 ### Next action
 
 A new review checks the ninth review's fixes in this PR and the API PR. Andrew then reviews both before they're merged together, the API first. PR 4 needs Andrew's approval before it starts.
+
+## PR 4 verification
+
+I ran these on macOS on 2026-12-01, on uncommitted changes based on `838f3bb`, which includes #52.
+
+| Check | Result |
+|---|---|
+| Python suite | 458 tests pass |
+| Typecheck and build | Pass |
+| Node tests | 121 pass |
+| Browser tests (Chromium) | 54 pass. No workers were left running. |
+| Schema exports and client generation | Nothing changed |
+
+### What the new tests cover
+
+- **Form rules** (`start-run.test.mjs`): only changed settings are sent, using the real runtime recipe and the API example's recipe, which is set by epochs. They also cover:
+  - unsupported choices and evaluation without a validation dataset
+  - value checks, and the unverified recipe confirmation
+  - where server problems go
+  - which responses count as refusals, including dropped connections and invalid JSON
+  - the saved request, including broken storage
+- **Browser** (`e2e/start-run.mjs`), with the real controller and stand-in training stages:
+  1. A run started using only the page. It covers a double click, the review, and the request the server saved, compared exactly with the dataset references it gave out. The run then trains to success.
+  2. A lost reply after the server saved the run, and again after a reload. The request is sent again with the same key and body, and only one run exists. A request that never reached the server is sent again the same way and starts one run.
+  3. A refusal beside its field in **Advanced settings**, with the summary count. Also a key conflict, which keeps the saved request until it's dismissed, and a refused resend of a saved request.
+  4. Training that isn't available, 120 datasets across three pages, an unverified recipe whose confirmation clears when the recipe changes, and storage that can't save.
+
+### Checks by hand
+
+I started a run from the page against a controller with stand-in stages, on its own port and with temporary data. The server saved exactly what the review showed: only LoRA rank, the two dataset versions, and the name as plain text. The run succeeded. At 320 px, nothing scrolled sideways, and no text on the form was below 4.5:1 contrast. Its only run had finished and its worker had exited when I stopped the preview.
+
+### Problems found and fixed
+
+| Problem | Found by |
+|---|---|
+| After the server refused an advanced setting, the problem was hidden inside the closed **Advanced settings** section. | Browser test |
+| The unit dropdown stretched across the whole row. | Checking by hand |
+
+### Limits
+
+- **GPU:** nothing in PR 4 has run on a GPU. V1–V7 still need to pass on PR 4's final code, and that session needs Andrew's approval.
+- **Dataset versions:** the form can only use each dataset's latest version, because the API can't list older ones.
+- **Browsers:** automated tests use Chromium. Safari, Firefox, Windows and screen readers haven't been tested.
+
+### Next action
+
+Codex reviews the start form. Then, with Andrew's approval, a GPU session runs V1–V7 on PR 4's final code.
 
 ## Review
 

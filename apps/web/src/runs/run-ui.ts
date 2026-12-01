@@ -4,7 +4,9 @@ export type RunState = JobRun['state'];
 export type Tone = 'good' | 'active' | 'warning' | 'bad' | 'neutral';
 export const runTabs = ['overview', 'settings', 'checkpoints', 'model', 'output'] as const;
 export type RunTab = typeof runTabs[number];
-export type RunRoute = { page: 'list' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
+export type RunRoute = { page: 'list' } | { page: 'start' } | { page: 'run'; runId: string; tab: RunTab } | { page: 'not-found' };
+
+export const startPath = `#/runs/new`;
 
 // ==================== Routes ====================
 
@@ -20,9 +22,10 @@ const isTab = (name: string): name is Exclude<RunTab, 'overview'> => name !== 'o
 /** Null for pages that aren't about runs. Anything unknown under #/runs is "not found", never another run or tab. */
 export function parseRunRoute(hash: string): RunRoute | null {
   if (hash === runsPath || hash === `${runsPath}/`) return { page: 'list' };
+  if (hash === startPath) return { page: 'start' };
   if (!hash.startsWith(`${runsPath}/`)) return null;
   const [id, tab, ...rest] = hash.slice(runsPath.length + 1).split('/');
-  // "new" is reserved for starting a run.
+  // "new" is the start form, so it's never a run ID.
   if (!id || id === 'new' || rest.length || (tab !== undefined && !isTab(tab))) return { page: 'not-found' };
   try {
     const runId = decodeURIComponent(id);

@@ -6,7 +6,8 @@ import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
 import { RunPage } from './runs/run-page';
-import { parseRunRoute, runsPath } from './runs/run-ui';
+import { parseRunRoute, runsPath, startPath } from './runs/run-ui';
+import { StartRun } from './runs/start-run-page';
 import { RunNotFound, Runs } from './runs/runs';
 import './styles.css';
 import './runs/runs.css';
@@ -82,12 +83,14 @@ function App() {
             <a href={dataPath} aria-current={!importing && !runRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
             <p className="nav-group">Training</p>
-            <a href={runsPath} aria-current={runRoute ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
+            <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
+            <a href={startPath} aria-current={runRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start a run</a>
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
           {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} runId={runRoute.runId} tab={runRoute.tab} />
             : runRoute?.page === 'list' ? <Runs client={runClient} />
+            : runRoute?.page === 'start' ? <StartRun client={client} runClient={runClient} />
             : runRoute ? <RunNotFound message="This page doesn’t exist." />
             : importing ? <ImportDataset client={client} />
             : version ? <SavedVersion key={route} client={client} path={version} />
