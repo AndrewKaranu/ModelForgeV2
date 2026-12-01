@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from fake_stage import load_stage
 from local_client import TestClient
+from run_controls import retry
 from sft_controller import RECIPE, ROOT
 from test_sft_checkpoints import CheckpointTestCase
 from test_sft_jobs import FIXTURES
@@ -26,7 +27,6 @@ from modelforge.base_snapshot import BaseModelUnavailableError
 from modelforge.chat_rendering import RecipeRefusedError, RenderError
 from modelforge.dataset_contracts import DatasetManifest
 from modelforge.local_attempt_host import LocalAttemptHost
-from modelforge.run_contracts import RetryRunRequest
 from modelforge.sft_jobs import SftCoordinator, load_training_setup
 from modelforge.training_contracts import (
     SETTING_FIELDS,
@@ -208,7 +208,7 @@ class TrainingTests(WorkerTestCase):
         run = self.finish(self.submit("resumed"))
         self.assertEqual(self.outcome(run), ("interrupted", "runtime_error"))
         self.ml()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.clear_log()
         run = self.finish(run)
         self.assert_succeeded(run)
@@ -253,7 +253,7 @@ class TrainingTests(WorkerTestCase):
                 self.assertEqual(self.outcome(run), ("interrupted", "runtime_error"))
                 self.clear_log()
                 self.ml()
-                self.ledger.retry(run.run_id)
+                retry(self.ledger, run.run_id, run.attempt_id)
                 run = self.finish(run)
                 artifact = self.assert_succeeded(run)
                 self.assertEqual(self.logged("train"), [])
@@ -290,7 +290,7 @@ class TrainingTests(WorkerTestCase):
         self.ml(kill_at=11)
         run = self.finish(self.submit("at the limit"))
         self.ml()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assert_succeeded(self.finish(run))
         self.assertEqual(len(self.logged("train")), 2)
         self.assertEqual(self.logged("wrong_labels"), [])
@@ -312,7 +312,7 @@ class TrainingTests(WorkerTestCase):
         self.ml(kill_at=17)
         run = self.finish(self.submit())
         self.ml(adapter_out_of_memory=True)
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(self.outcome(self.finish(run)), ("failed", "out_of_memory"))
 
     def test_no_other_model_is_ever_loaded(self):
@@ -347,7 +347,7 @@ class TrainingTests(WorkerTestCase):
         run = self.finish(self.submit("tensors"))
         self.clear_log()
         self.ml()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.finish(run)
         self.assertEqual(self.outcome(run), ("interrupted", "checkpoint_incompatible"))
         self.assertEqual(self.logged("train"), [])
@@ -355,7 +355,7 @@ class TrainingTests(WorkerTestCase):
         self.ml(kill_at=17)
         run = self.finish(self.submit("step"))
         self.ml(resume_at=0)
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.finish(run)
         self.assertEqual(self.outcome(run), ("interrupted", "checkpoint_incompatible"))
         self.assertIn("step 0 instead of step 10", run.error.message)
@@ -369,7 +369,7 @@ class TrainingTests(WorkerTestCase):
         (checkpoint,) = self.checkpoints(run)
         self.assertIn("scaler.pt", {file.path for file in self.manifest(checkpoint).files})
         self.ml(precision="fp16")
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assert_succeeded(self.finish(run))
 
     def test_saved_checkpoints_are_separate_from_trainers_own(self):
@@ -394,7 +394,7 @@ class TrainingTests(WorkerTestCase):
         os.killpg(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGKILL)
         self.assertEqual(self.outcome(self.finish(run, training=restarted)), ("interrupted", "worker_disconnected"))
         self.ml()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.finish(run, training=restarted)
         self.assert_succeeded(run)
         self.assertEqual(self.adapter(run), self.adapter(reference))

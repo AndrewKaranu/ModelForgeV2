@@ -160,6 +160,29 @@
         "title": "BaseModelRef",
         "type": "object"
       },
+      "CancelRunRequest": {
+        "additionalProperties": false,
+        "description": "Cancel the current attempt.\n\nNewer events are allowed if cancelling would still do the same thing: stop a queued\nattempt, stop active work, or give up an interrupted run. If the run has already ended,\nnothing changes.",
+        "properties": {
+          "expected_attempt_id": {
+            "description": "The run's current attempt.",
+            "title": "Expected Attempt Id",
+            "type": "string"
+          },
+          "expected_event": {
+            "additionalProperties": true,
+            "description": "The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.",
+            "title": "Expected Event",
+            "type": "object"
+          }
+        },
+        "required": [
+          "expected_attempt_id",
+          "expected_event"
+        ],
+        "title": "CancelRunRequest",
+        "type": "object"
+      },
       "CheckpointPage": {
         "additionalProperties": false,
         "properties": {
@@ -1242,7 +1265,7 @@
       },
       "RetryRunRequest": {
         "additionalProperties": false,
-        "description": "Where a new attempt starts.\n\n`latest` uses the current attempt's most recently published available checkpoint. If\nit has none, the new attempt starts where the current one did: from the same\ncheckpoint or step 0. CPU test runs always start at step 0.",
+        "description": "Where a new attempt starts.\n\n`latest` uses the current attempt's most recently published available checkpoint. If\nit has none, the new attempt starts where the current one did: from the same\ncheckpoint or step 0. CPU test runs always start at step 0.\n\n`expected_event` must still be the run's latest event.",
         "properties": {
           "checkpoint_id": {
             "anyOf": [
@@ -1255,6 +1278,17 @@
             ],
             "title": "Checkpoint Id"
           },
+          "expected_attempt_id": {
+            "description": "The run's current attempt.",
+            "title": "Expected Attempt Id",
+            "type": "string"
+          },
+          "expected_event": {
+            "additionalProperties": true,
+            "description": "The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.",
+            "title": "Expected Event",
+            "type": "object"
+          },
           "start_from": {
             "default": "latest",
             "enum": [
@@ -1266,6 +1300,10 @@
             "type": "string"
           }
         },
+        "required": [
+          "expected_attempt_id",
+          "expected_event"
+        ],
         "title": "RetryRunRequest",
         "type": "object"
       },
@@ -1284,6 +1322,8 @@
               "output_not_found",
               "artifact_not_found",
               "idempotency_conflict",
+              "attempt_changed",
+              "run_changed",
               "run_not_interrupted",
               "run_storage_unavailable"
             ],
@@ -2870,6 +2910,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -2881,6 +2931,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2890,6 +2950,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Nothing was changed. The run is on another attempt (attempt_changed), or the expected event isn't in its history or cancelling would now do something else (run_changed)."
           },
           "422": {
             "content": {
@@ -3108,18 +3178,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RetryRunRequest"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Start"
+                "$ref": "#/components/schemas/RetryRunRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -3160,7 +3223,7 @@
                 }
               }
             },
-            "description": "Conflict"
+            "description": "Nothing was changed. The run is on another attempt (attempt_changed), the expected event isn't its latest (run_changed), or it isn't interrupted (run_not_interrupted)."
           },
           "422": {
             "content": {

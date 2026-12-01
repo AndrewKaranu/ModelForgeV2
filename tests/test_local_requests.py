@@ -12,6 +12,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from local_client import TestClient
+from run_controls import confirmed
 
 from modelforge.api import create_app, local_app
 from modelforge.job_ledger import CpuJobRequest
@@ -245,8 +246,10 @@ class LocalRequestTests(TestCase):
                     "json": {"name": "Returns", "allow_excluded_rows": True}, "headers": {"Idempotency-Key": "publish"},
                 }),
                 "submitRun": ("/api/runs", {"json": request.model_dump(), "headers": {"Idempotency-Key": "submit"}}),
-                "cancelRun": (f"/api/runs/{queued.run_id}/cancel", {}),
-                "retryRun": (f"/api/runs/{interrupted.run_id}/retry", {}),
+                "cancelRun": (f"/api/runs/{queued.run_id}/cancel", {"json": confirmed(ledger, queued.run_id)}),
+                "retryRun": (
+                    f"/api/runs/{interrupted.run_id}/retry", {"json": confirmed(ledger, interrupted.run_id)},
+                ),
             }
             writes = {
                 operation["operationId"]: (method.upper(), path)

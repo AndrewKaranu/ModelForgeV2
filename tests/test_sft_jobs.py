@@ -20,6 +20,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from local_client import TestClient
+from run_controls import cancel, confirmed, confirmed_over_http, retry
 from sft_controller import RECIPE, ROOT, setup
 
 from modelforge.api import build_local_app
@@ -28,7 +29,7 @@ from modelforge.dataset_store import DatasetStore
 from modelforge.job_ledger import JobError, JobLedger
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock
-from modelforge.run_contracts import SftJobRequest
+from modelforge.run_contracts import RetryRunRequest, SftJobRequest
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import SftConfigError, validate_run_events
 from modelforge.worker_protocol import AttemptSpec, write_new
@@ -275,7 +276,7 @@ class TrainingRunTests(TrainingTestCase):
         self.assertEqual(self.outcome(run), ("interrupted", "worker_incompatible"))
         self.assertEqual(self.ledger.preflight(run.run_id, run.attempt_id).worker_issues[0].code, "compiler_missing")
         self.plan(preflight={"worker_issues": [issue], "dataset_issues": [row_issue(1)]})
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(self.outcome(self.finish(run)), ("failed", "dataset_incompatible"))
 
     def test_every_attempt_must_use_the_runs_first_saved_config(self):
@@ -286,12 +287,12 @@ class TrainingRunTests(TrainingTestCase):
         # Changing the recipes doesn't affect this run.
         self.training.recipes = {RECIPE.recipe_id: RECIPE.model_copy(update={"recipe_version": 99})}
         self.plan(preflight={"precision": "fp16"})
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.finish(run)
         self.assertEqual(self.outcome(run), ("interrupted", "worker_incompatible"))
         self.assertIn("uses bf16", run.error.message)
         self.plan()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.finish(run)
         self.assertEqual((run.state, run.attempt_number), ("succeeded", 3))
         self.assertEqual(self.ledger.attempt(run.run_id, run.attempt_id).resolved_config, first)
@@ -353,7 +354,7 @@ class TrainingRunTests(TrainingTestCase):
                 self.assertTrue((self.folder(run) / "stop").exists())
         self.assertEqual(self.stages(), [])
         self.training.host.command = setup(self.control).command
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(self.finish(run).state, "succeeded")
 
     def test_missing_or_damaged_datasets_fail_before_launch(self):
@@ -461,7 +462,7 @@ class OwnershipTests(TrainingTestCase):
         frozen = self.freeze_launches(1)
         run, waiting = self.submit(), self.submit("next")
         self.drive(lambda: frozen)
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         self.training.tick()
         self.assertTrue(self.ledger.get(run.run_id).worker_active)
         with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
@@ -474,7 +475,7 @@ class OwnershipTests(TrainingTestCase):
         frozen = self.freeze_launches(1)
         run = self.submit()
         self.drive(lambda: frozen)
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(self.finish(run, training=self.new_coordinator()).state, "cancelled")
         before = self.ledger.get(run.run_id)
         os.kill(frozen[0], signal.SIGCONT)
@@ -521,7 +522,7 @@ class OwnershipTests(TrainingTestCase):
         self.assertFalse(restarted.host.has_started(run.attempt_id))
         restarted.tick()
         self.assertEqual(restarted._launches, {})
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
             self.assertEqual(self.finish(run, training=restarted).state, "cancelled")
         self.assertEqual(self.finish(waiting, training=restarted).state, "succeeded")
@@ -604,7 +605,7 @@ class OwnershipTests(TrainingTestCase):
         os.close(held)
         held = None
         # Another controller's training holds the lock too.
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         run = self.start_until_waiting("train", run)
         other = DatasetStore(self.temporary / "other")
         ledger = JobLedger(other.artifacts)
@@ -709,7 +710,7 @@ class RecoveryTests(TrainingTestCase):
         interrupted = self.finish(run)
         self.assertEqual(self.outcome(interrupted), DISCONNECTED)
         self.plan()
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         finished = self.finish(run)
         self.assertEqual((finished.state, finished.attempt_number), ("succeeded", 2))
         self.assertNotEqual(finished.attempt_id, run.attempt_id)
@@ -911,7 +912,7 @@ class CancellationTests(TrainingTestCase):
 
     def test_cancelling_a_queued_run_never_starts_it(self):
         run = self.submit()
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         for _ in range(3):
             self.training.tick()
         self.assertFalse(self.folder(run).exists())
@@ -927,7 +928,7 @@ class CancellationTests(TrainingTestCase):
                 run, real = self.submit(name), getattr(target, when)
 
                 def cancel_first(*args, **kwargs):
-                    self.ledger.cancel(run.run_id)
+                    cancel(self.ledger, run.run_id, run.attempt_id)
                     return real(*args, **kwargs)
 
                 with patch.object(target, when, side_effect=cancel_first):
@@ -941,7 +942,7 @@ class CancellationTests(TrainingTestCase):
             with self.subTest(stage):
                 run = self.start_until_waiting(stage, self.submit(stage))
                 waiting = self.submit(f"after-{stage}")
-                cancelled = self.ledger.cancel(run.run_id)
+                cancelled = cancel(self.ledger, run.run_id, run.attempt_id)
                 self.assertEqual((cancelled.state, cancelled.worker_active), ("cancelled", True))
                 self.assertFalse(self.ledger.claim_training())
                 before = len(self.events(run))
@@ -959,7 +960,7 @@ class CancellationTests(TrainingTestCase):
 
     def test_a_stage_that_ignores_sigterm_is_killed(self):
         run = self.start_until_waiting("train", ignore_term=True)
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         started = time.monotonic()
         self.assert_cancelled(self.finish(run))
         # The supervisor waits 10 seconds before it kills the stage.
@@ -973,7 +974,7 @@ class CancellationTests(TrainingTestCase):
                 # After a restart, the new controller must rely on the guard.
                 training = self.training if name.startswith("same") else self.new_coordinator()
                 os.kill(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGSTOP)
-                self.ledger.cancel(run.run_id)
+                cancel(self.ledger, run.run_id, run.attempt_id)
                 training.tick()
                 self.assertTrue(self.ledger.get(run.run_id).worker_active)
                 with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
@@ -983,13 +984,13 @@ class CancellationTests(TrainingTestCase):
         # Its guard is frozen too.
         run = self.start_until_waiting("train")
         os.killpg(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGSTOP)
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         with patch("modelforge.sft_jobs._KILL_SECONDS", 0.1):
             self.assert_cancelled(self.finish(run))
 
     def test_a_restart_before_the_stop_request_still_stops_the_worker(self):
         run = self.start_until_waiting("train")
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         self.assertFalse((self.folder(run) / "stop").exists())
         self.assert_cancelled(self.finish(run, training=self.new_coordinator()))
 
@@ -997,7 +998,7 @@ class CancellationTests(TrainingTestCase):
         run = self.start_until_waiting("train")
         self.release("go")
         self.wait(lambda: self.training.host.probe(run.attempt_id) == "exited")
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         before = len(self.events(run))
         self.assert_cancelled(self.finish(run))
         self.assertEqual(len(self.events(run)), before)
@@ -1008,7 +1009,7 @@ class CancellationTests(TrainingTestCase):
         messages = list(LocalAttemptHost(self.root).read_messages(run.attempt_id, 0))
         os.killpg(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGKILL)
         self.finish(run)
-        self.ledger.retry(run.run_id)
+        retry(self.ledger, run.run_id, run.attempt_id)
         before = self.ledger.get(run.run_id)
         for message in messages:
             with self.assertRaises(JobError) as refused:
@@ -1087,7 +1088,7 @@ class CleanupTests(TrainingTestCase):
         with patch("modelforge.local_attempt_host.write_new", side_effect=OSError("stopped")):
             self.drive(lambda: self.large(run.attempt_id))
         self.assertEqual(self.large(run.attempt_id), [f".{run.attempt_id}"])
-        self.ledger.cancel(run.run_id)
+        cancel(self.ledger, run.run_id, run.attempt_id)
         self.new_coordinator().tick()
         self.assertEqual(self.large(run.attempt_id), [])
 
@@ -1107,7 +1108,7 @@ class CleanupTests(TrainingTestCase):
         self.assertTrue((outside / "inputs").exists())
 
         # A cancelled attempt's files are kept until every process has exited.
-        self.ledger.cancel(running.run_id)
+        cancel(self.ledger, running.run_id, running.attempt_id)
         self.assertEqual(self.ledger.finished_attempts([running.attempt_id]), set())
         for name in ("unknown", ".unknown", "linked"):
             path = attempts / name
@@ -1148,7 +1149,7 @@ class OutputTests(TrainingTestCase):
         self.plan(train={"print": "first attempt", "kill": True})
         first = self.finish(self.submit())
         self.plan(train={"print": "second attempt"})
-        self.ledger.retry(first.run_id)
+        retry(self.ledger, first.run_id, first.attempt_id)
         second = self.finish(first)
         self.assertIn("first attempt", self.read(first).text)
         self.assertIn("second attempt", self.read(second).text)
@@ -1256,7 +1257,10 @@ class SubmissionTests(TrainingTestCase):
             (LocalAttemptHost(self.root, worker.command), {}),
         ):
             unavailable = SftCoordinator(self.ledger, self.store, host, recipes)
-            for attempt in (lambda: unavailable.submit(self.request, "new"), lambda: unavailable.check_retry(run.run_id)):
+            for attempt in (
+                lambda: unavailable.submit(self.request, "new"),
+                lambda: unavailable.retry(run.run_id, RetryRunRequest(**confirmed(self.ledger, run.run_id))),
+            ):
                 with self.assertRaises(JobError) as refused:
                     attempt()
                 self.assertEqual(refused.exception.code, "training_unavailable")
@@ -1388,7 +1392,10 @@ class ControllerTests(ControllerTestCase):
                     run_id = self.submit_over_http(point)
                     self.wait((self.control / "train.waiting").exists)
                     try:
-                        self.http("POST", f"/api/runs/{run_id}/cancel")
+                        self.http(
+                            "POST", f"/api/runs/{run_id}/cancel",
+                            confirmed(self.ledger, run_id),
+                        )
                     except OSError:
                         pass
                     self.assertEqual(first.wait(timeout=30), -signal.SIGKILL)
@@ -1424,7 +1431,9 @@ class ApiTests(TrainingTestCase):
             self.assertEqual((created.status_code, created.json()["kind"]), (201, "sft"))
             self.wait((self.control / "train.waiting").exists)
             route = f"/api/runs/{created.json()['run_id']}"
-            self.assertEqual(client.post(f"{route}/cancel").json()["state"], "cancelled")
+            self.assertEqual(client.post(
+                f"{route}/cancel", json=confirmed_over_http(lambda path: client.get(path).json(), route),
+            ).json()["state"], "cancelled")
             self.wait(lambda: not client.get(route).json()["worker_active"])
             missing = json.loads(json.dumps(body))
             missing["sft"]["train_dataset"]["version_id"] = "other"
@@ -1524,7 +1533,7 @@ class ApiTests(TrainingTestCase):
         with TestClient(build_local_app(None)) as client:
             responses = (
                 client.post("/api/runs", json=self.request.model_dump(mode="json"), headers={"Idempotency-Key": "new"}),
-                client.post(f"/api/runs/{run.run_id}/retry"),
+                client.post(f"/api/runs/{run.run_id}/retry", json=confirmed(self.ledger, run.run_id)),
             )
             for response in responses:
                 self.assertEqual((response.status_code, response.json()["code"]), (503, "training_unavailable"))

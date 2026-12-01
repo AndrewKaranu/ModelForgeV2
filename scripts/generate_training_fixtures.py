@@ -346,6 +346,7 @@ def build_run_fixtures() -> dict[str, str]:
         "created_at": time(step // 8), "available": available,
         "manifest": ref(pretty(checkpoint("run_e", "att_e1", step, "resumable", config)))}
     error = lambda code, message, **details: {"code": code, "message": message, **details}
+    events = [json.loads(line) for line in build_fixtures()["run-events-resumed.jsonl"].splitlines()]
     examples = {
         "runs": (JobPage, {"runs": runs, "next_offset": None}),
         "attempts": (AttemptPage, {"next_offset": None, "attempts": [
@@ -355,12 +356,12 @@ def build_run_fixtures() -> dict[str, str]:
         "checkpoints": (CheckpointPage, {"next_offset": None, "checkpoints": [
             checkpoint_item(32, True), checkpoint_item(16, False)]}),
         "events": (EventPage, {
-            "events": [json.loads(line) for line in build_fixtures()["run-events-resumed.jsonl"].splitlines()],
-            "next_after": len(build_fixtures()["run-events-resumed.jsonl"].splitlines()), "has_more": False}),
+            "events": events, "next_after": len(events), "has_more": False}),
         "output": (OutputPage, {
             "run_id": "run_e", "attempt_id": "att_e2", "offset": 0, "next_offset": 33, "complete": False,
             "text": "Loading weights\nStep 48 of 96...\n"}),
         "retry_from_checkpoint": (RetryRunRequest, {
+            "expected_attempt_id": "att_e2", "expected_event": events[-1],
             "start_from": "checkpoint", "checkpoint_id": "ckpt_run_e_32"}),
         "error_settings": (RunApiError, error(
             "config_invalid", "Check the training settings and try again.", total_issues=1, issues=[{
@@ -368,6 +369,10 @@ def build_run_fixtures() -> dict[str, str]:
                 "field_path": ["settings", "use_qlora"]}])),
         "error_training_unavailable": (RunApiError, error(
             "training_unavailable", "Training isn't available on this controller yet.")),
+        "error_attempt_changed": (RunApiError, error(
+            "attempt_changed", "This run is on another attempt, so the request was not applied.")),
+        "error_run_changed": (RunApiError, error(
+            "run_changed", "This run has changed, so the request was not applied.")),
     }
     document = {"note": "Contract examples only. None of these are results from real runs."}
     for name, (model, example) in examples.items():

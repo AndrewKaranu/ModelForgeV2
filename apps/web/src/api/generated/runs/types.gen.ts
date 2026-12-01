@@ -105,6 +105,32 @@ export type BaseModelRef = {
 };
 
 /**
+ * CancelRunRequest
+ *
+ * Cancel the current attempt.
+ *
+ * Newer events are allowed if cancelling would still do the same thing: stop a queued
+ * attempt, stop active work, or give up an interrupted run. If the run has already ended,
+ * nothing changes.
+ */
+export type CancelRunRequest = {
+    /**
+     * Expected Attempt Id
+     *
+     * The run's current attempt.
+     */
+    expected_attempt_id: string;
+    /**
+     * Expected Event
+     *
+     * The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.
+     */
+    expected_event: {
+        [key: string]: unknown;
+    };
+};
+
+/**
  * CheckpointPage
  */
 export type CheckpointPage = {
@@ -698,12 +724,28 @@ export type ResolvedSftConfig = {
  * `latest` uses the current attempt's most recently published available checkpoint. If
  * it has none, the new attempt starts where the current one did: from the same
  * checkpoint or step 0. CPU test runs always start at step 0.
+ *
+ * `expected_event` must still be the run's latest event.
  */
 export type RetryRunRequest = {
     /**
      * Checkpoint Id
      */
     checkpoint_id?: string | null;
+    /**
+     * Expected Attempt Id
+     *
+     * The run's current attempt.
+     */
+    expected_attempt_id: string;
+    /**
+     * Expected Event
+     *
+     * The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.
+     */
+    expected_event: {
+        [key: string]: unknown;
+    };
     /**
      * Start From
      */
@@ -717,7 +759,7 @@ export type RunApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'config_invalid' | 'training_unavailable' | 'run_not_found' | 'attempt_not_found' | 'checkpoint_not_found' | 'preflight_not_found' | 'output_not_found' | 'artifact_not_found' | 'idempotency_conflict' | 'run_not_interrupted' | 'run_storage_unavailable';
+    code: 'invalid_request' | 'config_invalid' | 'training_unavailable' | 'run_not_found' | 'attempt_not_found' | 'checkpoint_not_found' | 'preflight_not_found' | 'output_not_found' | 'artifact_not_found' | 'idempotency_conflict' | 'attempt_changed' | 'run_changed' | 'run_not_interrupted' | 'run_storage_unavailable';
     /**
      * Issues
      */
@@ -1513,7 +1555,7 @@ export type GetRunAttemptPreflightResponses = {
 export type GetRunAttemptPreflightResponse = GetRunAttemptPreflightResponses[keyof GetRunAttemptPreflightResponses];
 
 export type CancelRunData = {
-    body?: never;
+    body: CancelRunRequest;
     path: {
         /**
          * Run Id
@@ -1526,9 +1568,17 @@ export type CancelRunData = {
 
 export type CancelRunErrors = {
     /**
+     * Bad Request
+     */
+    400: RunApiError;
+    /**
      * Not Found
      */
     404: RunApiError;
+    /**
+     * Nothing was changed. The run is on another attempt (attempt_changed), or the expected event isn't in its history or cancelling would now do something else (run_changed).
+     */
+    409: RunApiError;
     /**
      * Unprocessable Entity
      */
@@ -1645,10 +1695,7 @@ export type ListRunEventsResponses = {
 export type ListRunEventsResponse = ListRunEventsResponses[keyof ListRunEventsResponses];
 
 export type RetryRunData = {
-    /**
-     * Start
-     */
-    body?: RetryRunRequest | null;
+    body: RetryRunRequest;
     path: {
         /**
          * Run Id
@@ -1669,7 +1716,7 @@ export type RetryRunErrors = {
      */
     404: RunApiError;
     /**
-     * Conflict
+     * Nothing was changed. The run is on another attempt (attempt_changed), the expected event isn't its latest (run_changed), or it isn't interrupted (run_not_interrupted).
      */
     409: RunApiError;
     /**

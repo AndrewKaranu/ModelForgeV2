@@ -562,7 +562,7 @@ The scripts are in [`evidence/mf-006b/session/`](evidence/mf-006b/session). They
 
 | Script | Purpose |
 |---|---|
-| `session.py` | Runs the checks through the HTTP API, using only the standard library. Each check has named conditions, and passes only if they all do. |
+| `session.py` | Runs the checks through the HTTP API, using only the standard library. Each check has named conditions, and passes only if they all do. It sends cancel and retry without [what the user saw](mf-006a-durable-jobs.md#cancel-and-retry), as the API expected at the time, so it can't be rerun as it is against the current API. |
 | `model_checks.py` | Runs the checks that use the real tokenizer and model directly: G2, part of G10, and G11. The ones that load the model take the GPU lock first. |
 | `change_manifest.py` | Changes a checkpoint's details for G9. It only accepts a folder whose name starts with `data-g9`. |
 | `folder_manifest.py` | Lists every file, folder, and link in `~/mf-003a` for G0, without changing anything. |

@@ -54,7 +54,7 @@ async function start(t, { training = false } = {}) {
       await writeFile(join(control, 'continue'), '');
       if (worker.exitCode !== null || worker.signalCode !== null) await server.start();
       const { runs } = await api('/runs');
-      for (const run of runs) await api(`/runs/${run.run_id}/cancel`, { method: 'POST' });
+      for (const run of runs) await change(api, run.run_id, 'cancel');
       await until(async () => (await api('/runs')).runs.every(run => !run.worker_active), 'every worker to exit', 60);
     }
     await server.stop();
@@ -77,6 +77,22 @@ async function submit(api, key, request) {
     method: 'POST', body: JSON.stringify(request),
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
   });
+}
+
+/** Cancel or retry a run without the page. The controller needs the last event, and a run can add another first. */
+async function change(api, runId, action) {
+  for (;;) {
+    const run = await api(`/runs/${runId}`);
+    const { events: [event] } = await api(`/runs/${runId}/events?after=${run.last_sequence - 1}&limit=1`);
+    try {
+      return await api(`/runs/${runId}/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_attempt_id: run.attempt_id, expected_event: event }),
+      });
+    } catch (error) {
+      if (!error.message.includes('run_changed')) throw error;
+    }
+  }
 }
 
 async function allEvents(api, runId) {
@@ -418,7 +434,7 @@ test('a CPU run keeps its history across a real controller restart, in every tab
   }
 
   // After a retry from somewhere else, the page moves to the new attempt. Ended runs are checked every 10 seconds.
-  await api(`/runs/${runId}/retry`, { method: 'POST' });
+  await change(api, runId, 'retry');
   await page.locator('.attempts button').getByText('Attempt 2 (current)').waitFor({ timeout: 15000 });
   assert.equal(await page.getByRole('heading', { name: /^Stages/ }).textContent(), 'Stages Attempt 2');
   await state(page).getByText('Running', { exact: true }).waitFor();
@@ -438,7 +454,7 @@ test('activity from before a restored backup is never shown as current', { timeo
 
   const retry = async () => {
     await server.start();
-    await api(`/runs/${runId}/retry`, { method: 'POST' });
+    await change(api, runId, 'retry');
     await until(async () => (await api(`/runs/${runId}`)).state === 'succeeded', 'the retry');
     return { run: await api(`/runs/${runId}`), events: await allEvents(api, runId) };
   };

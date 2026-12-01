@@ -17,6 +17,7 @@ from .cpu_jobs import CpuJobCoordinator
 from .job_ledger import JobError
 from .run_contracts import (
     AttemptPage,
+    CancelRunRequest,
     CheckpointPage,
     EventPage,
     JobPage,
@@ -38,7 +39,8 @@ _LOGGER = logging.getLogger(__name__)
 _ERRORS = {
     "run_not_found": 404, "attempt_not_found": 404, "checkpoint_not_found": 404,
     "preflight_not_found": 404, "output_not_found": 404, "artifact_not_found": 404,
-    "idempotency_conflict": 409, "run_not_interrupted": 409,
+    "idempotency_conflict": 409, "attempt_changed": 409, "run_changed": 409,
+    "run_not_interrupted": 409,
     "training_unavailable": 503,
 }
 _CHECK_SETTINGS = "Check the training settings and try again."
@@ -113,6 +115,22 @@ def _errors(*statuses: int) -> dict:
     return {status: {"model": RunApiError} for status in (*statuses, 422, 503)}
 
 
+_CANCEL_CONFLICT = {
+    "model": RunApiError,
+    "description": (
+        "Nothing was changed. The run is on another attempt (attempt_changed), or the expected event "
+        "isn't in its history or cancelling would now do something else (run_changed)."
+    ),
+}
+_RETRY_CONFLICT = {
+    "model": RunApiError,
+    "description": (
+        "Nothing was changed. The run is on another attempt (attempt_changed), the expected event isn't "
+        "its latest (run_changed), or it isn't interrupted (run_not_interrupted)."
+    ),
+}
+
+
 job_router = APIRouter(prefix="/api/runs", route_class=_JobRoute, tags=["runs"])
 
 
@@ -172,19 +190,20 @@ def list_run_checkpoints(
     return coordinator.ledger.checkpoints(run_id, offset, limit)
 
 
-@job_router.post("/{run_id}/cancel", responses=_errors(404), operation_id="cancelRun")
-async def cancel_run(run_id: str, coordinator: Coordinator, training: Training) -> JobRun:
-    run = await run_in_threadpool(coordinator.ledger.cancel, run_id)
+@job_router.post(
+    "/{run_id}/cancel", responses={**_errors(400, 404), 409: _CANCEL_CONFLICT}, operation_id="cancelRun",
+)
+async def cancel_run(run_id: str, body: CancelRunRequest, coordinator: Coordinator, training: Training) -> JobRun:
+    run = await run_in_threadpool(coordinator.ledger.cancel, run_id, body)
     training.wake()
     return run
 
 
-@job_router.post("/{run_id}/retry", responses=_errors(400, 404, 409), operation_id="retryRun")
-async def retry_run(
-    run_id: str, coordinator: Coordinator, training: Training, start: RetryRunRequest | None = None,
-) -> JobRun:
-    await run_in_threadpool(training.check_retry, run_id)
-    run = await run_in_threadpool(coordinator.ledger.retry, run_id, start or RetryRunRequest())
+@job_router.post(
+    "/{run_id}/retry", responses={**_errors(400, 404), 409: _RETRY_CONFLICT}, operation_id="retryRun",
+)
+async def retry_run(run_id: str, start: RetryRunRequest, coordinator: Coordinator, training: Training) -> JobRun:
+    run = await run_in_threadpool(training.retry, run_id, start)
     coordinator.wake()
     training.wake()
     return run

@@ -20,12 +20,13 @@ from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from local_client import TestClient
+from run_controls import cancel, confirmed_over_http, retry
 
 from modelforge.api import local_app
 from modelforge.artifact_store import ArtifactIntegrityError, ArtifactStore
 from modelforge.coordinator_lock import coordinator_lock
 from modelforge.job_ledger import CpuJobArtifact, CpuJobRequest, JobError, JobLedger
-from modelforge.run_contracts import RUN_ARTIFACT, PreflightReport, RetryRunRequest, RunApiError
+from modelforge.run_contracts import RUN_ARTIFACT, PreflightReport, RunApiError
 from modelforge.training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
@@ -41,6 +42,10 @@ RUNS = "/api/runs"
 LOG_WAIT = 0.05
 TRAINING_FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "fixtures" / "training"
 REQUEST = CpuJobRequest(kind="cpu_test", steps=2)
+
+
+def seen(client, route):
+    return confirmed_over_http(lambda path: client.get(path).json(), route)
 
 
 class JobLedgerTests(TestCase):
@@ -96,7 +101,7 @@ class JobLedgerTests(TestCase):
         ledger = JobLedger(self.store)
         ledger.interrupt_active()
         self.assertEqual(ledger.get(run.run_id).state, "interrupted")
-        retried = ledger.retry(run.run_id)
+        retried = retry(ledger, run.run_id, run.attempt_id)
         self.assertNotEqual(retried.attempt_id, old.attempt_id)
         current = self.finalizing(ledger)
         ref = self.artifact(current)
@@ -142,9 +147,9 @@ class JobLedgerTests(TestCase):
         run = self.ledger.submit(REQUEST, "cancel")
         attempt = self.finalizing()
         ref = self.artifact(attempt)
-        cancelled = self.ledger.cancel(run.run_id)
+        cancelled = cancel(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(cancelled.state, "cancelled")
-        self.assertEqual(self.ledger.cancel(run.run_id), cancelled)
+        self.assertEqual(cancel(self.ledger, run.run_id, run.attempt_id), cancelled)
         with self.assertRaises(JobError) as rejected:
             self.ledger.finalize(attempt, ref)
         self.assertEqual(rejected.exception.code, "stale_attempt")
@@ -221,13 +226,13 @@ class JobLedgerTests(TestCase):
     def test_runs_report_their_attempt_and_latest_error(self):
         first = self.interrupted("errors")
         self.assertEqual((first.attempt_number, first.error.code), (1, "worker_disconnected"))
-        retried = self.ledger.retry(first.run_id)
+        retried = retry(self.ledger, first.run_id, first.attempt_id)
         self.assertEqual((retried.attempt_number, retried.error), (2, None))
         page = self.ledger.attempts(first.run_id, 0, 1)
         self.assertEqual(([a.number for a in page.attempts], page.next_offset), ([2], 1))
         page = self.ledger.attempts(first.run_id, 1, 1)
         self.assertEqual(([a.attempt_id for a in page.attempts], page.next_offset), ([first.attempt_id], None))
-        self.assertEqual(self.ledger.cancel(first.run_id).error.code, "cancelled_by_user")
+        self.assertEqual(cancel(self.ledger, first.run_id, retried.attempt_id).error.code, "cancelled_by_user")
 
     def test_controller_recovery_and_the_cpu_queue_leave_training_runs_alone(self):
         active = self.ledger.submit(REQUEST, "sft-active")
@@ -253,7 +258,7 @@ class JobLedgerTests(TestCase):
         return self.ledger.get(run.run_id)
 
     def retry_start(self, run, **start):
-        self.ledger.retry(run.run_id, RetryRunRequest(**start))
+        retry(self.ledger, run.run_id, run.attempt_id, **start)
         chosen = self.ledger.attempts(run.run_id, 0, 1).attempts[0].start_checkpoint_id
         return chosen, self.interrupt_again(run)
 
@@ -276,11 +281,13 @@ class JobLedgerTests(TestCase):
 
         for missing in ("removed", "foreign", "unknown"):
             with self.subTest(checkpoint=missing), self.assertRaises(JobError) as rejected:
-                self.ledger.retry(run.run_id, RetryRunRequest(start_from="checkpoint", checkpoint_id=missing))
+                retry(self.ledger, run.run_id, start_from="checkpoint", checkpoint_id=missing)
             self.assertEqual(rejected.exception.code, "checkpoint_not_found")
         self.assertEqual(self.ledger.get(run.run_id), run)
-        self.assertEqual(self.retry_start(run, start_from="checkpoint", checkpoint_id="step-40")[0], "step-40")
-        self.assertIsNone(self.retry_start(run, start_from="beginning")[0])
+        chosen, run = self.retry_start(run, start_from="checkpoint", checkpoint_id="step-40")
+        self.assertEqual(chosen, "step-40")
+        chosen, run = self.retry_start(run, start_from="beginning")
+        self.assertIsNone(chosen)
 
     def test_latest_follows_the_current_attempt_and_never_a_skipped_checkpoint(self):
         run = self.interrupted("lineage")
@@ -309,7 +316,7 @@ class JobLedgerTests(TestCase):
 
         self.execute("UPDATE run_checkpoints SET expired_at = '2026-11-29T01:00:00+00:00' WHERE checkpoint_id = 'restart-5'")
         with self.assertRaisesRegex(JobError, "Choose another checkpoint") as rejected:
-            self.ledger.retry(run.run_id)
+            retry(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual(rejected.exception.code, "checkpoint_not_found")
         self.assertEqual(self.ledger.get(run.run_id), run)
 
@@ -317,7 +324,7 @@ class JobLedgerTests(TestCase):
         run = self.interrupted("cpu-checkpoint")
         self.add_checkpoint("cpu", run, 1)
         with self.assertRaises(JobError) as rejected:
-            self.ledger.retry(run.run_id, RetryRunRequest(start_from="checkpoint", checkpoint_id="cpu"))
+            retry(self.ledger, run.run_id, start_from="checkpoint", checkpoint_id="cpu")
         self.assertEqual(rejected.exception.code, "checkpoint_not_found")
         self.assertEqual(self.ledger.get(run.run_id), run)
         for start in ("latest", "beginning"):
@@ -341,7 +348,7 @@ class JobLedgerTests(TestCase):
                 self.assertEqual(self.ledger.attempts(run.run_id, 0, 1).attempts[0].worker, current.worker)
 
         self.execute("UPDATE run_attempts SET last_contact_at = ?", datetime.now(UTC).isoformat())
-        cancelled = self.ledger.cancel(run.run_id)
+        cancelled = cancel(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual((cancelled.state, cancelled.worker.health, cancelled.worker_active),
                          ("cancelled", "connected", True))
         self.execute("UPDATE run_attempts SET released_at = ?", datetime.now(UTC).isoformat())
@@ -351,7 +358,7 @@ class JobLedgerTests(TestCase):
     def test_an_earlier_attempts_process_still_counts_as_active(self):
         run = self.interrupted("overlap")
         self.execute("UPDATE run_attempts SET launched_at = '2026-11-29T00:00:00+00:00'")
-        retried = self.ledger.retry(run.run_id)
+        retried = retry(self.ledger, run.run_id, run.attempt_id)
         self.assertEqual((retried.worker, retried.worker_active), (None, True))
 
     def test_artifacts_must_match_their_run_attempt_and_kind(self):
@@ -433,7 +440,8 @@ class JobApiTests(TestCase):
             latest = self.wait_for(lambda: client.get(route).json(), "succeeded")
             self.assertEqual(self.submit(client, "api").json()["run_id"], latest["run_id"])
             self.assertEqual(self.submit(client, "api", 3).status_code, 409)
-            self.assertEqual(client.post(f"{route}/retry").status_code, 409)
+            refused = client.post(f"{route}/retry", json=seen(client, route))
+            self.assertEqual((refused.status_code, refused.json()["code"]), (409, "run_not_interrupted"))
             first = client.get(f"{route}/events", params={"limit": 2}).json()
             self.assertEqual(first["next_after"], 2)
             self.assertTrue(first["has_more"])
@@ -557,13 +565,12 @@ class JobApiTests(TestCase):
                         self.assertEqual(response.json()["code"], "run_storage_unavailable")
                         self.assertNotIn("train-12", response.text)
 
-    def test_retry_accepts_an_optional_starting_point(self):
+    def test_retry_requires_the_attempt_and_keeps_the_starting_point_rules(self):
         app = local_app()
         ledger = app.state.job_coordinator.ledger
         with TestClient(app) as client:
             for key, body, status, code in (
-                ("none", None, 200, None),
-                ("empty", None, 200, None),
+                ("latest-default", {}, 200, None),
                 ("latest", {"start_from": "latest"}, 200, None),
                 ("beginning", {"start_from": "beginning"}, 200, None),
                 ("missing", {"start_from": "checkpoint", "checkpoint_id": "x"}, 404, "checkpoint_not_found"),
@@ -575,10 +582,7 @@ class JobApiTests(TestCase):
                     with self.run_with_fault(ledger.artifacts, "put", OSError(errno.ENOSPC, "injected")):
                         route = f"{RUNS}/{self.submit(client, key).json()['run_id']}"
                         before = self.wait_for(lambda: client.get(route).json(), "interrupted")
-                    # An empty JSON body is the same as no body.
-                    response = client.post(f"{route}/retry", **(
-                        {"headers": {"Content-Type": "application/json"}} if key == "empty" else
-                        {} if body is None else {"json": body}))
+                    response = client.post(f"{route}/retry", json={**body, **seen(client, route)})
                     self.assertEqual((response.status_code, response.json().get("code")), (status, code))
                     if status == 200:
                         self.assertEqual((response.json()["attempt_number"], response.json()["error"]), (2, None))
@@ -637,9 +641,10 @@ class JobApiTests(TestCase):
             queued = f"{RUNS}/{second['run_id']}"
             self.assertEqual(client.get(queued).json()["state"], "queued")
             for route in (queued, active):
-                cancelled = client.post(f"{route}/cancel").json()
+                body = seen(client, route)
+                cancelled = client.post(f"{route}/cancel", json=body).json()
                 self.assertEqual(cancelled["state"], "cancelled")
-                self.assertEqual(client.post(f"{route}/cancel").json(), cancelled)
+                self.assertEqual(client.post(f"{route}/cancel", json=body).json(), cancelled)
                 self.assertEqual(client.get(f"{route}/artifact").status_code, 404)
                 events = client.get(f"{route}/events").json()["events"]
                 self.assertEqual(events[-1]["payload"]["error"]["code"], "cancelled_by_user")
@@ -762,7 +767,7 @@ class JobApiTests(TestCase):
             self.wait_for(lambda: client.get(route).json(), "interrupted")
             error = self.final_error(client, route)
             self.assertEqual((error["code"], error["retryable"]), ("runtime_error", True))
-            self.assertEqual(client.post(f"{route}/retry").status_code, 200)
+            self.assertEqual(client.post(f"{route}/retry", json=seen(client, route)).status_code, 200)
             self.wait_for(lambda: client.get(route).json(), "succeeded")
 
     def test_artifact_failures_keep_their_error_code(self):
@@ -837,7 +842,9 @@ class JobApiTests(TestCase):
     @staticmethod
     def http(port, method, path, body=None, *, key=None):
         conn = HTTPConnection("127.0.0.1", port, timeout=3)
-        headers = {"Content-Type": "application/json", "Idempotency-Key": key} if key else {}
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if key:
+            headers["Idempotency-Key"] = key
         with closing(conn):
             conn.request(method, path, json.dumps(body) if body is not None else None, headers)
             result = conn.getresponse()
@@ -864,7 +871,10 @@ class JobApiTests(TestCase):
             self.assertIsNone(interrupted["artifact"])
             waiting_run = self.wait_for(lambda: self.http(port, "GET", waiting)[1], "succeeded")
             self.assertEqual(waiting_run["attempt_id"], second["attempt_id"])
-            status, retried = self.http(port, "POST", f"{active}/retry")
+            status, retried = self.http(
+                port, "POST", f"{active}/retry",
+                confirmed_over_http(lambda path: self.http(port, "GET", path)[1], active),
+            )
             self.assertEqual(status, 200)
             self.assertNotEqual(retried["attempt_id"], interrupted["attempt_id"])
             final = self.wait_for(lambda: self.http(port, "GET", active)[1], "succeeded")

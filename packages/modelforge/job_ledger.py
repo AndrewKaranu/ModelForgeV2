@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -18,6 +18,7 @@ from .run_contracts import (
     RUN_ARTIFACT,
     RUN_REQUEST,
     AttemptPage,
+    CancelRunRequest,
     CheckpointPage,
     CpuJobArtifact,
     CpuJobRequest,
@@ -72,6 +73,37 @@ class JobError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+# These are fixed, so a refusal never repeats anything from the request.
+ATTEMPT_CHANGED = "This run is on another attempt, so the request was not applied."
+RUN_CHANGED = "This run has changed, so the request was not applied."
+TRAINING_UNAVAILABLE = "Training isn't available on this controller yet."
+
+
+def _same_cancel(before: str, after: str) -> bool:
+    """Whether cancelling does the same thing in both states."""
+    return before == after or (before in _ACTIVE and after in _ACTIVE)
+
+
+def _same_json(saved: Any, sent: Any) -> bool:
+    """Whether a client sent back this JSON, even if JavaScript rewrote its numbers.
+
+    JavaScript writes 1.0 as 1, and rounds the digits of larger whole numbers: 1.2345678901234567e17
+    becomes 123456789012345660. Reading either one as a float gives the saved value back.
+    """
+    if isinstance(saved, dict):
+        return isinstance(sent, dict) and saved.keys() == sent.keys() and all(
+            _same_json(value, sent[key]) for key, value in saved.items())
+    if isinstance(saved, list):
+        return isinstance(sent, list) and len(saved) == len(sent) and all(map(_same_json, saved, sent))
+    if isinstance(saved, float) and type(sent) is int:
+        try:
+            return saved == float(sent)
+        except OverflowError:
+            return False
+    # In Python, True == 1.
+    return type(saved) is type(sent) and saved == sent
 
 
 @dataclass(frozen=True)
@@ -251,7 +283,7 @@ class JobLedger:
             if (prior := self._submitted(db, request, key)) is not None:
                 return prior
             if not isinstance(request, CpuJobRequest) and config is None:
-                raise JobError("training_unavailable", "Training isn't available on this controller yet.")
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
             # A run can't be saved without its current attempt, so the attempt goes first.
             db.execute("""
@@ -437,11 +469,44 @@ class JobLedger:
             row = self._active(db, attempt)
             self._append(db, row, self._transition(row, "interrupted", error))
 
-    def cancel(self, run_id: str) -> JobRun:
+    @staticmethod
+    def _require_shown(db: sqlite3.Connection, row: sqlite3.Row, shown: CancelRunRequest | RetryRunRequest) -> int:
+        """Check that the user saw this attempt and this history. Returns the sequence of the last event they saw.
+
+        Call this in the transaction that makes the change, before any other check. Events never
+        change, so if this one matches, every event before it does too.
+        """
+        if row["attempt_id"] != shown.expected_attempt_id:
+            raise JobError("attempt_changed", ATTEMPT_CHANGED)
+        sequence = shown.expected_event.get("sequence")
+        # In Python, True is also an int.
+        if type(sequence) is int and 1 <= sequence <= row["last_sequence"]:
+            saved = db.execute(
+                "SELECT event_json FROM run_events WHERE run_id = ? AND sequence = ?", (row["run_id"], sequence),
+            ).fetchone()
+            if saved is not None:
+                event = RunEvent.model_validate_json(saved["event_json"])
+                # An earlier attempt's event can't show the current attempt.
+                if event.attempt_id == row["attempt_id"] and _same_json(
+                    event.model_dump(mode="json"), shown.expected_event,
+                ):
+                    return sequence
+        raise JobError("run_changed", RUN_CHANGED)
+
+    def cancel(self, run_id: str, shown: CancelRunRequest) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
+            sequence = self._require_shown(db, row, shown)
             if row["state"] in TERMINAL_STATES:
                 return self._run(row)
+            # The first newer state change says which state the user saw.
+            change = db.execute("""
+                SELECT json_extract(event_json, '$.payload.from_state') AS state FROM run_events
+                WHERE run_id = ? AND sequence > ? AND json_extract(event_json, '$.payload.type') = 'state_changed'
+                ORDER BY sequence LIMIT 1
+            """, (run_id, sequence)).fetchone()
+            if change is not None and not _same_cancel(change["state"], row["state"]):
+                raise JobError("run_changed", RUN_CHANGED)
             self._append(db, row, self._transition(row, "cancelled", _CANCELLED))
             return self._run(self._row(db, run_id))
 
@@ -490,11 +555,17 @@ class JobLedger:
             raise JobError("checkpoint_not_found", message)
         return wanted
 
-    def retry(self, run_id: str, start: RetryRunRequest = RetryRunRequest()) -> JobRun:
+    def retry(self, run_id: str, start: RetryRunRequest, *, training_available: bool = True) -> JobRun:
         with self._write() as db:
             row = self._row(db, run_id)
+            sequence = self._require_shown(db, row, start)
+            # Don't queue a training run that nothing can start.
+            if row["kind"] == "sft" and not training_available:
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             if row["state"] != "interrupted":
                 raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
+            if sequence != row["last_sequence"]:
+                raise JobError("run_changed", RUN_CHANGED)
             checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
             db.execute("""
                 INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
