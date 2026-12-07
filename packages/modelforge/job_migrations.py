@@ -34,6 +34,19 @@ def _only_written_by(version: int) -> str:
     """
 
 
+def _frozen(table: str, label: str, columns: str) -> tuple[str, str]:
+    """Reject changes to saved columns, and deleting saved rows."""
+    return (f"""
+        CREATE TRIGGER {table}_frozen BEFORE UPDATE OF {columns} ON {table}
+        BEGIN SELECT RAISE(ABORT, '{label} cannot be changed'); END
+    """, f"""
+        CREATE TRIGGER {table}_kept BEFORE DELETE ON {table}
+        BEGIN SELECT RAISE(ABORT, '{label} cannot be changed'); END
+    """)
+
+
+_STAGE = "stage TEXT NOT NULL CHECK (stage IN ('baseline', 'training', 'tuned'))"
+
 _MIGRATIONS = (
     ("""
         CREATE TABLE runs (
@@ -125,6 +138,52 @@ _MIGRATIONS = (
     """, _current_attempt_exists("insert", "INSERT"),
      _current_attempt_exists("update", "UPDATE OF run_id, attempt_id"),
      _only_written_by(2)),
+    # Experiments. A revision freezes its inputs. Each step keeps the exact request it replays,
+    # and is bound once to the run that request queued. Nothing here is ever deleted.
+    ("""
+        CREATE TABLE experiment_revisions (
+            revision_id TEXT PRIMARY KEY NOT NULL,
+            experiment_id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK (number > 0),
+            request_key TEXT UNIQUE NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('automatic', 'pause_after_baseline', 'manual')),
+            definition_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            cancel_requested_at TEXT,
+            UNIQUE (experiment_id, number)
+        )
+    """, *_frozen("experiment_revisions", "Experiment revisions",
+                  "revision_id, experiment_id, number, request_key, mode, definition_json, created_at"),
+     _write_once("experiment_revisions", "cancel_requested_at"),
+     f"""
+        CREATE TABLE experiment_approvals (
+            revision_id TEXT NOT NULL REFERENCES experiment_revisions (revision_id),
+            {_STAGE},
+            approved_at TEXT NOT NULL,
+            PRIMARY KEY (revision_id, stage)
+        )
+    """, *_frozen("experiment_approvals", "Experiment approvals", "revision_id, stage, approved_at"),
+     f"""
+        CREATE TABLE experiment_steps (
+            submit_key TEXT PRIMARY KEY NOT NULL,
+            revision_id TEXT NOT NULL REFERENCES experiment_revisions (revision_id),
+            {_STAGE},
+            dataset_id TEXT NOT NULL,
+            version_id TEXT NOT NULL,
+            manifest_sha256 TEXT NOT NULL,
+            manifest_size_bytes INTEGER NOT NULL CHECK (manifest_size_bytes >= 0),
+            request_json TEXT NOT NULL,
+            prepared_at TEXT NOT NULL,
+            run_id TEXT UNIQUE REFERENCES runs (run_id),
+            error_json TEXT,
+            UNIQUE (revision_id, stage, dataset_id, version_id)
+        )
+    """, *_frozen("experiment_steps", "Experiment steps",
+                  "submit_key, revision_id, stage, dataset_id, version_id, manifest_sha256, "
+                  "manifest_size_bytes, request_json, prepared_at"),
+     _write_once("experiment_steps", "run_id"),
+     "DROP TRIGGER run_events_ledger_version",
+     _only_written_by(3)),
 )
 LEDGER_VERSION = len(_MIGRATIONS)
 

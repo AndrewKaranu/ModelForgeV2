@@ -211,6 +211,35 @@ class JobLedger:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """A connection for reads that span runs and the records that refer to them."""
+        with self._connection() as db:
+            yield db
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction for changes that span runs and the records that refer to them.
+
+        It refuses to write if another ModelForge version has changed the schema since this
+        process opened the database. Pass the connection to the `*_in` methods.
+        """
+        with self._write() as db:
+            (version,) = db.execute("PRAGMA user_version").fetchone()
+            if version != LEDGER_VERSION:
+                raise JobError("ledger_outdated", "Another ModelForge version upgraded this run database. Restart ModelForge.")
+            yield db
+
+    @classmethod
+    def run_in(cls, db: sqlite3.Connection, run_id: str) -> JobRun:
+        return cls._run(cls._row(db, run_id))
+
+    @classmethod
+    def find_in(cls, db: sqlite3.Connection, key: str) -> JobRun | None:
+        """The run a submission key created, whatever its request."""
+        row = db.execute(f"{_RUNS} WHERE runs.submit_key = ?", (key,)).fetchone()
+        return cls._run(row) if row is not None else None
+
     @staticmethod
     def _row(db: sqlite3.Connection, run_id: str) -> sqlite3.Row:
         row = db.execute(f"{_RUNS} WHERE runs.run_id = ?", (run_id,)).fetchone()
@@ -283,30 +312,34 @@ class JobLedger:
 
     def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
         """Queue a run. GPU jobs save their submission-time config with the request."""
-        submitted = request.model_dump_json()
         with self._write() as db:
-            if (prior := self._submitted(db, request, key)) is not None:
-                return prior
-            if not isinstance(request, CpuJobRequest) and config is None:
-                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
-            if isinstance(request, EvalRequest) and (not isinstance(config, ResolvedEvalConfig) or request != config.request):
-                raise ValueError("An evaluation must save the config resolved for its request")
-            if request.kind == "sft" and not isinstance(config, ResolvedSftConfig):
-                raise ValueError("A training run must save its resolved training config")
-            run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
-            # A run can't be saved without its current attempt, so the attempt goes first.
-            db.execute("""
-                INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
-            """, (attempt_id, run_id, now))
-            db.execute("""
-                INSERT INTO runs (
-                    run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (run_id, key, submitted, attempt_id, fence, now, now, request.kind,
-                  config.model_dump_json() if config is not None else None))
-            row = self._row(db, run_id)
-            self._append(db, row, self._transition(row, "queued"))
-            return self._run(self._row(db, run_id))
+            return self.submit_in(db, request, key, config)
+
+    def submit_in(self, db: sqlite3.Connection, request: RunRequest, key: str,
+                  config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
+        """`submit` inside the caller's write transaction."""
+        if (prior := self._submitted(db, request, key)) is not None:
+            return prior
+        if not isinstance(request, CpuJobRequest) and config is None:
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        if isinstance(request, EvalRequest) and (not isinstance(config, ResolvedEvalConfig) or request != config.request):
+            raise ValueError("An evaluation must save the config resolved for its request")
+        if request.kind == "sft" and not isinstance(config, ResolvedSftConfig):
+            raise ValueError("A training run must save its resolved training config")
+        run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
+        # A run can't be saved without its current attempt, so the attempt goes first.
+        db.execute("""
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
+        """, (attempt_id, run_id, now))
+        db.execute("""
+            INSERT INTO runs (
+                run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (run_id, key, request.model_dump_json(), attempt_id, fence, now, now, request.kind,
+              config.model_dump_json() if config is not None else None))
+        row = self._row(db, run_id)
+        self._append(db, row, self._transition(row, "queued"))
+        return self._run(self._row(db, run_id))
 
     def get(self, run_id: str) -> JobRun:
         with self._connection() as db:
@@ -520,6 +553,18 @@ class JobLedger:
             self._append(db, row, self._transition(row, "cancelled", _CANCELLED))
             return self._run(self._row(db, run_id))
 
+    def cancel_current_in(self, db: sqlite3.Connection, run_id: str) -> JobRun:
+        """Cancel whatever the run's current attempt is doing, inside the caller's transaction.
+
+        For a durable cancellation the caller already recorded, such as an experiment's. The
+        user confirmed that intent, not one attempt, so this reads the current attempt and its
+        latest event in the same transaction. A run that has ended is unchanged.
+        """
+        row = self._row(db, run_id)
+        if row["state"] not in TERMINAL_STATES:
+            self._append(db, row, self._transition(row, "cancelled", _CANCELLED))
+        return self._run(self._row(db, run_id))
+
     def interrupt_active(self) -> None:
         """Interrupt runs whose executor was part of the controller process.
 
@@ -569,25 +614,31 @@ class JobLedger:
     def retry(self, run_id: str, start: RetryRunRequest, *, training_available: bool = True,
               evaluation_available: bool = True) -> JobRun:
         with self._write() as db:
-            row = self._row(db, run_id)
-            sequence = self._require_shown(db, row, start)
-            # Don't queue a training run that nothing can start.
-            if ((row["kind"] == "sft" and not training_available)
-                    or (row["kind"] == "eval" and not evaluation_available)):
-                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
-            if row["state"] != "interrupted":
-                raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
-            if sequence != row["last_sequence"]:
-                raise JobError("run_changed", RUN_CHANGED)
-            checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
-            db.execute("""
-                INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
-                VALUES (?, ?, ?, ?, ?)
-            """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id))
-            db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (attempt_id, uuid4().hex, run_id))
-            row = self._row(db, run_id)
-            self._append(db, row, self._transition(row, "queued"))
-            return self._run(self._row(db, run_id))
+            return self.retry_in(db, run_id, start, training_available=training_available,
+                                 evaluation_available=evaluation_available)
+
+    def retry_in(self, db: sqlite3.Connection, run_id: str, start: RetryRunRequest, *,
+                 training_available: bool = True, evaluation_available: bool = True) -> JobRun:
+        """`retry` inside the caller's write transaction."""
+        row = self._row(db, run_id)
+        sequence = self._require_shown(db, row, start)
+        # Don't queue a training run that nothing can start.
+        if ((row["kind"] == "sft" and not training_available)
+                or (row["kind"] == "eval" and not evaluation_available)):
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        if row["state"] != "interrupted":
+            raise JobError("run_not_interrupted", "Only an interrupted run can start a new attempt.")
+        if sequence != row["last_sequence"]:
+            raise JobError("run_changed", RUN_CHANGED)
+        checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
+        db.execute("""
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
+            VALUES (?, ?, ?, ?, ?)
+        """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id))
+        db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (attempt_id, uuid4().hex, run_id))
+        row = self._row(db, run_id)
+        self._append(db, row, self._transition(row, "queued"))
+        return self._run(self._row(db, run_id))
 
     # ==================== Training attempts ====================
 

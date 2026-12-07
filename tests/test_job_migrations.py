@@ -135,9 +135,9 @@ class RunMigrationTests(TestCase):
             self.assertEqual((retried["attempt_number"], retried["error"]), (2, None))
 
     def test_a_failure_at_any_step_leaves_version_1_unchanged(self):
-        first, second = job_migrations._MIGRATIONS
+        first, second, *later = job_migrations._MIGRATIONS
         for step in range(len(second) + 1):
-            failing = (first, (*second[:step], "SELECT injected_failure()", *second[step:]))
+            failing = (first, (*second[:step], "SELECT injected_failure()", *second[step:]), *later)
             with self.subTest(step=step):
                 with patch.object(job_migrations, "_MIGRATIONS", failing):
                     with self.assertRaisesRegex(sqlite3.OperationalError, "injected_failure"):
