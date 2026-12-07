@@ -139,7 +139,7 @@ npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 
-Run the browser tests after building the frontend. They cover dataset import, [run views](tasks/mf-007c-run-views.md), the local request checks, and framing. The request and framing tests include the Vite proxy, `vite preview`, changed ports, pages on other ports, and DNS rebinding. The run tests restart the real controller during CPU test runs and during training with stand-in stages, so they don't need a GPU. They use temporary folders and their own ports, and never open `~/.modelforge`. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
+Run the browser tests after building the frontend. They cover dataset import, [run views](tasks/mf-007c-run-views.md), [experiments](tasks/mf-008a-experiment-web.md), the local request checks, and framing. The request and framing tests include the Vite proxy, `vite preview`, changed ports, pages on other ports, and DNS rebinding. The run tests restart the real controller during CPU test runs and during training with stand-in stages, so they don't need a GPU. They use temporary folders and their own ports, and never open `~/.modelforge`. GitHub Actions installs the Linux browser dependencies using `--with-deps`.
 
 ```sh
 npm --prefix apps/web exec -- playwright-core install --only-shell chromium
