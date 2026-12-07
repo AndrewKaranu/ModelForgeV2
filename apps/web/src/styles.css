@@ -149,6 +149,20 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .row-counts .count-invalid dd { color: #a63d29; }
 .review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(211px, 278px); align-items: start; gap: 17px; }
 .preview-panel, .save-panel, .details-panel { padding: 17px; min-width: 0; }
+.split-panel { margin-top: 17px; padding: 17px; display: grid; gap: 14px; }
+.split-panel .error-banner { margin-top: 0; }
+.split-panel .error-banner ul, .split-notes { margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.split-notes { color: #394660; }
+.split-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; }
+.split-controls .field { width: 170px; }
+.split-controls .exclusion { align-self: center; }
+.split-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.split-table caption { text-align: left; padding-bottom: 7px; }
+.split-table th, .split-table td { padding: 8px 9px; border-bottom: 1px solid var(--line); text-align: right; }
+.split-table th:first-child { text-align: left; }
+.split-table thead th { color: var(--muted); font-weight: 650; }
+.split-links { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 0; list-style: none; font-size: 14px; font-weight: 650; }
+.split-links a { color: var(--primary); text-decoration: none; }
 .save-panel { display: grid; gap: 14px; }
 .save-panel .error-banner { margin-top: 0; }
 .exclusion { display: flex; align-items: flex-start; gap: 7px; color: #394660; font-size: 13px; line-height: 1.4; }

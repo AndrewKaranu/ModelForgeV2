@@ -6,12 +6,14 @@ import logging
 import os
 import sqlite3
 import sys
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from itertools import islice
+from tempfile import TemporaryFile
 from uuid import uuid4
 
 from fastapi import UploadFile
@@ -19,7 +21,19 @@ from pydantic import TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
-from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest, RejectedRow
+from .dataset_contracts import (
+    SPLIT_ROLES,
+    ArtifactRef,
+    ConversationRow,
+    DatasetManifest,
+    DatasetShard,
+    RejectedRow,
+    SplitDerivation,
+    SplitMember,
+    SplitParent,
+    SplitRole,
+    ValidationSummary,
+)
 from .dataset_import_api import (
     AcceptedPreviewRow,
     DatasetImportAlreadyPublished,
@@ -35,12 +49,17 @@ from .dataset_import_api import (
     ImportRowsPage,
     ImportStatus,
     PublishImportRequest,
+    PublishSplitRequest,
     RejectedPreviewRow,
     RowFilter,
+    SplitPreview,
+    SplitPublication,
+    SplitSettings,
 )
 from .dataset_jsonl import ParsedDataset, validate_jsonl
+from .dataset_splits import SPLITTER_VERSION, SplitPlan, plan_split
 from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
-from .training_contracts import DatasetVersionRef
+from .training_contracts import DatasetVersionRef, _canonical_sha256
 
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
@@ -56,6 +75,10 @@ class _StagedImport:
     source: ArtifactRef
     expires_at: datetime
     result: ParsedDataset | ImportFailure | None
+
+
+def _split_id(kind: str, parent: DatasetVersionRef, key: str, role: SplitRole) -> str:
+    return _canonical_sha256(["modelforge.split.v1", kind, parent.dataset_id, parent.version_id, key, role])[:32]
 
 
 class _Replay(Exception):
@@ -365,6 +388,114 @@ class LocalDatasetImportService:
     async def dataset_version_rejections(self, dataset_id: str, version_id: str):
         manifest = await run_in_threadpool(self._version, dataset_id, version_id)
         return await self._report(manifest.rejection_report)
+
+    async def preview_split(self, dataset_id: str, version_id: str, settings: SplitSettings) -> SplitPreview:
+        def preview() -> SplitPreview:
+            return self._plan_split(self._version_ref(dataset_id, version_id), settings)[1].preview
+
+        try:
+            return await run_in_threadpool(preview)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not plan dataset splits (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The version could not be read. Check local storage and try again.") from None
+
+    def _plan_split(self, ref: DatasetVersionRef, settings: SplitSettings) -> tuple[DatasetManifest, SplitPlan]:
+        manifest = self.store.read_manifest(ref.manifest)
+        with closing(self._shard_lines(manifest)) as lines:
+            rows = (ConversationRow.model_validate_json(line) for line in lines)
+            return manifest, plan_split(ref, rows, settings, derived=manifest.derivation is not None)
+
+    def _shard_lines(self, manifest: DatasetManifest) -> Iterator[bytes]:
+        for shard in manifest.shards:
+            with self.store.artifacts.open(shard.artifact) as stream:
+                yield from stream
+
+    async def publish_split(
+        self, dataset_id: str, version_id: str, request: PublishSplitRequest, idempotency_key: str,
+    ) -> SplitPublication:
+        try:
+            return await run_in_threadpool(self._publish_split, dataset_id, version_id, request, idempotency_key)
+        except (*_STORAGE_ERRORS, DatasetVersionConflict, InvalidDatasetArtifact) as error:
+            _LOGGER.warning("Could not publish dataset splits (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The splits could not be saved. Retry using the same attempt.") from None
+
+    def _publish_split(
+        self, dataset_id: str, version_id: str, request: PublishSplitRequest, key: str,
+    ) -> SplitPublication:
+        ref = self._version_ref(dataset_id, version_id)
+        # Deriving IDs from the key lets a retry find a commit whose response was lost.
+        members = tuple(SplitMember(
+            role=role, dataset_id=_split_id("dataset", ref, key, role), version_id=_split_id("version", ref, key, role),
+        ) for role in SPLIT_ROLES)
+        previous = self._split_replay(members, request)
+        if previous is not None:
+            return previous
+
+        settings = SplitSettings(seed=request.seed, balance_test_kinds=request.balance_test_kinds)
+        parent, plan = self._plan_split(ref, settings)
+        if plan.preview.failures:
+            raise DatasetImportError("split_not_possible", plan.preview.failures[0].message)
+        if plan.preview.plan_sha256 != request.plan_sha256:
+            raise DatasetImportError("split_plan_changed", "These settings give a different plan. Preview the splits again, then save.")
+
+        shards = self._write_split_shards(parent, plan.roles)
+        created_at = self.clock()
+        manifests = tuple(DatasetManifest(
+            schema_version=2, dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
+            name=f"{parent.name} · {member.role}", created_at=created_at, sources=parent.sources,
+            shards=(shards[member.role],),
+            validation=ValidationSummary(
+                total_rows=shards[member.role].row_count, accepted_rows=shards[member.role].row_count, rejected_rows=0,
+            ),
+            derivation=SplitDerivation(
+                kind="split", splitter_version=SPLITTER_VERSION, parent=SplitParent(**ref.model_dump()),
+                role=member.role, seed=request.seed, balance_test_kinds=request.balance_test_kinds,
+                plan_sha256=request.plan_sha256, members=members,
+            ),
+        ) for member in members)
+        try:
+            refs = self.store.publish_all(manifests)
+        except DatasetVersionConflict:
+            # A concurrent request with the same key committed first.
+            previous = self._split_replay(members, request)
+            if previous is None:
+                raise
+            return previous
+        return SplitPublication(plan_sha256=request.plan_sha256, **{
+            member.role: DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=manifest)
+            for member, manifest in zip(members, refs)
+        })
+
+    def _split_replay(self, members: tuple[SplitMember, ...], request: PublishSplitRequest) -> SplitPublication | None:
+        refs = [self.store.get_version_ref(member.dataset_id, member.version_id) for member in members]
+        if all(ref is None for ref in refs):
+            return None
+        if any(ref is None for ref in refs):
+            raise DatasetVersionConflict("version_exists", "Only some versions of this split are committed")
+        for ref in refs:
+            derivation = self.store.read_manifest(ref).derivation
+            if derivation is None or (derivation.seed, derivation.balance_test_kinds, derivation.plan_sha256) != (
+                request.seed, request.balance_test_kinds, request.plan_sha256,
+            ):
+                raise DatasetImportError("idempotency_conflict", "This key is already associated with different split settings.")
+        return SplitPublication(plan_sha256=request.plan_sha256, **{
+            member.role: DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=ref)
+            for member, ref in zip(members, refs)
+        })
+
+    def _write_split_shards(self, parent: DatasetManifest, roles: tuple[SplitRole, ...]) -> dict[SplitRole, DatasetShard]:
+        """Copy each parent row's exact bytes into its split's shard."""
+        with ExitStack() as stack:
+            files = {role: stack.enter_context(TemporaryFile(dir=self.store.artifacts.staging)) for role in SPLIT_ROLES}
+            with closing(self._shard_lines(parent)) as lines:
+                for line, role in zip(lines, roles, strict=True):
+                    files[role].write(line if line.endswith(b"\n") else line + b"\n")
+            counts = Counter(roles)
+            shards = {}
+            for role, file in files.items():
+                file.seek(0)
+                shards[role] = DatasetShard(artifact=self.store.artifacts.put(file), row_count=counts[role])
+            return shards
 
     async def _report(self, ref: ArtifactRef | None):
         if ref is None:

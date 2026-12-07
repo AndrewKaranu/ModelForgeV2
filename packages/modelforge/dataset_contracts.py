@@ -175,10 +175,50 @@ class DatasetShard(_Contract):
     row_count: PositiveInt
 
 
+SplitRole = Literal["train", "validation", "test"]
+SPLIT_ROLES: tuple[SplitRole, ...] = ("train", "validation", "test")
+SplitSeed = Annotated[int, Field(ge=0, le=2**31 - 1)]
+
+
+class SplitParent(_Contract):
+    """The exact version a split was drawn from. It has the same shape as a training DatasetVersionRef."""
+
+    dataset_id: NonBlank
+    version_id: NonBlank
+    manifest: ArtifactRef
+
+
+class SplitMember(_Contract):
+    role: SplitRole
+    dataset_id: NonBlank
+    version_id: NonBlank
+
+
+class SplitDerivation(_Contract):
+    """One of three versions published together from a parent version."""
+
+    kind: Literal["split"]
+    splitter_version: Literal[1]
+    parent: SplitParent
+    role: SplitRole
+    seed: SplitSeed
+    balance_test_kinds: bool
+    plan_sha256: Sha256Digest
+    members: tuple[SplitMember, SplitMember, SplitMember]
+
+    @model_validator(mode="after")
+    def check_members(self) -> Self:
+        if tuple(member.role for member in self.members) != SPLIT_ROLES:
+            raise ValueError("Split members must be train, validation, and test, in that order")
+        if len({member.dataset_id for member in self.members}) != 3:
+            raise ValueError("Each split must be a separate dataset")
+        return self
+
+
 class DatasetManifest(_Contract):
     """Frozen description of one committed dataset version."""
 
-    schema_version: Annotated[int, Field(ge=1, le=1)]
+    schema_version: Annotated[int, Field(ge=1, le=2)]
     dataset_id: NonBlank
     version_id: NonBlank
     version_number: PositiveInt
@@ -189,9 +229,19 @@ class DatasetManifest(_Contract):
     shards: Annotated[tuple[DatasetShard, ...], Field(min_length=1)]
     validation: ValidationSummary
     rejection_report: ArtifactRef | None = None
+    # Omitted when absent, so schema 1 manifests keep their exact bytes and checksums.
+    derivation: Annotated[SplitDerivation | None, Field(exclude_if=lambda value: value is None)] = None
 
     @model_validator(mode="after")
     def check_manifest(self) -> Self:
+        if (self.schema_version == 2) != (self.derivation is not None):
+            raise ValueError("Schema version 2 manifests, and only those, describe a derivation")
+        if self.derivation is not None:
+            member = self.derivation.members[SPLIT_ROLES.index(self.derivation.role)]
+            if (member.dataset_id, member.version_id) != (self.dataset_id, self.version_id):
+                raise ValueError("A split must list itself as the member for its role")
+            if self.derivation.parent.dataset_id == self.dataset_id:
+                raise ValueError("A split is a new dataset, separate from its parent")
         if (self.version_number == 1) != (self.parent_version_id is None):
             raise ValueError("Only the first version can omit a parent version ID")
         if self.version_id == self.parent_version_id:

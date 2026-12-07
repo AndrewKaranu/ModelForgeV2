@@ -11,6 +11,7 @@ import { errorMessage, requestError } from '../requests';
 import { dataPath, downloadFile, formatLabels, importPath, versionPath } from './dataset-ui';
 import type { VersionPath } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
+import { SplitLineage, SplitPanel } from './split-panel';
 
 export function Datasets({ client }: { client: Client }) {
   const [datasets, setDatasets] = useState<DatasetListItem[] | null>(null);
@@ -140,9 +141,11 @@ export function SavedVersion({ client, path }: { client: Client; path: VersionPa
                   <div key={source.source_id}><dt>{formatLabels[source.format]}</dt><dd>{source.filename}</dd></div>
                 ))}
                 <div><dt>Version ID</dt><dd><code>{version.version_id}</code></dd></div>
+                {version.derivation && <SplitLineage derivation={version.derivation} />}
               </dl>
             </section>
           </div>
+          {!version.derivation && <SplitPanel client={client} version={version} />}
         </>
       ) : (
         <>
