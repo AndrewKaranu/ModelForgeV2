@@ -128,6 +128,7 @@ export type DatasetManifest = {
      * Dataset Id
      */
     dataset_id: string;
+    derivation?: SplitDerivation | null;
     /**
      * Name
      */
@@ -222,13 +223,29 @@ export type DatasetVersionRowsPage = {
 };
 
 /**
+ * DuplicateSummary
+ *
+ * Exact duplicate conversations. Every copy stays in train, so validation and test rows are distinct.
+ */
+export type DuplicateSummary = {
+    /**
+     * Groups
+     */
+    groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
  * ImportApiError
  */
 export type ImportApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed';
+    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed';
     /**
      * Message
      */
@@ -345,6 +362,24 @@ export type PublishImportRequest = {
 };
 
 /**
+ * PublishSplitRequest
+ */
+export type PublishSplitRequest = {
+    /**
+     * Balance Test Kinds
+     */
+    balance_test_kinds?: boolean;
+    /**
+     * Plan Sha256
+     */
+    plan_sha256: string;
+    /**
+     * Seed
+     */
+    seed: number;
+};
+
+/**
  * PublishedImportError
  */
 export type PublishedImportError = {
@@ -404,6 +439,213 @@ export type SourceRow = {
      * Source Id
      */
     source_id: string;
+};
+
+/**
+ * SplitDerivation
+ *
+ * One of three versions published together from a parent version.
+ */
+export type SplitDerivation = {
+    /**
+     * Balance Test Kinds
+     */
+    balance_test_kinds: boolean;
+    /**
+     * Kind
+     */
+    kind: 'split';
+    /**
+     * Members
+     */
+    members: [
+        SplitMember,
+        SplitMember,
+        SplitMember
+    ];
+    parent: SplitParent;
+    /**
+     * Plan Sha256
+     */
+    plan_sha256: string;
+    /**
+     * Role
+     */
+    role: 'train' | 'validation' | 'test';
+    /**
+     * Seed
+     */
+    seed: number;
+    /**
+     * Splitter Version
+     */
+    splitter_version: 1;
+};
+
+/**
+ * SplitFailure
+ */
+export type SplitFailure = {
+    /**
+     * Code
+     */
+    code: 'too_few_rows' | 'too_few_scoreable_rows' | 'already_split';
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Role
+     */
+    role?: 'train' | 'validation' | 'test' | null;
+};
+
+/**
+ * SplitKindCount
+ */
+export type SplitKindCount = {
+    /**
+     * Kind
+     */
+    kind: 'json' | 'tool_call' | 'text' | 'not_scoreable';
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * SplitMember
+ */
+export type SplitMember = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Role
+     */
+    role: 'train' | 'validation' | 'test';
+    /**
+     * Version Id
+     */
+    version_id: string;
+};
+
+/**
+ * SplitParent
+ *
+ * The exact version a split was drawn from. It has the same shape as a training DatasetVersionRef.
+ */
+export type SplitParent = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    manifest: ArtifactRef;
+    /**
+     * Version Id
+     */
+    version_id: string;
+};
+
+/**
+ * SplitPreview
+ *
+ * The exact plan a publish request with the same settings commits. There's no plan when anything fails.
+ */
+export type SplitPreview = {
+    /**
+     * Balance Test Kinds
+     */
+    balance_test_kinds: boolean;
+    duplicates: DuplicateSummary;
+    /**
+     * Failures
+     */
+    failures: Array<SplitFailure>;
+    /**
+     * Not Scoreable Rows
+     */
+    not_scoreable_rows: number;
+    parent: DatasetVersionRef;
+    /**
+     * Plan Sha256
+     */
+    plan_sha256: string | null;
+    /**
+     * Scoreable Rows
+     */
+    scoreable_rows: number;
+    /**
+     * Seed
+     */
+    seed: number;
+    /**
+     * Splits
+     */
+    splits: [
+        SplitSummary,
+        SplitSummary,
+        SplitSummary
+    ];
+    /**
+     * Splitter Version
+     */
+    splitter_version: 1;
+    /**
+     * Total Rows
+     */
+    total_rows: number;
+};
+
+/**
+ * SplitPublication
+ */
+export type SplitPublication = {
+    /**
+     * Plan Sha256
+     */
+    plan_sha256: string;
+    test: DatasetVersionRef;
+    train: DatasetVersionRef;
+    validation: DatasetVersionRef;
+};
+
+/**
+ * SplitSettings
+ */
+export type SplitSettings = {
+    /**
+     * Balance Test Kinds
+     */
+    balance_test_kinds?: boolean;
+    /**
+     * Seed
+     */
+    seed: number;
+};
+
+/**
+ * SplitSummary
+ */
+export type SplitSummary = {
+    /**
+     * Kinds
+     */
+    kinds: Array<SplitKindCount>;
+    /**
+     * Role
+     */
+    role: 'train' | 'validation' | 'test';
+    /**
+     * Rows
+     */
+    rows: number;
+    /**
+     * Target Rows
+     */
+    target_rows: number;
 };
 
 /**
@@ -946,3 +1188,97 @@ export type ListDatasetVersionRowsResponses = {
 };
 
 export type ListDatasetVersionRowsResponse = ListDatasetVersionRowsResponses[keyof ListDatasetVersionRowsResponses];
+
+export type PublishDatasetSplitsData = {
+    body: PublishSplitRequest;
+    headers: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key': string;
+    };
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+    };
+    query?: never;
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits';
+};
+
+export type PublishDatasetSplitsErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PublishDatasetSplitsError = PublishDatasetSplitsErrors[keyof PublishDatasetSplitsErrors];
+
+export type PublishDatasetSplitsResponses = {
+    /**
+     * Successful Response
+     */
+    201: SplitPublication;
+};
+
+export type PublishDatasetSplitsResponse = PublishDatasetSplitsResponses[keyof PublishDatasetSplitsResponses];
+
+export type PreviewDatasetSplitsData = {
+    body: SplitSettings;
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+    };
+    query?: never;
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits/preview';
+};
+
+export type PreviewDatasetSplitsErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PreviewDatasetSplitsError = PreviewDatasetSplitsErrors[keyof PreviewDatasetSplitsErrors];
+
+export type PreviewDatasetSplitsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SplitPreview;
+};
+
+export type PreviewDatasetSplitsResponse = PreviewDatasetSplitsResponses[keyof PreviewDatasetSplitsResponses];

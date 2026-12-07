@@ -17,8 +17,12 @@ from .dataset_contracts import (
     DatasetSource,
     NonBlank,
     RejectedRow,
+    Sha256Digest,
+    SplitRole,
+    SplitSeed,
     ValidationSummary,
 )
+from .evaluation_contracts import CaseKind
 from .training_contracts import DatasetVersionRef
 
 
@@ -100,10 +104,68 @@ class DatasetVersionRowsPage(_ApiModel):
     next_offset: NonNegativeInt | None
 
 
+class SplitSettings(_ApiModel):
+    seed: SplitSeed
+    balance_test_kinds: bool = False
+
+
+class PublishSplitRequest(SplitSettings):
+    plan_sha256: Sha256Digest
+
+
+class SplitKindCount(_ApiModel):
+    kind: CaseKind | Literal["not_scoreable"]
+    rows: NonNegativeInt
+
+
+class SplitSummary(_ApiModel):
+    role: SplitRole
+    target_rows: NonNegativeInt
+    rows: NonNegativeInt
+    kinds: tuple[SplitKindCount, ...]
+
+
+class DuplicateSummary(_ApiModel):
+    """Exact duplicate conversations. Every copy stays in train, so validation and test rows are distinct."""
+
+    groups: NonNegativeInt
+    rows: NonNegativeInt
+
+
+class SplitFailure(_ApiModel):
+    code: Literal["too_few_rows", "too_few_scoreable_rows", "already_split"]
+    role: SplitRole | None = None
+    message: NonBlank
+
+
+class SplitPreview(_ApiModel):
+    """The exact plan a publish request with the same settings commits. There's no plan when anything fails."""
+
+    parent: DatasetVersionRef
+    splitter_version: Literal[1]
+    seed: SplitSeed
+    balance_test_kinds: bool
+    total_rows: NonNegativeInt
+    scoreable_rows: NonNegativeInt
+    not_scoreable_rows: NonNegativeInt
+    duplicates: DuplicateSummary
+    splits: tuple[SplitSummary, SplitSummary, SplitSummary]
+    failures: tuple[SplitFailure, ...]
+    plan_sha256: Sha256Digest | None
+
+
+class SplitPublication(_ApiModel):
+    plan_sha256: Sha256Digest
+    train: DatasetVersionRef
+    validation: DatasetVersionRef
+    test: DatasetVersionRef
+
+
 ImportConflictCode = Literal["import_not_ready", "exclusion_confirmation_required", "idempotency_conflict"]
 ImportApiErrorCode = Literal[
     "invalid_request", "payload_too_large", "import_not_found", "import_expired",
     ImportConflictCode, "no_valid_rows", "dataset_version_not_found", "save_failed",
+    "split_not_possible", "split_plan_changed",
 ]
 
 
@@ -138,6 +200,8 @@ ERROR_STATUS: dict[ImportApiErrorCode, int] = {
     "idempotency_conflict": 409,
     "dataset_version_not_found": 404,
     "save_failed": 503,
+    "split_not_possible": 422,
+    "split_plan_changed": 409,
 }
 
 
@@ -205,6 +269,14 @@ class DatasetImportService(Protocol):
     async def dataset_version_rejections(
         self, dataset_id: str, version_id: str,
     ) -> AsyncIterable[bytes] | Iterable[bytes]: ...
+
+    async def preview_split(self, dataset_id: str, version_id: str, settings: SplitSettings) -> SplitPreview: ...
+
+    async def publish_split(
+        self, dataset_id: str, version_id: str, request: PublishSplitRequest, idempotency_key: str,
+    ) -> SplitPublication:
+        """Commit all three versions or none, and replay the same versions for a matching key."""
+        ...
 
 
 def _service(request: Request) -> DatasetImportService:
@@ -333,3 +405,23 @@ async def dataset_version_rows(
 )
 async def dataset_version_rejections(dataset_id: str, version_id: str, service: Service) -> StreamingResponse:
     return _report_response(await service.dataset_version_rejections(dataset_id, version_id))
+
+
+@dataset_import_router.post(
+    "/{dataset_id}/versions/{version_id}/splits/preview", responses=_errors(404, 422, 503),
+    operation_id="previewDatasetSplits",
+)
+async def preview_split(dataset_id: str, version_id: str, settings: SplitSettings, service: Service) -> SplitPreview:
+    """Plan train, validation, and test splits without saving anything."""
+    return await service.preview_split(dataset_id, version_id, settings)
+
+
+@dataset_import_router.post(
+    "/{dataset_id}/versions/{version_id}/splits", status_code=201, responses=_errors(404, 409, 422, 503),
+    operation_id="publishDatasetSplits",
+)
+async def publish_split(
+    dataset_id: str, version_id: str, request: PublishSplitRequest, idempotency_key: AttemptKey, service: Service,
+) -> SplitPublication:
+    """Save the previewed plan as three new datasets, each with one version."""
+    return await service.publish_split(dataset_id, version_id, request, idempotency_key)

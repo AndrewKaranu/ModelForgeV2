@@ -117,6 +117,17 @@ FastAPI's `/docs` and `/redoc` pages are off. Use `/openapi.json` on the control
 
 Command-line clients such as `curl` work without an `Origin` header. `invalid_host` means the address isn't one of the three allowed names. `cross_origin_request` means the request came from another site, port, or loopback name, or that a proxy changed `Host` or `Origin`.
 
+### Upgrade to a version with dataset splits
+
+Saving splits writes three dataset versions whose manifests have `schema_version` 2 and a `derivation` field. Imported versions still have `schema_version` 1, and their manifest bytes and checksums don't change. `contracts/fixtures/dataset-manifest-v1.golden.jsonl` pins them. Reads only work forward: this version reads both schemas, and earlier versions only read schema 1. Nothing is migrated. The SQLite schemas stay the same, existing manifests aren't rewritten, and there's no tool that converts between the two schemas.
+
+Training and evaluation stages run on the controller's machine, as child processes of the controller. The training runtime installs `modelforge` from the same checkout. Stages get shard files and their checksums, not manifests, so only the controller reads `schema_version`. ModelForge has no separate remote workers. `local_attempt_host.py` only marks where they would connect.
+
+1. **Back up.** Stop the controller and wait for it to exit. Copy the whole data directory, `MODELFORGE_DATA_DIR` or `~/.modelforge`, including `datasets.sqlite3`, `runs.sqlite3`, and `objects`. The databases and objects only match each other when they're copied together.
+2. **Upgrade.** Check out the new commit, run `uv sync --locked`, and start the controller on the same data directory. If you train, also run `uv sync --locked` in `runtimes/unsloth`. There's no migration step.
+3. **Roll back.** Until someone saves a split, the data directory only has schema 1 manifests, and earlier versions read it as before. After a split is saved, running an earlier version on that directory isn't harmless. The dataset list fails with a server error when a page includes a split. Split versions and their rows can't be opened. Runs and evaluations that use a split can't be submitted, and attempts that were already queued fail and report the dataset as damaged, even though nothing is damaged. Parent versions still open. To roll back completely, stop the controller and restore the backup. This loses everything saved after the upgrade. There's no supported way to remove only the splits, so don't edit `datasets.sqlite3` by hand.
+4. **Upgrade again.** Earlier versions never rewrite schema 2 manifests, so a version with splits reads the same directory again, including splits saved before the rollback.
+
 ## CPU verification
 
 Run the same checks defined in the GitHub Actions workflow.

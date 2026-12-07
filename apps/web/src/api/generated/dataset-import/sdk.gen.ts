@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
+import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -84,3 +84,31 @@ export const downloadDatasetVersionRejections = <ThrowOnError extends boolean = 
  * Dataset Version Rows
  */
 export const listDatasetVersionRows = <ThrowOnError extends boolean = false>(options: Options<ListDatasetVersionRowsData, ThrowOnError>): RequestResult<ListDatasetVersionRowsResponses, ListDatasetVersionRowsErrors, ThrowOnError> => (options.client ?? client).get<ListDatasetVersionRowsResponses, ListDatasetVersionRowsErrors, ThrowOnError>({ url: '/api/datasets/{dataset_id}/versions/{version_id}/rows', ...options });
+
+/**
+ * Publish Split
+ *
+ * Save the previewed plan as three new datasets, each with one version.
+ */
+export const publishDatasetSplits = <ThrowOnError extends boolean = false>(options: Options<PublishDatasetSplitsData, ThrowOnError>): RequestResult<PublishDatasetSplitsResponses, PublishDatasetSplitsErrors, ThrowOnError> => (options.client ?? client).post<PublishDatasetSplitsResponses, PublishDatasetSplitsErrors, ThrowOnError>({
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Preview Split
+ *
+ * Plan train, validation, and test splits without saving anything.
+ */
+export const previewDatasetSplits = <ThrowOnError extends boolean = false>(options: Options<PreviewDatasetSplitsData, ThrowOnError>): RequestResult<PreviewDatasetSplitsResponses, PreviewDatasetSplitsErrors, ThrowOnError> => (options.client ?? client).post<PreviewDatasetSplitsResponses, PreviewDatasetSplitsErrors, ThrowOnError>({
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits/preview',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});

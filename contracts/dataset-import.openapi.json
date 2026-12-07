@@ -229,6 +229,16 @@
             "title": "Dataset Id",
             "type": "string"
           },
+          "derivation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SplitDerivation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -255,7 +265,7 @@
             ]
           },
           "schema_version": {
-            "maximum": 1.0,
+            "maximum": 2.0,
             "minimum": 1.0,
             "title": "Schema Version",
             "type": "integer"
@@ -408,6 +418,28 @@
         "title": "DatasetVersionRowsPage",
         "type": "object"
       },
+      "DuplicateSummary": {
+        "additionalProperties": false,
+        "description": "Exact duplicate conversations. Every copy stays in train, so validation and test rows are distinct.",
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "rows"
+        ],
+        "title": "DuplicateSummary",
+        "type": "object"
+      },
       "ImportApiError": {
         "additionalProperties": false,
         "properties": {
@@ -422,7 +454,9 @@
               "idempotency_conflict",
               "no_valid_rows",
               "dataset_version_not_found",
-              "save_failed"
+              "save_failed",
+              "split_not_possible",
+              "split_plan_changed"
             ],
             "title": "Code",
             "type": "string"
@@ -663,6 +697,33 @@
         "title": "PublishImportRequest",
         "type": "object"
       },
+      "PublishSplitRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "balance_test_kinds": {
+            "default": false,
+            "title": "Balance Test Kinds",
+            "type": "boolean"
+          },
+          "plan_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Plan Sha256",
+            "type": "string"
+          },
+          "seed": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seed",
+          "plan_sha256"
+        ],
+        "title": "PublishSplitRequest",
+        "type": "object"
+      },
       "PublishedImportError": {
         "additionalProperties": false,
         "properties": {
@@ -763,6 +824,384 @@
           "line_number"
         ],
         "title": "SourceRow",
+        "type": "object"
+      },
+      "SplitDerivation": {
+        "additionalProperties": false,
+        "description": "One of three versions published together from a parent version.",
+        "properties": {
+          "balance_test_kinds": {
+            "title": "Balance Test Kinds",
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "split",
+            "title": "Kind",
+            "type": "string"
+          },
+          "members": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/SplitMember"
+              },
+              {
+                "$ref": "#/components/schemas/SplitMember"
+              },
+              {
+                "$ref": "#/components/schemas/SplitMember"
+              }
+            ],
+            "title": "Members",
+            "type": "array"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/SplitParent"
+          },
+          "plan_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Plan Sha256",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "train",
+              "validation",
+              "test"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "seed": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "splitter_version": {
+            "const": 1,
+            "title": "Splitter Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "splitter_version",
+          "parent",
+          "role",
+          "seed",
+          "balance_test_kinds",
+          "plan_sha256",
+          "members"
+        ],
+        "title": "SplitDerivation",
+        "type": "object"
+      },
+      "SplitFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "too_few_rows",
+              "too_few_scoreable_rows",
+              "already_split"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "train",
+                  "validation",
+                  "test"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SplitFailure",
+        "type": "object"
+      },
+      "SplitKindCount": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "json",
+                  "tool_call",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "not_scoreable",
+                "type": "string"
+              }
+            ],
+            "title": "Kind"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "rows"
+        ],
+        "title": "SplitKindCount",
+        "type": "object"
+      },
+      "SplitMember": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "train",
+              "validation",
+              "test"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "dataset_id",
+          "version_id"
+        ],
+        "title": "SplitMember",
+        "type": "object"
+      },
+      "SplitParent": {
+        "additionalProperties": false,
+        "description": "The exact version a split was drawn from. It has the same shape as a training DatasetVersionRef.",
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version_id",
+          "manifest"
+        ],
+        "title": "SplitParent",
+        "type": "object"
+      },
+      "SplitPreview": {
+        "additionalProperties": false,
+        "description": "The exact plan a publish request with the same settings commits. There's no plan when anything fails.",
+        "properties": {
+          "balance_test_kinds": {
+            "title": "Balance Test Kinds",
+            "type": "boolean"
+          },
+          "duplicates": {
+            "$ref": "#/components/schemas/DuplicateSummary"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/SplitFailure"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
+          "not_scoreable_rows": {
+            "minimum": 0.0,
+            "title": "Not Scoreable Rows",
+            "type": "integer"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "plan_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Sha256"
+          },
+          "scoreable_rows": {
+            "minimum": 0.0,
+            "title": "Scoreable Rows",
+            "type": "integer"
+          },
+          "seed": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "splits": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/SplitSummary"
+              },
+              {
+                "$ref": "#/components/schemas/SplitSummary"
+              },
+              {
+                "$ref": "#/components/schemas/SplitSummary"
+              }
+            ],
+            "title": "Splits",
+            "type": "array"
+          },
+          "splitter_version": {
+            "const": 1,
+            "title": "Splitter Version",
+            "type": "integer"
+          },
+          "total_rows": {
+            "minimum": 0.0,
+            "title": "Total Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "parent",
+          "splitter_version",
+          "seed",
+          "balance_test_kinds",
+          "total_rows",
+          "scoreable_rows",
+          "not_scoreable_rows",
+          "duplicates",
+          "splits",
+          "failures",
+          "plan_sha256"
+        ],
+        "title": "SplitPreview",
+        "type": "object"
+      },
+      "SplitPublication": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Plan Sha256",
+            "type": "string"
+          },
+          "test": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "train": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          }
+        },
+        "required": [
+          "plan_sha256",
+          "train",
+          "validation",
+          "test"
+        ],
+        "title": "SplitPublication",
+        "type": "object"
+      },
+      "SplitSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "balance_test_kinds": {
+            "default": false,
+            "title": "Balance Test Kinds",
+            "type": "boolean"
+          },
+          "seed": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seed"
+        ],
+        "title": "SplitSettings",
+        "type": "object"
+      },
+      "SplitSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/SplitKindCount"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "role": {
+            "enum": [
+              "train",
+              "validation",
+              "test"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "target_rows": {
+            "minimum": 0.0,
+            "title": "Target Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "target_rows",
+          "rows",
+          "kinds"
+        ],
+        "title": "SplitSummary",
         "type": "object"
       },
       "TextMessage": {
@@ -1733,6 +2172,192 @@
           }
         },
         "summary": "Dataset Version Rows",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/{dataset_id}/versions/{version_id}/splits": {
+      "post": {
+        "description": "Save the previewed plan as three new datasets, each with one version.",
+        "operationId": "publishDatasetSplits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishSplitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitPublication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Publish Split",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/{dataset_id}/versions/{version_id}/splits/preview": {
+      "post": {
+        "description": "Plan train, validation, and test splits without saving anything.",
+        "operationId": "previewDatasetSplits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview Split",
         "tags": [
           "datasets"
         ]

@@ -2,7 +2,7 @@
 
 import io
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -52,36 +52,51 @@ class DatasetStore:
         self, manifest: DatasetManifest, *, before_commit: Callable[[sqlite3.Connection], None] | None = None,
     ) -> ArtifactRef:
         """Verify stored inputs and atomically commit the version and before_commit writes."""
-        payload = manifest.model_dump_json().encode("utf-8")
-        manifest = DatasetManifest.model_validate_json(payload)
-        self._verify_dataset(manifest)
+        return self.publish_all((manifest,), before_commit=before_commit)[0]
 
+    def publish_all(
+        self,
+        manifests: Sequence[DatasetManifest],
+        *,
+        before_commit: Callable[[sqlite3.Connection], None] | None = None,
+    ) -> tuple[ArtifactRef, ...]:
+        """Commit every version and the before_commit writes in one transaction, or none of them."""
+        payloads = tuple(manifest.model_dump_json().encode("utf-8") for manifest in manifests)
+        manifests = tuple(DatasetManifest.model_validate_json(payload) for payload in payloads)
+        if len({manifest.dataset_id for manifest in manifests}) != len(manifests):
+            raise DatasetVersionConflict("invalid_version_number", "Publish one version per dataset at a time")
+        for manifest in manifests:
+            self._verify_dataset(manifest)
+
+        refs = []
         with self.connection() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if connection.execute("""
-                SELECT 1 FROM dataset_versions WHERE dataset_id = ? AND version_id = ?
-            """, (manifest.dataset_id, manifest.version_id)).fetchone():
-                raise DatasetVersionConflict("version_exists", "This dataset version ID is already committed")
+            for manifest, payload in zip(manifests, payloads):
+                if connection.execute("""
+                    SELECT 1 FROM dataset_versions WHERE dataset_id = ? AND version_id = ?
+                """, (manifest.dataset_id, manifest.version_id)).fetchone():
+                    raise DatasetVersionConflict("version_exists", "This dataset version ID is already committed")
 
-            head = connection.execute("""
-                SELECT version_id, version_number FROM dataset_versions
-                WHERE dataset_id = ? ORDER BY version_number DESC LIMIT 1
-            """, (manifest.dataset_id,)).fetchone()
-            parent_id, parent_number = head if head is not None else (None, 0)
-            if manifest.parent_version_id != parent_id:
-                raise DatasetVersionConflict("stale_parent", "The parent must be the current version of this dataset")
-            if manifest.version_number != parent_number + 1:
-                raise DatasetVersionConflict("invalid_version_number", "The dataset version number must advance by one")
+                head = connection.execute("""
+                    SELECT version_id, version_number FROM dataset_versions
+                    WHERE dataset_id = ? ORDER BY version_number DESC LIMIT 1
+                """, (manifest.dataset_id,)).fetchone()
+                parent_id, parent_number = head if head is not None else (None, 0)
+                if manifest.parent_version_id != parent_id:
+                    raise DatasetVersionConflict("stale_parent", "The parent must be the current version of this dataset")
+                if manifest.version_number != parent_number + 1:
+                    raise DatasetVersionConflict("invalid_version_number", "The dataset version number must advance by one")
 
-            ref = self.artifacts.put(io.BytesIO(payload))
-            connection.execute("""
-                INSERT INTO dataset_versions (
-                    dataset_id, version_id, version_number, manifest_sha256, manifest_size_bytes
-                ) VALUES (?, ?, ?, ?, ?)
-            """, (manifest.dataset_id, manifest.version_id, manifest.version_number, ref.sha256, ref.size_bytes))
+                ref = self.artifacts.put(io.BytesIO(payload))
+                connection.execute("""
+                    INSERT INTO dataset_versions (
+                        dataset_id, version_id, version_number, manifest_sha256, manifest_size_bytes
+                    ) VALUES (?, ?, ?, ?, ?)
+                """, (manifest.dataset_id, manifest.version_id, manifest.version_number, ref.sha256, ref.size_bytes))
+                refs.append(ref)
             if before_commit is not None:
                 before_commit(connection)
-        return ref
+        return tuple(refs)
 
     def _verify_dataset(self, manifest: DatasetManifest) -> None:
         source_ids = {source.source_id for source in manifest.sources}
