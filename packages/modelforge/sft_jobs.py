@@ -24,7 +24,7 @@ from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
 from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_evaluation
-from .evaluation_contracts import EvalRequest
+from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
 from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
@@ -193,6 +193,10 @@ class SftCoordinator:
         # Repeating a submission must work even if recipes or datasets have changed since.
         if (prior := self.ledger.find_submission(request, key)) is not None:
             return prior
+        return self.ledger.submit(request, key, self.resolve_training(request))
+
+    def resolve_training(self, request: SftJobRequest) -> ResolvedSftConfig:
+        """Check a new training request against this controller's recipes and saved datasets."""
         self._check_available()
         config = resolve_sft_request(request.sft, self.recipes)
         try:
@@ -202,7 +206,7 @@ class SftCoordinator:
             raise SftConfigError([issue]) from None
         if issues := self._dataset_issues(config):
             raise SftConfigError(issues)
-        return self.ledger.submit(request, key, config)
+        return config
 
     def retry(self, run_id: str, start: RetryRunRequest) -> JobRun:
         return self.ledger.retry(
@@ -212,16 +216,19 @@ class SftCoordinator:
     def submit_evaluation(self, request: EvalRequest, key: str) -> JobRun:
         if (prior := self.ledger.find_submission(request, key)) is not None:
             return prior
+        return self.ledger.submit(request, key, self.resolve_evaluation(request))
+
+    def resolve_evaluation(self, request: EvalRequest) -> ResolvedEvalConfig:
+        """Pin a new evaluation's suite and model lineage."""
         if not self.evaluation_available:
             raise JobError("training_unavailable", "Evaluation isn't available on this controller yet.")
         try:
-            config = resolve_eval(request, self.recipes, self.ledger, self.datasets)
+            return resolve_eval(request, self.recipes, self.ledger, self.datasets)
         except FileNotFoundError:
             issue = ConfigIssue(
                 code="invalid_value", field_path=("suite",), message="A pinned evaluation input is missing.",
             )
             raise EvalConfigError([issue]) from None
-        return self.ledger.submit(request, key, config)
 
     def output(self, run_id: str, attempt_id: str, offset: int) -> OutputPage:
         """Read an attempt's raw terminal output. It can include dataset text and local paths."""

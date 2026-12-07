@@ -103,6 +103,8 @@ An older controller can open the database, pause before taking the lock, and con
 
 **There is no downgrade.** Older controllers refuse a version 2 database. Before upgrading important data, stop the controller and back up the whole data directory.
 
+Version 3 adds [experiments](mf-008a-durable-experiments.md#storage): frozen revisions, stage approvals, and the run each experiment step queued. It upgrades the same way, under the same lock and in one transaction, and leaves every run, attempt, event, and checkpoint unchanged. It moves the event rule to version 3, so a version 2 ledger can't write after the upgrade. Experiment writes also check the database version in their own transaction. A version 2 controller refuses a version 3 database without changing it. To roll back, stop the controller and restore the backup.
+
 ## Executor failures
 
 The runner continues after any run or queue error.

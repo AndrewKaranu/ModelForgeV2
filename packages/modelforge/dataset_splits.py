@@ -34,7 +34,7 @@ class SplitPlan:
     """The split for each input row, in input order."""
 
 
-def _conversation_sha256(row: ConversationRow) -> str:
+def conversation_sha256(row: ConversationRow) -> str:
     """Identify the conversation itself. Row IDs and source lines differ between exact duplicates."""
     return _canonical_sha256({
         "messages": [message.model_dump(mode="json") for message in row.messages],
@@ -65,7 +65,7 @@ def plan_split(
     for index, row in enumerate(rows):
         row_ids.append(row.row_id)
         kinds.append(_kind(row))
-        groups.setdefault(_conversation_sha256(row), []).append(index)
+        groups.setdefault(conversation_sha256(row), []).append(index)
 
     total = len(row_ids)
     target = held_out_target(total)
