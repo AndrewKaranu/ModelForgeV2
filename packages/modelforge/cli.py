@@ -1,0 +1,447 @@
+"""The `modelforge check` and `modelforge start` commands.
+
+`check` reports what stops the controller or training from working, and how to fix each problem.
+It never imports torch, creates folders, or opens the data directory. `start` runs the same checks,
+then serves the browser app and API in the foreground. Both listen on 127.0.0.1 only, because
+the controller's request checks aren't authentication.
+"""
+
+import argparse
+import errno
+import os
+import platform
+import re
+import shutil
+import socket
+import sys
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, TextIO
+
+from pydantic import ValidationError
+
+from .api import build_local_app
+from .sft_jobs import load_training_setup
+from .training_contracts import ModelRecipe
+from .worker_preflight import STAGE_FILE, _runtime_id, check_host
+
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+# Source checkouts keep the browser build and the training runtime next to the package.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GIB = 2**30
+# Below this, imports and runs can't be stored. Training also needs room for checkpoints and model files.
+MIN_FREE_BYTES = GIB
+# The MF-008a plan: training checkpoints and model files need about 20 GiB. Below this, `check` warns.
+COMFORTABLE_TRAINING_BYTES = 20 * GIB
+_CONTROLLER_ONLY = "The controller still starts, and CPU test runs work."
+
+Status = Literal["ok", "warn", "fail", "info"]
+
+
+@dataclass(frozen=True)
+class Finding:
+    status: Status
+    message: str
+    fix: str | None = None
+
+
+@dataclass
+class Report:
+    controller: list[Finding] = field(default_factory=list)
+    training: list[Finding] = field(default_factory=list)
+    # Whether the user asked for training with --runtime or MODELFORGE_SFT_RUNTIME.
+    training_requested: bool = False
+    # Set only if the runtime folder is complete enough for the controller to load.
+    runtime: Path | None = None
+    recipes: tuple[str, ...] = ()
+
+    @property
+    def controller_ready(self) -> bool:
+        return all(finding.status != "fail" for finding in self.controller)
+
+    @property
+    def training_ready(self) -> bool:
+        return self.runtime is not None and all(finding.status != "fail" for finding in self.training)
+
+
+@dataclass(frozen=True)
+class Settings:
+    port: int
+    data_dir: Path
+    runtime: Path | None
+    runtime_source: str
+    web_dist: Path | None
+
+
+def _port(text: str) -> int:
+    try:
+        port = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a port number. Use a number from 1 to 65535.") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"{port} isn't a port number. Use a number from 1 to 65535.")
+    return port
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="modelforge", description="Check and start the local ModelForge workbench.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start}")
+    summaries = {
+        "check": "Report what is missing and how to fix it. Changes nothing.",
+        "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
+    }
+    for name, summary in summaries.items():
+        command = commands.add_parser(
+            name, help=summary, description=summary + " The controller listens on 127.0.0.1 only.",
+        )
+        command.add_argument("--port", type=_port, default=DEFAULT_PORT, help=f"Port on 127.0.0.1. Default: {DEFAULT_PORT}.")
+        command.add_argument(
+            "--data-dir", metavar="DIR",
+            help="Where datasets, runs and artifacts are stored. Default: MODELFORGE_DATA_DIR, then ~/.modelforge.",
+        )
+        command.add_argument(
+            "--runtime", metavar="DIR",
+            help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
+                 "Without one, only CPU test runs work.",
+        )
+    return parser
+
+
+def _settings(options: argparse.Namespace, environ: Mapping[str, str]) -> Settings:
+    data = options.data_dir or environ.get("MODELFORGE_DATA_DIR")
+    data_dir = Path(data).expanduser() if data else Path.home() / ".modelforge"
+    if options.runtime:
+        runtime, source = Path(options.runtime), "--runtime"
+    elif environ.get("MODELFORGE_SFT_RUNTIME"):
+        runtime, source = Path(environ["MODELFORGE_SFT_RUNTIME"]), "MODELFORGE_SFT_RUNTIME"
+    else:
+        runtime, source = None, ""
+    if configured := environ.get("MODELFORGE_WEB_DIST"):
+        web_dist = Path(configured).expanduser()
+    elif (REPO_ROOT / "pyproject.toml").is_file() and (REPO_ROOT / "apps" / "web").is_dir():
+        web_dist = REPO_ROOT / "apps" / "web" / "dist"
+    else:
+        web_dist = None
+    return Settings(
+        port=options.port, data_dir=data_dir.absolute(),
+        runtime=Path(os.path.abspath(runtime.expanduser())) if runtime else None,
+        runtime_source=source, web_dist=web_dist,
+    )
+
+
+# ==================== Controller checks ====================
+
+
+def _gib(size: int) -> str:
+    return f"{size / GIB:.1f} GiB"
+
+
+def _browser_build(web_dist: Path | None) -> Finding:
+    if web_dist is not None and (web_dist / "index.html").is_file():
+        return Finding("ok", f"Browser build: {web_dist}")
+    where = f" (looked in {web_dist})" if web_dist is not None else ""
+    return Finding(
+        "fail", f"The browser build is missing{where}.",
+        "Install the Node.js release in .node-version, then run `npm --prefix apps/web ci` and "
+        "`npm --prefix apps/web run build` from the repository root. Or set MODELFORGE_WEB_DIST to a built folder.",
+    )
+
+
+def _port_problem(port: int) -> Finding | None:
+    """Try to bind the port on the loopback address the controller will use, then let go of it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name != "nt":
+            # Match the server: a port in TIME_WAIT after a restart is still usable.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((HOST, port))
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) == 10048:
+                find = f"`lsof -i :{port}`" if os.name != "nt" else f"`netstat -ano | findstr :{port}`"
+                return Finding(
+                    "fail", f"Port {port} is already in use.",
+                    f"Choose another with `--port`, or stop the program using it. Find it with {find}.",
+                )
+            if error.errno == errno.EACCES:
+                return Finding(
+                    "fail", f"This account can't listen on port {port}.", "Choose a port above 1023 with `--port`.",
+                )
+            return Finding(
+                "fail", f"Port {port} can't be used ({error.strerror or type(error).__name__}).",
+                "Choose another with `--port`.",
+            )
+    return None
+
+
+def _existing_ancestor(path: Path) -> Path:
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
+
+
+def _on_windows_drive(path: Path) -> bool:
+    parts = path.parts
+    return sys.platform == "linux" and len(parts) >= 3 and parts[1] == "mnt" and re.fullmatch(r"[A-Za-z]", parts[2]) is not None
+
+
+def _data_dir_findings(data_dir: Path, training_requested: bool) -> list[Finding]:
+    """Look at the data folder without creating or opening anything in it."""
+    findings = []
+    where = _existing_ancestor(data_dir)
+    if not where.is_dir():
+        return [Finding(
+            "fail", f"{where} isn't a folder, so ModelForge can't store data in {data_dir}.",
+            "Choose another folder with `--data-dir`.",
+        )]
+    if not os.access(where, os.W_OK | os.X_OK):
+        return [Finding(
+            "fail", f"ModelForge can't write to {where}, which holds the data folder {data_dir}.",
+            "Fix the folder's permissions, or choose another with `--data-dir`.",
+        )]
+    note = "" if where == data_dir else " (it will be created)"
+    findings.append(Finding("ok", f"Data folder: {data_dir}{note}"))
+    if _on_windows_drive(data_dir):
+        findings.append(Finding(
+            "warn", f"{data_dir} is on a Windows drive. ModelForge needs hard links and file locks, which these drives may not support.",
+            "Use a folder in the Linux file system, such as the default ~/.modelforge.",
+        ))
+    try:
+        free = shutil.disk_usage(where).free
+    except OSError as error:
+        findings.append(Finding("warn", f"Free space on {where} couldn't be measured ({type(error).__name__})."))
+        return findings
+    if free < MIN_FREE_BYTES:
+        findings.append(Finding(
+            "fail", f"Only {_gib(free)} of free space is left where the data folder is stored. ModelForge needs at least {_gib(MIN_FREE_BYTES)}.",
+            "Free up space, or choose another folder with `--data-dir`.",
+        ))
+    elif training_requested and free < COMFORTABLE_TRAINING_BYTES:
+        findings.append(Finding(
+            "warn",
+            f"Only {_gib(free)} of free space is left where the data folder is stored. "
+            f"Training checkpoints and model files need about {_gib(COMFORTABLE_TRAINING_BYTES)}.",
+            f"Free up at least {_gib(COMFORTABLE_TRAINING_BYTES)}, or choose another folder with `--data-dir`.",
+        ))
+    else:
+        findings.append(Finding("ok", f"Free space: {_gib(free)}"))
+    return findings
+
+
+# ==================== Training checks ====================
+
+_RESTORE = "Restore it with `git restore runtimes/unsloth/recipes`, or use the runtimes folder from your ModelForge checkout."
+
+
+def _runtime_findings(settings: Settings, report: Report) -> None:
+    """The problems that `load_training_setup` would stop on, each with its fix. These are controller problems."""
+    runtime, source = settings.runtime, settings.runtime_source
+    assert runtime is not None
+    problems = report.controller
+    stage, lock = runtime / STAGE_FILE, runtime / "uv.lock"
+    if not stage.is_file() or not lock.is_file():
+        problems.append(Finding(
+            "fail", f"{runtime} isn't a ModelForge training runtime.",
+            f"Check {source}. In a source checkout, the runtime is `runtimes/unsloth`.",
+        ))
+        return
+    if not (runtime / ".venv" / "bin" / "python").is_file():
+        if sys.platform != "linux" or platform.machine() != "x86_64":
+            problems.append(Finding(
+                "fail", "The training runtime only installs on Linux x86_64. On Windows, use WSL2.",
+                f"Start without {source} to run CPU test runs here, or run ModelForge on Linux or in WSL2.",
+            ))
+        else:
+            problems.append(Finding(
+                "fail", "The training runtime isn't installed.", f"Run `(cd {runtime} && uv sync --locked)`.",
+            ))
+        return
+    recipes: dict[str, ModelRecipe] = {}
+    recipe_dir = runtime / "recipes"
+    paths = sorted(recipe_dir.glob("*.json"))
+    broken = False
+    for path in paths:
+        try:
+            recipe = ModelRecipe.model_validate_json(path.read_bytes())
+        except (ValidationError, OSError):
+            problems.append(Finding("fail", f"The training recipe {path.name} can't be read.", _RESTORE))
+            broken = True
+            continue
+        if recipe.recipe_id in recipes:
+            problems.append(Finding(
+                "fail", f"More than one training recipe is named {recipe.recipe_id}.",
+                f"Delete the duplicate from {recipe_dir}.",
+            ))
+            broken = True
+            continue
+        recipes[recipe.recipe_id] = recipe
+    if not paths:
+        problems.append(Finding("fail", f"{runtime} has no training recipes.", _RESTORE))
+    if broken or not recipes:
+        return
+    report.runtime, report.recipes = runtime, tuple(recipes)
+    problems.append(Finding("ok", f"Training runtime: {runtime}"))
+    problems.append(Finding("ok", f"Recipes: {len(recipes)} ({', '.join(recipes)})"))
+
+    # The same ID the worker computes after torch loads, using the locked version of unsloth.
+    try:
+        locked = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+        unsloth = next((package.get("version") for package in locked if package["name"] == "unsloth"), None)
+    except (OSError, ValueError, KeyError, TypeError):
+        report.training.append(Finding("fail", f"{lock} can't be read.", "Restore it with `git restore runtimes/unsloth/uv.lock`."))
+        return
+    actual = _runtime_id(lock.read_bytes(), unsloth)
+    for recipe in recipes.values():
+        if recipe.runtime_id != actual:
+            report.training.append(Finding(
+                "fail", f"Recipe {recipe.recipe_id} needs runtime {recipe.runtime_id}, but this runtime's lockfile gives {actual}.",
+                "Use the recipes and the runtime from the same ModelForge version.",
+            ))
+
+
+def _host_findings(report: Report) -> None:
+    for issue in check_host():
+        # An unconfigured runtime isn't a failure, but the reader should still learn what this machine lacks.
+        report.training.append(Finding("fail" if report.training_requested else "info", issue.message))
+
+
+# ==================== Running the commands ====================
+
+
+def diagnose(settings: Settings) -> Report:
+    training_requested = settings.runtime is not None
+    report = Report(training_requested=training_requested)
+    report.controller.append(_browser_build(settings.web_dist))
+    if (port := _port_problem(settings.port)) is None:
+        report.controller.append(Finding("ok", f"Port {settings.port} is free on {HOST}"))
+    else:
+        report.controller.append(port)
+    report.controller.extend(_data_dir_findings(settings.data_dir, training_requested))
+    if training_requested:
+        _runtime_findings(settings, report)
+    _host_findings(report)
+    return report
+
+
+def _show(finding: Finding, out: TextIO) -> None:
+    label = {"ok": "ok", "warn": "warn", "fail": "FAIL", "info": "info"}[finding.status]
+    print(f"  {label:<5} {finding.message}", file=out)
+    if finding.fix:
+        print(f"        Fix: {finding.fix}", file=out)
+
+
+def _print_report(report: Report, out: TextIO, *, only_problems: bool) -> None:
+    def shown(findings: Sequence[Finding]) -> list[Finding]:
+        return [finding for finding in findings if finding.status != "ok"] if only_problems else list(findings)
+
+    if shown(report.controller):
+        print("Controller", file=out)
+        for finding in shown(report.controller):
+            _show(finding, out)
+    # `start` hasn't bound the port or taken the data folder's lock yet, so passing checks isn't being ready.
+    passed = "checks passed" if only_problems else "ready"
+    print(f"Controller: {passed if report.controller_ready else 'not ready. Fix the problems above, then run this again'}", file=out)
+    print(file=out)
+    if shown(report.training):
+        print("Training (reported separately)", file=out)
+        for finding in shown(report.training):
+            _show(finding, out)
+    if not report.training_requested:
+        print(
+            "Training: not configured. Only CPU test runs work. To enable it, run "
+            "`(cd runtimes/unsloth && uv sync --locked)` on Linux with an NVIDIA GPU, then add "
+            "`--runtime runtimes/unsloth`.", file=out,
+        )
+    elif report.runtime is None:
+        print("Training: not ready. Fix the training runtime problem above.", file=out)
+    elif not report.training_ready:
+        print(f"Training: not ready. {_CONTROLLER_ONLY} Fix the problems above to train.", file=out)
+    else:
+        print(
+            f"Training: host checks passed ({', '.join(report.recipes)}). "
+            "The GPU, driver version and model download are checked when a run starts.", file=out,
+        )
+
+
+def _serve(app: Any, *, host: str, port: int, on_ready: Callable[[], None]) -> int:
+    """Run Uvicorn and call `on_ready` only after it has taken the lock and bound the port.
+
+    Uvicorn runs the app's startup, which takes the data folder's lock, and then binds the port.
+    Either can fail, so only the end of its own startup shows that the controller is serving.
+    Returns the exit code: 0 after a normal stop, and nonzero if the server never started.
+    """
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: Any = None) -> None:
+            await super().startup(sockets)
+            if self.started and not self.should_exit:
+                on_ready()
+
+    server = Server(uvicorn.Config(app, host=host, port=port))
+    try:
+        server.run()
+    except SystemExit as error:
+        # Uvicorn exits this way if it can't bind the port.
+        return error.code if isinstance(error.code, int) and error.code else 1
+    # A failed app startup, such as a data folder another controller holds, ends without an exception.
+    return 0 if server.started else 1
+
+
+def main(
+    argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None, stdout: TextIO | None = None,
+    serve: Callable[..., int | None] = _serve,
+) -> int:
+    options = _parser().parse_args(argv)
+    environ = os.environ if environ is None else environ
+    out = sys.stdout if stdout is None else stdout
+    settings = _settings(options, environ)
+    report = diagnose(settings)
+    is_start = options.command == "start"
+    if not is_start:
+        print("ModelForge check\n", file=out)
+    _print_report(report, out, only_problems=is_start)
+    if not report.controller_ready:
+        if is_start:
+            print("\nModelForge did not start.", file=out)
+            if report.training_requested and report.runtime is None and settings.runtime_source == "MODELFORGE_SFT_RUNTIME":
+                print(
+                    "To start CPU-only instead, unset MODELFORGE_SFT_RUNTIME for this command. "
+                    "See \"Start without training\" in docs/development.md.", file=out,
+                )
+        return 1
+    if not is_start:
+        return 0
+
+    setup = load_training_setup(report.runtime) if report.runtime is not None else None
+    app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist)
+    url = f"http://{HOST}:{settings.port}"
+    # This only says what is about to happen. The data folder's lock and the port are taken after it.
+    print(
+        f"\nStarting ModelForge in the foreground at {url}. Press Ctrl+C to stop it.\n"
+        f"  Data folder: {settings.data_dir}\n"
+        f"  Listening on {HOST} only.",
+        file=out, flush=True,
+    )
+
+    def on_ready() -> None:
+        print(f"\nModelForge is ready. Open the app at {url}", file=out, flush=True)
+
+    try:
+        code = serve(app, host=HOST, port=settings.port, on_ready=on_ready)
+    except SystemExit as error:
+        code = error.code if isinstance(error.code, int) else 1
+    except KeyboardInterrupt:
+        code = 0
+    if code:
+        print(
+            "\nModelForge did not start. Fix the error above, then run this again. If the port is taken, "
+            "use `--port`. If another controller holds the data folder, use another `--data-dir`.",
+            file=out, flush=True,
+        )
+    return code or 0
