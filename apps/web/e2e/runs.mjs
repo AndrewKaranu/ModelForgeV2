@@ -625,6 +625,32 @@ test('training that continues without its controller is shown correctly', { time
   assert.deepEqual(await page.locator('.detail-panel tbody td:first-child').allTextContents(), model.files.map(file => file.path));
   await page.getByRole('link', { name: train_dataset.version_id }).first().waitFor();
 
+  const exportPath = `/api/runs/${runId}/export`;
+  const routeReadiness = url => url.pathname === `${exportPath}/readiness`;
+  const button = page.getByRole('button', { name: 'Download adapter ZIP' });
+  const exported = await fetch(`${origin}${exportPath}`);
+  assert.equal(exported.status, 200);
+  const bytes = Buffer.from(await exported.arrayBuffer());
+  assert.equal(bytes.subarray(0, 4).toString('hex'), '504b0304');
+  assert(!bytes.includes(Buffer.from(privateText)));
+
+  const downloads = [];
+  page.on('download', download => downloads.push(download));
+  await page.route(routeReadiness, route => route.fulfill({ status: 409, json: {
+    code: 'export_artifact_invalid', message: 'A published model file is missing. Restore the saved files.',
+  } }));
+  await button.click();
+  await page.getByRole('alert').filter({ hasText: /Restore the saved files/ }).waitFor();
+  assert.equal(downloads.length, 0);
+  await page.unroute(routeReadiness);
+
+  const arrived = page.waitForEvent('download');
+  await button.click();
+  const download = await arrived;
+  assert.equal(download.url(), `${origin}${exportPath}`);
+  assert.equal(download.suggestedFilename(), `modelforge-${runId}.zip`);
+  assert.deepEqual(await readFile(await download.path()), bytes);
+
   // The worker did write this output, but nothing on these pages requests or saves it.
   assert((await api(`/runs/${runId}/attempts/${attemptId}/output`)).text.includes(privateText));
   const requests = [];

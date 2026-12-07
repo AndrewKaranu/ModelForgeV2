@@ -2,18 +2,21 @@
 
 import logging
 import sqlite3
-from typing import Annotated
+from typing import Annotated, BinaryIO
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from .artifact_store import ArtifactIntegrityError
+from .adapter_export import ExportArtifactError, build_export, check_export_readiness, read_published_model
+from .artifact_store import ArtifactIntegrityError, ArtifactStore
 from .cpu_jobs import CpuJobCoordinator
+from .dataset_contracts import ArtifactRef
 from .eval_jobs import EvalConfigError
 from .eval_scoring import compare_reports
 from .evaluation_contracts import EvalComparison, EvalReport, EvalRequest, IncomparableEval
@@ -35,7 +38,7 @@ from .run_contracts import (
     TrainingOptions,
 )
 from .sft_jobs import SftCoordinator
-from .training_contracts import SftConfigError, schema_issue
+from .training_contracts import ModelArtifactManifest, SftConfigError, schema_issue
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ _ERRORS = {
     "preflight_not_found": 404, "output_not_found": 404, "artifact_not_found": 404,
     "idempotency_conflict": 409, "attempt_changed": 409, "run_changed": 409,
     "run_not_interrupted": 409,
+    "export_not_ready": 409,
     "training_unavailable": 503,
 }
 _CHECK_SETTINGS = "Check the training settings and try again."
@@ -87,6 +91,9 @@ class _JobRoute(APIRoute):
                 message = "Check the evaluation settings and try again." if isinstance(error, EvalConfigError) else _CHECK_SETTINGS
                 body = RunApiError.from_issues("config_invalid", message, error.issues)
                 return JSONResponse(body.model_dump(mode="json"), status_code=422)
+            except ExportArtifactError as error:
+                body = RunApiError(code="export_artifact_invalid", message=str(error))
+                return JSONResponse(body.model_dump(mode="json"), status_code=409)
             except JobError as error:
                 status = _ERRORS.get(error.code)
                 if status is None:
@@ -230,6 +237,71 @@ async def retry_run(run_id: str, start: RetryRunRequest, coordinator: Coordinato
 @job_router.get("/{run_id}/artifact", responses=_errors(404), operation_id="getRunArtifact")
 def get_run_artifact(run_id: str, coordinator: Coordinator) -> RunArtifact:
     return coordinator.ledger.artifact(run_id)
+
+
+class _ExportResponse(StreamingResponse):
+    def __init__(self, stream: BinaryIO, *, filename: str, size: int, digest: str):
+        self.stream = stream
+        super().__init__(iter(lambda: stream.read(1024 * 1024), b""), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(size),
+            "X-Content-SHA256": digest,
+            "Cache-Control": "no-store",
+        })
+
+    async def __call__(self, scope, receive, send):
+        # A background task may be skipped when the client disconnects during the stream.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.stream.close()
+
+
+def _published_export(
+    run_id: str, coordinator: Coordinator,
+) -> tuple[ArtifactStore, ArtifactRef, bytes, ModelArtifactManifest]:
+    ledger = coordinator.ledger
+    run = ledger.get(run_id)
+    if run.kind != "sft" or run.state != "succeeded":
+        raise JobError("export_not_ready", "Only succeeded training runs can export an adapter.")
+    if run.artifact is None:
+        raise ExportArtifactError("The published model manifest is missing. Restore the saved files or train a new adapter.")
+    raw, manifest = read_published_model(ledger.artifacts, run.artifact, ledger.attempt(run_id, run.attempt_id))
+    return ledger.artifacts, run.artifact, raw, manifest
+
+
+@job_router.get(
+    "/{run_id}/export/readiness", operation_id="checkRunExportReadiness", status_code=204, response_class=Response,
+    responses=_errors(404, 409),
+)
+def check_run_export_readiness(run_id: str, coordinator: Coordinator) -> Response:
+    """Check that the published adapter files are available before starting a download."""
+    store, _, _, manifest = _published_export(run_id, coordinator)
+    check_export_readiness(store, manifest)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@job_router.get(
+    "/{run_id}/export", operation_id="downloadRunExport", response_class=Response,
+    responses={
+        **_errors(404, 409),
+        200: {
+            "description": "Verified, uncompressed adapter ZIP for the published training attempt.",
+            "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+            "headers": {
+                "Content-Length": {"schema": {"type": "integer"}},
+                "Content-Disposition": {"schema": {"type": "string"}},
+                "X-Content-SHA256": {"description": "SHA-256 of the complete ZIP in lowercase hex.",
+                                     "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+            },
+        },
+    },
+)
+def download_run_export(run_id: str, coordinator: Coordinator) -> Response:
+    """Download the committed model and reproducibility metadata for a succeeded training run."""
+    store, reference, raw, manifest = _published_export(run_id, coordinator)
+    stream, size, digest = build_export(store, reference, raw, manifest)
+    return _ExportResponse(stream, filename=f"modelforge-{quote(manifest.run_id, safe='')}.zip", size=size, digest=digest)
 
 
 @evaluation_router.get("/compare", responses=_errors(404), operation_id="compareEvaluations")

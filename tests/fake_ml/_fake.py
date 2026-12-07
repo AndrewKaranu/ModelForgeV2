@@ -24,7 +24,8 @@ def record(event, **values):
 
 
 def imported(name):
-    record("import", name=name, after=sorted({"unsloth", "transformers", "peft"} & set(sys.modules) - {name}))
+    record("import", name=name, after=sorted({"unsloth", "transformers", "peft"} & set(sys.modules) - {name}),
+           offline=[os.environ.get("HF_HUB_OFFLINE"), os.environ.get("TRANSFORMERS_OFFLINE")])
 
 
 class Model:

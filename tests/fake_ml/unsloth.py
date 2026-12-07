@@ -17,6 +17,9 @@ class FastLanguageModel:
             gpus=os.environ.get("CUDA_VISIBLE_DEVICES"))
         if plan("out_of_memory"):
             raise torch.OutOfMemoryError("CUDA out of memory: private details")
+        if problem := plan("base_load_error"):
+            kind = ValueError if problem == "value" else OSError
+            raise kind(f"Couldn't load cached weights in {model_name}")
         chosen = [plan("other_model", model_name)]
         # With an adapter config in the folder, Unsloth loads the base model it names, with no revision.
         adapter = Path(model_name) / "adapter_config.json"

@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CancelRunData, CancelRunErrors, CancelRunResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
+import type { CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -88,6 +88,20 @@ export const listRunCheckpoints = <ThrowOnError extends boolean = false>(options
  * List Run Events
  */
 export const listRunEvents = <ThrowOnError extends boolean = false>(options: Options<ListRunEventsData, ThrowOnError>): RequestResult<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError> => (options.client ?? client).get<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError>({ url: '/api/runs/{run_id}/events', ...options });
+
+/**
+ * Download Run Export
+ *
+ * Download the committed model and reproducibility metadata for a succeeded training run.
+ */
+export const downloadRunExport = <ThrowOnError extends boolean = false>(options: Options<DownloadRunExportData, ThrowOnError>): RequestResult<DownloadRunExportResponses, DownloadRunExportErrors, ThrowOnError> => (options.client ?? client).get<DownloadRunExportResponses, DownloadRunExportErrors, ThrowOnError>({ url: '/api/runs/{run_id}/export', ...options });
+
+/**
+ * Check Run Export Readiness
+ *
+ * Check that the published adapter files are available before starting a download.
+ */
+export const checkRunExportReadiness = <ThrowOnError extends boolean = false>(options: Options<CheckRunExportReadinessData, ThrowOnError>): RequestResult<CheckRunExportReadinessResponses, CheckRunExportReadinessErrors, ThrowOnError> => (options.client ?? client).get<CheckRunExportReadinessResponses, CheckRunExportReadinessErrors, ThrowOnError>({ url: '/api/runs/{run_id}/export/readiness', ...options });
 
 /**
  * Retry Run

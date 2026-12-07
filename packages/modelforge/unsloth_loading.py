@@ -81,6 +81,7 @@ def load_base(
         dtype=torch.bfloat16 if precision == "bf16" else torch.float16,
         load_in_4bit=quantization == "4bit",
         use_exact_model_name=True,
+        local_files_only=True,
         trust_remote_code=False,
         # Never use a saved Hugging Face token.
         token=False,
@@ -103,7 +104,9 @@ def load_adapter(model: Any, folder: Path) -> Any:
 
     try:
         # By default, PEFT only warns about missing and unexpected tensors.
-        return PeftModel.from_pretrained(model, str(folder), is_trainable=False, strict_adapter_check="error")
+        return PeftModel.from_pretrained(
+            model, str(folder), is_trainable=False, strict_adapter_check="error", local_files_only=True, token=False,
+        )
     except Exception as error:
         if _is_out_of_memory(error):
             raise

@@ -226,7 +226,7 @@ class TrainingRunTests(TrainingTestCase):
         self.assertEqual((artifact.resolved_config, artifact.runtime), (attempt.resolved_config, attempt.runtime))
         self.assertEqual(attempt.resolved_config.precision, "bf16")
         self.assertEqual({file.path for file in artifact.files}, {
-            "adapter_config.json", "adapter_model.safetensors", "tokenizer/tokenizer.json"})
+            "adapter_config.json", "adapter_model.safetensors", "tokenizer.json", "tokenizer_config.json"})
         self.assertIsNotNone(attempt.released_at)
         self.assertEqual((run.worker.worker_id, run.worker.health), ("local", "disconnected"))
         self.assertTrue(self.ledger.preflight(run.run_id, run.attempt_id).passed)

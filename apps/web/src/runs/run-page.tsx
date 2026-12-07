@@ -109,7 +109,7 @@ export function RunPage({ client, datasetClient, runId, tab }: { client: Client;
             <SettingsTab run={run} snapshot={snapshot} attemptId={attemptId} number={earlier?.number ?? run.attempt_number} attempt={attempt} />
           )}
           {tab === 'checkpoints' && <CheckpointsTab run={run} snapshot={snapshot} />}
-          {tab === 'model' && <ModelTab run={run} snapshot={snapshot} />}
+          {tab === 'model' && <ModelTab client={client} run={run} snapshot={snapshot} />}
           {tab === 'results' && (earlier
             ? <section className="panel detail-panel"><h2>Results</h2><p className="detail-note">This earlier attempt has no saved evaluation report.</p></section>
             : <ResultsTab client={datasetClient} runClient={client} run={run} />)}
