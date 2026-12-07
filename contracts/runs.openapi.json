@@ -293,6 +293,122 @@
         "title": "ComparableEval",
         "type": "object"
       },
+      "ComputeApiError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "inventory_unavailable",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ComputeApiError",
+        "type": "object"
+      },
+      "ComputeCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "evidence": {
+            "enum": [
+              "observed",
+              "configured",
+              "not_checked"
+            ],
+            "title": "Evidence",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "platform",
+              "gpu_driver",
+              "build_tools",
+              "host_other",
+              "runtime",
+              "gpu_runtime"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "problem",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "status",
+          "evidence",
+          "detail"
+        ],
+        "title": "ComputeCheck",
+        "type": "object"
+      },
+      "ComputeInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "description": "When the host was last probed. Reading again doesn't probe again.",
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/ComputeCheck"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "cpu": {
+            "$ref": "#/components/schemas/CpuStatus"
+          },
+          "host": {
+            "$ref": "#/components/schemas/HostInfo"
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageStatus"
+          },
+          "training": {
+            "$ref": "#/components/schemas/TrainingStatus"
+          }
+        },
+        "required": [
+          "checked_at",
+          "host",
+          "cpu",
+          "training",
+          "checks",
+          "storage",
+          "next_action"
+        ],
+        "title": "ComputeInventory",
+        "type": "object"
+      },
       "ConfigIssue": {
         "additionalProperties": false,
         "properties": {
@@ -405,6 +521,26 @@
           "kind"
         ],
         "title": "CpuJobRequest",
+        "type": "object"
+      },
+      "CpuStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "CPU test runs need no GPU, so this is true whenever the controller is running.",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "detail"
+        ],
+        "title": "CpuStatus",
         "type": "object"
       },
       "DatasetVersionRef": {
@@ -1770,6 +1906,36 @@
         "title": "ExperimentView",
         "type": "object"
       },
+      "HostInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "architecture": {
+            "enum": [
+              "x86_64",
+              "arm64",
+              "other"
+            ],
+            "title": "Architecture",
+            "type": "string"
+          },
+          "os": {
+            "enum": [
+              "linux",
+              "macos",
+              "windows",
+              "other"
+            ],
+            "title": "Os",
+            "type": "string"
+          }
+        },
+        "required": [
+          "os",
+          "architecture"
+        ],
+        "title": "HostInfo",
+        "type": "object"
+      },
       "IncomparableEval": {
         "additionalProperties": false,
         "properties": {
@@ -2363,6 +2529,48 @@
         "title": "ModelRecipe",
         "type": "object"
       },
+      "NextAction": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "use_supported_host",
+              "install_driver",
+              "install_compiler",
+              "fix_python_headers",
+              "install_runtime",
+              "free_space",
+              "start_run",
+              "recheck"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A command for the user to run themselves, relative to the repository root. ModelForge never runs it.",
+            "title": "Command"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "command"
+        ],
+        "title": "NextAction",
+        "type": "object"
+      },
       "OutputPage": {
         "additionalProperties": false,
         "description": "Raw worker terminal output. It can include dataset text and local paths.\n\nShow it only when the user asks, as plain text. Offsets count bytes in the stored\noutput, not characters in `text`.",
@@ -2530,6 +2738,33 @@
           "tuned"
         ],
         "title": "ProtocolDifference",
+        "type": "object"
+      },
+      "RecheckLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "recheck_too_soon",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "description": "Whole seconds until a recheck is accepted. Also sent as `Retry-After`.",
+            "minimum": 1.0,
+            "title": "Retry After Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retry_after_seconds"
+        ],
+        "title": "RecheckLimit",
         "type": "object"
       },
       "RecipeRef": {
@@ -3702,6 +3937,56 @@
         "title": "StateChanged",
         "type": "object"
       },
+      "StorageStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "free_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Free space where the data folder is or would be. Null if it can't be measured.",
+            "title": "Free Bytes"
+          },
+          "recommended_training_bytes": {
+            "title": "Recommended Training Bytes",
+            "type": "integer"
+          },
+          "required_bytes": {
+            "title": "Required Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "description": "`low` means under the recommended space for training, and only appears once a runtime is configured.",
+            "enum": [
+              "ok",
+              "low",
+              "insufficient",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "free_bytes",
+          "required_bytes",
+          "recommended_training_bytes",
+          "detail"
+        ],
+        "title": "StorageStatus",
+        "type": "object"
+      },
       "SuiteComparison": {
         "additionalProperties": false,
         "description": "Base model against the trained adapter on one suite, from their published reports.",
@@ -3854,6 +4139,33 @@
         "title": "TrainingOptions",
         "type": "object"
       },
+      "TrainingStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "state": {
+            "description": "The first thing in the way of training, in this order: platform, driver, build tools or another host check, runtime. `configured` means the runtime is set up and the host checks passed. It doesn't mean a GPU run works.",
+            "enum": [
+              "unsupported_platform",
+              "hardware_unavailable",
+              "host_incomplete",
+              "runtime_missing",
+              "configured"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "headline"
+        ],
+        "title": "TrainingStatus",
+        "type": "object"
+      },
       "WorkerContact": {
         "additionalProperties": false,
         "description": "Worker connectivity, tracked separately from run state.",
@@ -3923,6 +4235,80 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/compute/inventory": {
+      "get": {
+        "description": "Where training stands on this machine. Reading reuses the last host probe, and probes once if there is none.",
+        "operationId": "getComputeInventory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeInventory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Compute Inventory",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
+    "/api/compute/inventory/recheck": {
+      "post": {
+        "description": "Probe the host again. It changes nothing on this machine, and rechecks are limited to one every few seconds.\n\nBoth routes get the controller's local request checks (Host and Origin). This one is a POST because it starts\nwork: the checks also refuse a state-changing request that a browser marks as cross-site, even without an Origin.",
+        "operationId": "recheckComputeInventory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeInventory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecheckLimit"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Recheck Compute Inventory",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
     "/api/evaluations/compare": {
       "get": {
         "description": "Compare the reports published by two completed evaluations.",

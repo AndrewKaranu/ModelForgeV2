@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
+import type { ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,23 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Get Compute Inventory
+ *
+ * Where training stands on this machine. Reading reuses the last host probe, and probes once if there is none.
+ */
+export const getComputeInventory = <ThrowOnError extends boolean = false>(options?: Options<GetComputeInventoryData, ThrowOnError>): RequestResult<GetComputeInventoryResponses, GetComputeInventoryErrors, ThrowOnError> => (options?.client ?? client).get<GetComputeInventoryResponses, GetComputeInventoryErrors, ThrowOnError>({ url: '/api/compute/inventory', ...options });
+
+/**
+ * Recheck Compute Inventory
+ *
+ * Probe the host again. It changes nothing on this machine, and rechecks are limited to one every few seconds.
+ *
+ * Both routes get the controller's local request checks (Host and Origin). This one is a POST because it starts
+ * work: the checks also refuse a state-changing request that a browser marks as cross-site, even without an Origin.
+ */
+export const recheckComputeInventory = <ThrowOnError extends boolean = false>(options?: Options<RecheckComputeInventoryData, ThrowOnError>): RequestResult<RecheckComputeInventoryResponses, RecheckComputeInventoryErrors, ThrowOnError> => (options?.client ?? client).post<RecheckComputeInventoryResponses, RecheckComputeInventoryErrors, ThrowOnError>({ url: '/api/compute/inventory/recheck', ...options });
 
 /**
  * Compare Evaluations

@@ -63,6 +63,27 @@ The `uvicorn` commands above still work, and they remain the way to run the API 
 
 To train, install the runtime as in the next section, then run `uv run --locked modelforge start --runtime runtimes/unsloth`.
 
+### See what this machine can do in the browser
+
+**Settings → Compute & Storage** (`#/settings/compute`) answers the same question as `check`'s training section, in the app. It shows whether CPU test runs work (they always do), where training stands, the first thing in the way, and one concrete next step. **Recheck** probes the machine again.
+
+The training state is the first of these that applies: `unsupported_platform`, `hardware_unavailable` (no NVIDIA driver), `host_incomplete` (no C compiler or Python headers, or a host check this version has no wording for), `runtime_missing` (no `--runtime`), then `configured`. Each check says where its fact comes from. Low free space is the next step only when none of those earlier problems applies. Otherwise the Storage section still reports it, but it doesn't hide the platform or hardware problem.
+
+- **Checked on this machine just now:** the platform, whether the NVIDIA driver loads, and whether a C compiler builds a test file. These reuse `worker_preflight.check_host`. The build-tools check uses the Python that runs the controller, not the runtime's Python in `runtimes/unsloth`. The worker repeats the check with the runtime's Python when a run starts. A check this version can't explain gets its own "Other host checks" row, so it isn't blamed on the compiler.
+- **Configured, not yet shown to work:** the controller was started with a runtime and recipes. Nothing has run on the GPU.
+- **Checked when a run starts:** the GPU, the CUDA version, the model download, and the runtime's own Python and build tools. Only the worker's preflight can show these, so `configured` never means a GPU run works.
+
+The inventory is read-only. It doesn't import torch, run `nvidia-smi`, create folders, install anything, delete anything, or run the command it suggests. It doesn't suggest recreating or deleting the runtime's environment.
+
+- **The probe is bounded.** `check_host` runs in a fixed child process (`python -I`) in its own process group. Each compiler run is limited to 8 seconds, and the whole probe to 20. At that limit the controller kills the child's whole group, so a wedged driver load or compiler, and anything it started, can't hang the controller. A child that can't be collected (for example, stuck in a driver call) stops new probes until the system lets go of it, so they can't pile up. The page then shows "The compute check couldn't run".
+- **Waiting requests don't take shared threads.** Requests that arrive during a probe wait for the same one. The probe and the free-space read each run in their own short-lived thread, one at a time, never in the pool that other routes use. A free-space read that doesn't finish in 3 seconds is shown as unknown.
+- **Rechecks are limited.** `GET /api/compute/inventory` returns the last probe, and probes once if there isn't one. `POST /api/compute/inventory/recheck` probes again, but not more than once every 5 seconds. A recheck that comes too soon gets `429` with `Retry-After`, `code: recheck_too_soon` and `retry_after_seconds`, and doesn't probe. The page keeps the last result, disables **Recheck** with a countdown ("Recheck in 3s"), and doesn't show an error. A failed recheck counts too, and a failed probe keeps the last good result, so reading can't get around the limit.
+- **Local request checks cover both routes.** The [checks](architecture.md#local-request-checks) apply to every request, so both routes refuse a wrong `Host` or `Origin`. Only the recheck is also protected by the rule for state-changing methods, which refuses `Sec-Fetch-Site: cross-site` even without an `Origin`. A cross-site `GET` with no `Origin` isn't refused, because reads never are. The page can't read the answer, and it can only cause the first probe when none has run yet. The recheck is a `POST` because it starts work.
+
+The response holds states, fixed text, relative commands and sizes. It leaves out absolute paths, environment values, credentials and any text a probe produced, so it can be pasted into a bug report.
+
+**Follow-up, not built:** an app-managed install would run the runtime install from the browser. Before building it, decide how the app asks for consent and shows progress, how a job runs `uv sync --locked` in `runtimes/unsloth` as a durable job that survives a browser refresh and can be cancelled, and how it reports a half-finished install. Keep system packages (a driver or compiler) and administrator rights out of it. The page should keep showing the command for those, because ModelForge must not change system dependencies or escalate privileges.
+
 #### Start without training
 
 `start` refuses to run if the runtime you name is missing or incomplete, instead of quietly starting without training. That includes a stale `MODELFORGE_SFT_RUNTIME` left in your shell or profile. To start with CPU test runs only, unset the variable for that command and don't pass `--runtime`.

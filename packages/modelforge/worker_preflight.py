@@ -53,7 +53,7 @@ def python_include() -> str:
     return sysconfig.get_paths(scheme="posix_prefix" if scheme == "posix_local" else scheme)["include"]
 
 
-def _compiles(compiler: str, source: str, include: str) -> bool:
+def _compiles(compiler: str, source: str, include: str, timeout: float = _COMPILE_SECONDS) -> bool:
     """Build a small shared library with the flags Triton uses."""
     with TemporaryDirectory(prefix="modelforge-compiler-") as directory:
         path, output = Path(directory) / "check.c", Path(directory) / "check.so"
@@ -64,16 +64,16 @@ def _compiles(compiler: str, source: str, include: str) -> bool:
         try:
             result = subprocess.run(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=_COMPILE_SECONDS,
+                timeout=timeout,
             )
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return False
         return result.returncode == 0 and output.is_file()
 
 
-def _compiler_issue() -> WorkerIssue | None:
+def _compiler_issue(timeout: float = _COMPILE_SECONDS) -> WorkerIssue | None:
     compiler, include = find_compiler(), python_include()
-    if not compiler or not _compiles(compiler, "int modelforge_check(void) { return 0; }\n", include):
+    if not compiler or not _compiles(compiler, "int modelforge_check(void) { return 0; }\n", include, timeout):
         return WorkerIssue(
             code="compiler_missing",
             message=(
@@ -81,7 +81,7 @@ def _compiler_issue() -> WorkerIssue | None:
                 "If CC is set, make sure it's the path to a working compiler."
             ),
         )
-    if not _compiles(compiler, "#include <Python.h>\nint modelforge_check(void) { return PY_VERSION_HEX; }\n", include):
+    if not _compiles(compiler, "#include <Python.h>\nint modelforge_check(void) { return PY_VERSION_HEX; }\n", include, timeout):
         return WorkerIssue(
             code="python_headers_missing",
             message=(
@@ -103,8 +103,11 @@ def driver_cuda_version() -> int | None:
     return found.value if status == 0 and found.value > 0 else None
 
 
-def check_host() -> tuple[WorkerIssue, ...]:
-    """Check the operating system, compiler, Python headers, and NVIDIA driver."""
+def check_host(compile_timeout: float = _COMPILE_SECONDS) -> tuple[WorkerIssue, ...]:
+    """Check the operating system, compiler, Python headers, and NVIDIA driver.
+
+    `compile_timeout` bounds each compiler run. A compiler that takes longer counts as missing.
+    """
     if sys.platform != "linux" or platform.machine() != "x86_64":
         # The other checks would be misleading here.
         return (WorkerIssue(
@@ -112,7 +115,7 @@ def check_host() -> tuple[WorkerIssue, ...]:
             message="Training needs Linux on x86_64 with an NVIDIA GPU. On Windows, run the worker in WSL2.",
         ),)
     issues = []
-    if (compiler := _compiler_issue()) is not None:
+    if (compiler := _compiler_issue(compile_timeout)) is not None:
         issues.append(compiler)
     if driver_cuda_version() is None:
         issues.append(WorkerIssue(
