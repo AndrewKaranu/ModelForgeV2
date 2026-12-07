@@ -15,6 +15,8 @@ from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
+from .experiment_api import experiment_router
+from .experiments import ExperimentRunner, ExperimentService
 from .job_api import evaluation_router, job_router, training_router
 from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
@@ -33,6 +35,7 @@ class HealthResponse(BaseModel):
 def create_app(
     web_dist: Path | None = None, *, dataset_imports: DatasetImportService | None = None,
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
+    experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
@@ -53,6 +56,10 @@ def create_app(
         app.include_router(job_router)
         app.include_router(training_router)
         app.include_router(evaluation_router)
+        if experiments is not None:
+            app.state.experiments = experiments
+            app.state.experiment_runner = experiment_runner
+            app.include_router(experiment_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -86,6 +93,9 @@ def build_local_app(
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
     training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
+    experiments = ExperimentService(ledger, dataset_store, training)
+    # Wake training as soon as an experiment queues a run, rather than at its next poll.
+    experiment_runner = ExperimentRunner(experiments, training.wake)
 
     def discard_abandoned_staging() -> None:
         try:
@@ -103,17 +113,20 @@ def build_local_app(
             await run_in_threadpool(ledger.interrupt_active)
             await service.resume_pending()
             runner, trainer = jobs.start(), training.start()
+            # Started after training, so a run it queues is picked up by this controller.
+            advancer = experiment_runner.start()
             try:
                 yield
             finally:
+                experiment_runner.stop()
                 jobs.stop()
                 # Training keeps running after this. The next controller reconnects to it.
                 training.stop()
                 try:
-                    await asyncio.gather(runner, trainer)
+                    await asyncio.gather(advancer, runner, trainer)
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
                     await service.finish_pending()
 
-    return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training,
-                      lifespan=lifespan)
+    return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
+                      experiment_runner=experiment_runner, lifespan=lifespan)

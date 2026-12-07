@@ -8,23 +8,36 @@ cancellation. A step's run is queued and bound to the step in one transaction, a
 that an earlier controller queued with the step's key is adopted, never queued again.
 """
 
+import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import ConversationRow
 from .dataset_splits import conversation_sha256
 from .dataset_store import DatasetStore
-from .evaluation_contracts import EvalAdapterTarget, EvalBaseTarget, EvalRequest, ResolvedEvalConfig
-from .experiment_contracts import ExperimentInputs, SavedDefinition
+from .eval_scoring import compare_reports
+from .evaluation_contracts import (
+    EvalAdapterTarget,
+    EvalBaseTarget,
+    EvalProtocol,
+    EvalReport,
+    EvalRequest,
+    IncomparableEval,
+    ResolvedEvalConfig,
+)
+from .experiment_contracts import ExperimentInputs, ProtocolDifference, SavedDefinition, SuiteComparison
 from .experiment_planner import (
     _IN_FLIGHT_RUN_STATES,
     ApproveStage,
@@ -41,10 +54,24 @@ from .experiment_planner import (
 from .job_ledger import JobError, JobLedger
 from .run_contracts import RUN_REQUEST, RetryRunRequest, RunRequest, SftJobRequest
 from .sft_jobs import SftCoordinator
-from .training_contracts import ConfigIssue, DatasetVersionRef, ResolvedSftConfig, RunState, SftConfigError
+from .training_contracts import (
+    MAX_LISTED_ISSUES,
+    ConfigIssue,
+    DatasetVersionRef,
+    ResolvedSftConfig,
+    RunState,
+    SftConfigError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _STAGES: tuple[RunStage, ...] = ("baseline", "training", "tuned")
+
+# Scheduled passes wait this long after a step's first failed dispatch, doubling up to the maximum.
+_RETRY_SECONDS = 5.0
+_MAX_RETRY_SECONDS = 300.0
+# Delays are kept in memory for at most this many steps. The least recently failed is dropped first.
+_MAX_DELAYED_STEPS = 1024
+_MAX_ERROR_CHARS = 500
 
 
 class ExperimentConfigError(SftConfigError):
@@ -141,8 +168,16 @@ def _active(steps: tuple[ExperimentStep, ...] | list[ExperimentStep]) -> bool:
 
 
 class ExperimentService:
-    def __init__(self, ledger: JobLedger, datasets: DatasetStore, training: SftCoordinator):
+    def __init__(self, ledger: JobLedger, datasets: DatasetStore, training: SftCoordinator, *,
+                 clock: Callable[[], float] = time.monotonic):
         self.ledger, self.datasets, self.training = ledger, datasets, training
+        # Where the next bounded `tick` starts.
+        self._cursor = 0
+        # Step key -> (consecutive failed dispatches, when a scheduled pass may try it again). Not saved, so a
+        # restarted controller tries every step once straight away.
+        self._delays: dict[str, tuple[int, float]] = {}
+        self._delays_lock = threading.Lock()
+        self._clock = clock
 
     # ==================== Revisions ====================
 
@@ -175,6 +210,11 @@ class ExperimentService:
                 if "revise" not in current.plan.actions:
                     raise _refuse("experiment_changed", _CHANGED)
                 experiment_id, number = current.revision.experiment_id, current.revision.number + 1
+                # Nothing can drive the superseded revision, so its interrupted runs must not be retried through
+                # the run routes either. Nothing else can be unfinished, because revise waits for in-flight runs.
+                for step in current.steps:
+                    if step.state == "interrupted":
+                        self.ledger.cancel_current_in(db, step.run_id)
             revision_id = uuid4().hex
             db.execute("""
                 INSERT INTO experiment_revisions (
@@ -314,7 +354,8 @@ class ExperimentService:
                 run = self.ledger.run_in(db, run_id) if run_id is not None else None
                 error = None
                 if step is not None and step["error_json"] is not None and run is None:
-                    error = StepError(**json.loads(step["error_json"]))
+                    saved_error = json.loads(step["error_json"])
+                    error = StepError(saved_error["code"], _capped(saved_error["message"]))
                 if run is not None:
                     outcomes[identity] = RunOutcome(run.run_id, run.state, run.worker_active)
                 steps.append(ExperimentStep(
@@ -348,27 +389,124 @@ class ExperimentService:
                 ) ORDER BY rowid
             """))
 
+    def page(self, offset: int, limit: int) -> tuple[tuple[ExperimentSnapshot, ...], int | None]:
+        """The latest revision of each experiment, newest first, and the next offset if there are more."""
+        with self.ledger.reading() as db:
+            found = [revision_id for (revision_id,) in db.execute("""
+                SELECT revision_id FROM experiment_revisions AS revisions
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM experiment_revisions AS newer
+                    WHERE newer.experiment_id = revisions.experiment_id AND newer.number > revisions.number
+                ) ORDER BY rowid DESC LIMIT ? OFFSET ?
+            """, (limit + 1, offset))]
+        return tuple(self.snapshot(revision_id) for revision_id in found[:limit]), \
+            offset + limit if len(found) > limit else None
+
+    # ==================== Comparison ====================
+
+    def compare(self, revision_id: str) -> tuple[SuiteComparison, ...]:
+        """Compare each suite's baseline and tuned reports, once both are published.
+
+        The protocols are checked setting by setting first, so a comparison is only shown for
+        reports that were produced the same way. Precision isn't pinned by the experiment, so a
+        mismatch is reported as such, never hidden behind a pinned quantization.
+        """
+        snapshot = self.snapshot(revision_id)
+        steps = {(step.stage, step.dataset): step for step in snapshot.steps}
+        return tuple(self._compare_suite(suite, steps[("baseline", suite)], steps[("tuned", suite)],
+                                         snapshot.revision.baseline_quantization)
+                     for suite in snapshot.definition.suites)
+
+    def _compare_suite(self, suite: DatasetVersionRef, base: ExperimentStep, tuned: ExperimentStep,
+                       quantization: str) -> SuiteComparison:
+        def result(status, reasons=(), differences=(), comparison=None) -> SuiteComparison:
+            return SuiteComparison(suite=suite, base_run_id=base.run_id, tuned_run_id=tuned.run_id, status=status,
+                                   reasons=reasons, differences=differences, comparison=comparison)
+
+        if base.state != "succeeded" or tuned.state != "succeeded":
+            return result("pending", ("Both the baseline and the tuned evaluation of this suite must succeed first.",))
+        try:
+            before, after = self.ledger.artifact(base.run_id), self.ledger.artifact(tuned.run_id)
+        except (JobError, ArtifactIntegrityError, OSError, ValidationError) as error:
+            # Each suite is read on its own, so one damaged report doesn't hide the others.
+            _LOGGER.warning("Could not read an experiment report (%s)", type(error).__name__)
+            return result("unavailable", ("A saved evaluation report for this suite is missing or damaged.",))
+        if not isinstance(before, EvalReport) or not isinstance(after, EvalReport):
+            return result("unavailable", ("A saved evaluation report for this suite is missing or damaged.",))
+        if before.protocol.suite != suite or after.protocol.suite != suite:
+            return result("incomparable", ("A report doesn't use this suite's pinned version.",))
+        if differences := protocol_differences(before.protocol, after.protocol):
+            return result("incomparable", tuple(_difference_reason(item, quantization) for item in differences),
+                          differences)
+        compared = compare_reports(before, after)
+        if isinstance(compared, IncomparableEval):
+            return result("incomparable", compared.reasons)
+        return result("comparable", comparison=compared)
+
     # ==================== Dispatch ====================
 
     def advance(self, revision_id: str) -> ExperimentSnapshot:
         """Queue every submission the plan makes eligible. Safe to repeat, including after a restart."""
-        for action in self.snapshot(revision_id).plan.actions:
-            if isinstance(action, SubmitRun):
-                self.dispatch(revision_id, action)
+        self._advance(revision_id)
         return self.snapshot(revision_id)
 
-    def tick(self) -> None:
-        """Advance every active revision once, so automatic progress doesn't need a browser."""
-        for revision_id in self.active_revisions():
+    def _advance(self, revision_id: str, *, scheduled: bool = False) -> int:
+        """Returns how many runs it queued. A `scheduled` pass skips steps still waiting after a failed dispatch."""
+        return sum(self.dispatch(revision_id, action) for action in self.snapshot(revision_id).plan.actions
+                   if isinstance(action, SubmitRun) and not (scheduled and self._delayed(action.idempotency_key)))
+
+    def tick(self, limit: int | None = None) -> int:
+        """Advance active revisions once, so automatic progress doesn't need a browser. Returns how many runs it queued.
+
+        With `limit`, each pass advances at most that many revisions, continuing from where the
+        last pass stopped, so every revision is reached and a pass stays short however many exist.
+        A step whose dispatch failed is tried again only after a delay that doubles with each
+        failure, because resolving a training step reads every row. Controls bypass the delay.
+        """
+        revisions = self.active_revisions()
+        if limit is not None and len(revisions) > limit:
+            start = self._cursor % len(revisions)
+            self._cursor = start + limit
+            revisions = (revisions + revisions)[start:start + limit]
+        queued = 0
+        for revision_id in revisions:
             try:
-                self.advance(revision_id)
+                queued += self._advance(revision_id, scheduled=True)
             except Exception as error:
                 # One experiment's storage problem must not stop the others. The next tick tries again.
                 _LOGGER.warning("Could not advance an experiment (%s)", type(error).__name__)
+        return queued
 
     def dispatch(self, revision_id: str, action: SubmitRun) -> bool:
         """Queue and bind one step's run if the current plan still offers it. Returns whether it did."""
         key = action.idempotency_key
+        try:
+            queued = self._dispatch(revision_id, action, key)
+        except Exception:
+            self._delay(key)
+            raise
+        if queued is None:
+            self._delay(key)
+            return False
+        with self._delays_lock:
+            self._delays.pop(key, None)
+        return queued
+
+    def _delayed(self, key: str) -> bool:
+        with self._delays_lock:
+            delay = self._delays.get(key)
+        return delay is not None and self._clock() < delay[1]
+
+    def _delay(self, key: str) -> None:
+        with self._delays_lock:
+            failures = self._delays.pop(key, (0, 0.0))[0] + 1
+            seconds = min(_RETRY_SECONDS * 2 ** min(failures - 1, 16), _MAX_RETRY_SECONDS)
+            self._delays[key] = (failures, self._clock() + seconds)
+            while len(self._delays) > _MAX_DELAYED_STEPS:
+                del self._delays[next(iter(self._delays))]
+
+    def _dispatch(self, revision_id: str, action: SubmitRun, key: str) -> bool | None:
+        """Whether it queued the run, or None when it saved why the step couldn't be queued."""
         with self.ledger.transaction() as db:
             snapshot = self._snapshot(db, revision_id, adopt=True)
             if not self._eligible(snapshot, action):
@@ -377,7 +515,14 @@ class ExperimentService:
         try:
             # A run this key already queued is bound below without checking the inputs again. It
             # passed the quantization check below when it was queued.
-            config = None if self.ledger.find_submission(request, key) else self._resolve(request)
+            try:
+                config = None if self.ledger.find_submission(request, key) else self._resolve(request)
+            except OSError as error:
+                if isinstance(error, _UNREADABLE):
+                    raise
+                # It can name a local path, so it is replaced. A failure while queueing still propagates.
+                raise _StepRefused("dispatch_failed",
+                                   "A file this step needs could not be read. Check local storage.") from None
             if isinstance(config, ResolvedSftConfig):
                 self._require_frozen_quantization(config, snapshot.revision.baseline_quantization)
             with self.ledger.transaction() as db:
@@ -389,10 +534,14 @@ class ExperimentService:
         except (SftConfigError, JobError, _StepRefused, *_UNREADABLE) as error:
             if isinstance(error, JobError) and error.code == "ledger_outdated":
                 raise
+            saved = _dump_error(_step_error(error))
             with self.ledger.transaction() as db:
-                db.execute("UPDATE experiment_steps SET error_json = ? WHERE submit_key = ? AND run_id IS NULL",
-                           (_dump_error(_step_error(error)), key))
-            return False
+                # The controller tries again later, so an unchanged error isn't written again.
+                db.execute("""
+                    UPDATE experiment_steps SET error_json = ?
+                    WHERE submit_key = ? AND run_id IS NULL AND error_json IS NOT ?
+                """, (saved, key, saved))
+            return None
         return True
 
     @staticmethod
@@ -510,15 +659,98 @@ class ExperimentService:
 
 
 def _step_error(error: Exception) -> StepError:
-    """Fixed or issue text only. File and row errors can name local paths or row text, so they get a fixed message."""
+    """Fixed or issue text only, capped. File and row errors can name local paths or row text, so they get a fixed message."""
     if isinstance(error, _StepRefused):
-        return StepError(error.code, error.message)
+        return StepError(error.code, _capped(error.message))
     if isinstance(error, FileNotFoundError):
         return StepError("dispatch_failed", "A pinned input for this step is missing.")
     if isinstance(error, _UNREADABLE):
         return StepError("dispatch_failed", "A pinned input for this step is damaged.")
-    return StepError("dispatch_failed", str(error))
+    if isinstance(error, SftConfigError):
+        # One issue per row is possible, so only the first distinct messages are kept.
+        messages = list(dict.fromkeys(issue.message for issue in error.issues))
+        shown = "; ".join(messages[:MAX_LISTED_ISSUES])
+        if len(messages) > MAX_LISTED_ISSUES:
+            shown += f"; and {len(messages) - MAX_LISTED_ISSUES} more kinds of issue"
+        return StepError("dispatch_failed", _capped(shown or "Check the experiment's settings."))
+    if isinstance(error, JobError):
+        return StepError("dispatch_failed", _capped(str(error)))
+    return StepError("dispatch_failed", "This step could not be queued.")
+
+
+def _capped(message: str) -> str:
+    return message if len(message) <= _MAX_ERROR_CHARS else message[:_MAX_ERROR_CHARS - 1].rstrip() + "…"
 
 
 def _dump_error(error: StepError) -> str:
     return json.dumps({"code": error.code, "message": error.message})
+
+
+def protocol_differences(base: EvalProtocol, tuned: EvalProtocol) -> tuple[ProtocolDifference, ...]:
+    """Every evaluation setting that differs, in protocol order. Settings name models and recipes, never rows."""
+    before, after = base.model_dump(mode="json"), tuned.model_dump(mode="json")
+    return tuple(ProtocolDifference(setting=name, base=_shown(before[name]), tuned=_shown(after[name]))
+                 for name in before if before[name] != after[name])
+
+
+def _shown(value: object) -> str:
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _difference_reason(difference: ProtocolDifference, quantization: str) -> str:
+    if difference.setting == "precision":
+        return (f"The baseline ran in {difference.base} and the adapter in {difference.tuned}. The experiment pins "
+                f"quantization ({quantization}) but not compute precision, which each worker chooses for its GPU.")
+    if difference.setting == "quantization":
+        return f"The baseline used {difference.base} quantization and the adapter {difference.tuned}."
+    return f"The evaluation setting {difference.setting} differs between the baseline and the adapter."
+
+
+# ==================== Controller loop ====================
+
+_LOOP_SECONDS = 1.0
+_REVISIONS_PER_PASS = 16
+
+
+class ExperimentRunner:
+    """Advance experiments inside the controller, so automatic progress doesn't need a browser.
+
+    Each pass advances a bounded number of revisions. Controls that change what is eligible
+    wake it, and it otherwise checks again every second, because runs finish in the training
+    coordinator. Dispatch rechecks the plan at the queue boundary and binds by key, so passes
+    that overlap with route handlers never queue a step twice.
+    """
+
+    def __init__(self, service: ExperimentService, on_queued: Callable[[], None], *,
+                 seconds: float = _LOOP_SECONDS, limit: int = _REVISIONS_PER_PASS):
+        self.service, self.on_queued, self.seconds, self.limit = service, on_queued, seconds, limit
+        self._wake = asyncio.Event()
+        self._stopping = False
+
+    def start(self) -> asyncio.Task[None]:
+        self._wake = asyncio.Event()
+        self._stopping = False
+        return asyncio.create_task(self.run())
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stopping = True
+        self.wake()
+
+    async def run(self) -> None:
+        while not self._stopping:
+            self._wake.clear()
+            queued = 0
+            try:
+                queued = await run_in_threadpool(self.service.tick, self.limit)
+            except Exception as error:
+                # Nothing restarts this loop, so it must outlive any single failure.
+                _LOGGER.warning("Could not advance experiments (%s)", type(error).__name__)
+            if queued:
+                self.on_queued()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self.seconds)
+            except TimeoutError:
+                pass

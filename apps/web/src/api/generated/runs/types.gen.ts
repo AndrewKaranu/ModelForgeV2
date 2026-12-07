@@ -5,6 +5,16 @@ export type ClientOptions = {
 };
 
 /**
+ * ApproveExperimentStage
+ */
+export type ApproveExperimentStage = {
+    /**
+     * Stage
+     */
+    stage: 'baseline' | 'training' | 'tuned';
+};
+
+/**
  * ArtifactFile
  */
 export type ArtifactFile = {
@@ -681,6 +691,260 @@ export type EventPage = {
 };
 
 /**
+ * ExperimentActionView
+ *
+ * Something the user can do now. Queueing is done by the controller, so it isn't listed.
+ */
+export type ExperimentActionView = {
+    dataset?: DatasetVersionRef | null;
+    /**
+     * Kind
+     */
+    kind: 'approve' | 'retry' | 'compare' | 'export' | 'revise';
+    /**
+     * Run Id
+     *
+     * The run to retry.
+     */
+    run_id?: string | null;
+    /**
+     * Stage
+     */
+    stage?: 'baseline' | 'training' | 'tuned' | null;
+};
+
+/**
+ * ExperimentApiError
+ */
+export type ExperimentApiError = {
+    /**
+     * Code
+     */
+    code: 'invalid_request' | 'config_invalid' | 'training_unavailable' | 'experiment_not_found' | 'run_not_found' | 'checkpoint_not_found' | 'idempotency_conflict' | 'experiment_changed' | 'experiment_cancelled' | 'experiment_active' | 'revision_superseded' | 'attempt_changed' | 'run_changed' | 'run_not_interrupted' | 'ledger_outdated' | 'experiment_storage_unavailable';
+    /**
+     * Issues
+     */
+    issues?: Array<ConfigIssue>;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Total Issues
+     */
+    total_issues?: number;
+};
+
+/**
+ * ExperimentComparisons
+ */
+export type ExperimentComparisons = {
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+    /**
+     * Suites
+     */
+    suites: Array<SuiteComparison>;
+};
+
+/**
+ * ExperimentInputs
+ *
+ * What a user chose. The training request pins the recipe, training and validation versions, and settings.
+ *
+ * Every suite is evaluated on the base model first, and on the trained adapter after.
+ */
+export type ExperimentInputs = {
+    /**
+     * Max New Tokens
+     */
+    max_new_tokens?: number;
+    /**
+     * Mode
+     */
+    mode: 'automatic' | 'pause_after_baseline' | 'manual';
+    /**
+     * Schema Version
+     */
+    schema_version?: 1;
+    /**
+     * Suites
+     */
+    suites: Array<DatasetVersionRef>;
+    training: SftRequest;
+};
+
+/**
+ * ExperimentPage
+ *
+ * The latest revision of each experiment, newest first.
+ */
+export type ExperimentPage = {
+    /**
+     * Experiments
+     */
+    experiments: Array<ExperimentSummary>;
+    /**
+     * Next Offset
+     */
+    next_offset: number | null;
+};
+
+/**
+ * ExperimentStepError
+ *
+ * Why the step's run couldn't be queued yet. Fixed or issue text only.
+ */
+export type ExperimentStepError = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
+ * ExperimentStepView
+ */
+export type ExperimentStepView = {
+    /**
+     * Blocked
+     *
+     * This step's run stopped the experiment. See the actions to continue.
+     */
+    blocked: boolean;
+    /**
+     * The suite for evaluations, or the training version.
+     */
+    dataset: DatasetVersionRef;
+    error: ExperimentStepError | null;
+    /**
+     * Run Id
+     *
+     * The run queued for this step. Null until it is queued.
+     */
+    run_id: string | null;
+    /**
+     * Stage
+     */
+    stage: 'baseline' | 'training' | 'tuned';
+    /**
+     * State
+     */
+    state: 'queued' | 'validating' | 'running' | 'finalizing' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | null;
+    /**
+     * Worker Active
+     */
+    worker_active: boolean;
+};
+
+/**
+ * ExperimentSummary
+ */
+export type ExperimentSummary = {
+    /**
+     * Cancel Requested
+     */
+    cancel_requested: boolean;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Experiment Id
+     */
+    experiment_id: string;
+    /**
+     * Mode
+     */
+    mode: 'automatic' | 'pause_after_baseline' | 'manual';
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Phase
+     */
+    phase: 'baseline' | 'training' | 'tuned' | 'awaiting_approval' | 'needs_attention' | 'cancelling' | 'cancelled' | 'compare' | 'export' | 'complete';
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+};
+
+/**
+ * ExperimentView
+ */
+export type ExperimentView = {
+    /**
+     * Actions
+     */
+    actions: Array<ExperimentActionView>;
+    /**
+     * Approvals
+     */
+    approvals: Array<'baseline' | 'training' | 'tuned'>;
+    /**
+     * Baseline Quantization
+     *
+     * Every baseline loads the base model with this quantization, and training is refused if it would resolve to another. Compute precision isn't pinned. Each worker chooses it, so check comparisons.
+     */
+    baseline_quantization: 'none' | '4bit';
+    /**
+     * Cancel Requested
+     */
+    cancel_requested: boolean;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Experiment Id
+     */
+    experiment_id: string;
+    inputs: ExperimentInputs;
+    /**
+     * Mode
+     */
+    mode: 'automatic' | 'pause_after_baseline' | 'manual';
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Phase
+     */
+    phase: 'baseline' | 'training' | 'tuned' | 'awaiting_approval' | 'needs_attention' | 'cancelling' | 'cancelled' | 'compare' | 'export' | 'complete';
+    /**
+     * Revise Waiting
+     *
+     * A run failed, but revise is withheld until no run of this revision is queued, running, or holds a worker.
+     */
+    revise_waiting: boolean;
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+    /**
+     * Steps
+     *
+     * Every step, in stage order and then suite order.
+     */
+    steps: Array<ExperimentStepView>;
+    /**
+     * Superseded
+     *
+     * A newer revision exists. This one keeps its runs but takes only cancel.
+     */
+    superseded: boolean;
+};
+
+/**
  * IncomparableEval
  */
 export type IncomparableEval = {
@@ -1074,6 +1338,24 @@ export type PreflightReport = {
 };
 
 /**
+ * ProtocolDifference
+ */
+export type ProtocolDifference = {
+    /**
+     * Base
+     */
+    base: string;
+    /**
+     * Setting
+     */
+    setting: string;
+    /**
+     * Tuned
+     */
+    tuned: string;
+};
+
+/**
  * RecipeRef
  */
 export type RecipeRef = {
@@ -1153,6 +1435,40 @@ export type ResolvedSftConfig = {
     settings: SftSettings;
     train_dataset: DatasetVersionRef;
     validation_dataset?: DatasetVersionRef | null;
+};
+
+/**
+ * RetryExperimentRun
+ *
+ * Retry an interrupted run that the experiment offers to retry, with what the client last saw of it.
+ */
+export type RetryExperimentRun = {
+    /**
+     * Checkpoint Id
+     */
+    checkpoint_id?: string | null;
+    /**
+     * Expected Attempt Id
+     *
+     * The run's current attempt.
+     */
+    expected_attempt_id: string;
+    /**
+     * Expected Event
+     *
+     * The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.
+     */
+    expected_event: {
+        [key: string]: unknown;
+    };
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Start From
+     */
+    start_from?: 'latest' | 'beginning' | 'checkpoint';
 };
 
 /**
@@ -1628,6 +1944,38 @@ export type StateChanged = {
 };
 
 /**
+ * SuiteComparison
+ *
+ * Base model against the trained adapter on one suite, from their published reports.
+ */
+export type SuiteComparison = {
+    /**
+     * Base Run Id
+     */
+    base_run_id: string | null;
+    comparison?: ComparableEval | null;
+    /**
+     * Differences
+     *
+     * Evaluation settings that differ between the two reports. The comparison is only shown when there are none.
+     */
+    differences?: Array<ProtocolDifference>;
+    /**
+     * Reasons
+     */
+    reasons?: Array<string>;
+    /**
+     * Status
+     */
+    status: 'pending' | 'comparable' | 'incomparable' | 'unavailable';
+    suite: DatasetVersionRef;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string | null;
+};
+
+/**
  * TrainingMetrics
  */
 export type TrainingMetrics = {
@@ -1756,6 +2104,345 @@ export type CompareEvaluationsResponses = {
 };
 
 export type CompareEvaluationsResponse = CompareEvaluationsResponses[keyof CompareEvaluationsResponses];
+
+export type ListExperimentsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/experiments';
+};
+
+export type ListExperimentsErrors = {
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type ListExperimentsError = ListExperimentsErrors[keyof ListExperimentsErrors];
+
+export type ListExperimentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentPage;
+};
+
+export type ListExperimentsResponse = ListExperimentsResponses[keyof ListExperimentsResponses];
+
+export type CreateExperimentData = {
+    body: ExperimentInputs;
+    headers: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/experiments';
+};
+
+export type CreateExperimentErrors = {
+    /**
+     * Bad Request
+     */
+    400: ExperimentApiError;
+    /**
+     * Conflict
+     */
+    409: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type CreateExperimentError = CreateExperimentErrors[keyof CreateExperimentErrors];
+
+export type CreateExperimentResponses = {
+    /**
+     * Successful Response
+     */
+    201: ExperimentView;
+};
+
+export type CreateExperimentResponse = CreateExperimentResponses[keyof CreateExperimentResponses];
+
+export type GetExperimentData = {
+    body?: never;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}';
+};
+
+export type GetExperimentErrors = {
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type GetExperimentError = GetExperimentErrors[keyof GetExperimentErrors];
+
+export type GetExperimentResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentView;
+};
+
+export type GetExperimentResponse = GetExperimentResponses[keyof GetExperimentResponses];
+
+export type ApproveExperimentStageData = {
+    body: ApproveExperimentStage;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/approve';
+};
+
+export type ApproveExperimentStageErrors = {
+    /**
+     * Bad Request
+     */
+    400: ExperimentApiError;
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Conflict
+     */
+    409: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type ApproveExperimentStageError = ApproveExperimentStageErrors[keyof ApproveExperimentStageErrors];
+
+export type ApproveExperimentStageResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentView;
+};
+
+export type ApproveExperimentStageResponse = ApproveExperimentStageResponses[keyof ApproveExperimentStageResponses];
+
+export type CancelExperimentData = {
+    body?: never;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/cancel';
+};
+
+export type CancelExperimentErrors = {
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type CancelExperimentError = CancelExperimentErrors[keyof CancelExperimentErrors];
+
+export type CancelExperimentResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentView;
+};
+
+export type CancelExperimentResponse = CancelExperimentResponses[keyof CancelExperimentResponses];
+
+export type CompareExperimentData = {
+    body?: never;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/comparisons';
+};
+
+export type CompareExperimentErrors = {
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type CompareExperimentError = CompareExperimentErrors[keyof CompareExperimentErrors];
+
+export type CompareExperimentResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentComparisons;
+};
+
+export type CompareExperimentResponse = CompareExperimentResponses[keyof CompareExperimentResponses];
+
+export type RetryExperimentRunData = {
+    body: RetryExperimentRun;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/retry';
+};
+
+export type RetryExperimentRunErrors = {
+    /**
+     * Bad Request
+     */
+    400: ExperimentApiError;
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Conflict
+     */
+    409: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type RetryExperimentRunError = RetryExperimentRunErrors[keyof RetryExperimentRunErrors];
+
+export type RetryExperimentRunResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentView;
+};
+
+export type RetryExperimentRunResponse = RetryExperimentRunResponses[keyof RetryExperimentRunResponses];
+
+export type ReviseExperimentData = {
+    body: ExperimentInputs;
+    headers: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key': string;
+    };
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/revise';
+};
+
+export type ReviseExperimentErrors = {
+    /**
+     * Bad Request
+     */
+    400: ExperimentApiError;
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Conflict
+     */
+    409: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type ReviseExperimentError = ReviseExperimentErrors[keyof ReviseExperimentErrors];
+
+export type ReviseExperimentResponses = {
+    /**
+     * Successful Response
+     */
+    201: ExperimentView;
+};
+
+export type ReviseExperimentResponse = ReviseExperimentResponses[keyof ReviseExperimentResponses];
 
 export type ListRunsData = {
     body?: never;

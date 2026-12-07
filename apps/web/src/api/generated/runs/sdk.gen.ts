@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryRunData, RetryRunErrors, RetryRunResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
+import type { ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -24,6 +24,84 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
  * Compare the reports published by two completed evaluations.
  */
 export const compareEvaluations = <ThrowOnError extends boolean = false>(options: Options<CompareEvaluationsData, ThrowOnError>): RequestResult<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError> => (options.client ?? client).get<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError>({ url: '/api/evaluations/compare', ...options });
+
+/**
+ * List Experiments
+ */
+export const listExperiments = <ThrowOnError extends boolean = false>(options?: Options<ListExperimentsData, ThrowOnError>): RequestResult<ListExperimentsResponses, ListExperimentsErrors, ThrowOnError> => (options?.client ?? client).get<ListExperimentsResponses, ListExperimentsErrors, ThrowOnError>({ url: '/api/experiments', ...options });
+
+/**
+ * Create Experiment
+ *
+ * Freeze the inputs as revision 1 and queue what its mode allows. Repeating the key returns it.
+ */
+export const createExperiment = <ThrowOnError extends boolean = false>(options: Options<CreateExperimentData, ThrowOnError>): RequestResult<CreateExperimentResponses, CreateExperimentErrors, ThrowOnError> => (options.client ?? client).post<CreateExperimentResponses, CreateExperimentErrors, ThrowOnError>({
+    url: '/api/experiments',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Experiment
+ */
+export const getExperiment = <ThrowOnError extends boolean = false>(options: Options<GetExperimentData, ThrowOnError>): RequestResult<GetExperimentResponses, GetExperimentErrors, ThrowOnError> => (options.client ?? client).get<GetExperimentResponses, GetExperimentErrors, ThrowOnError>({ url: '/api/experiments/{revision_id}', ...options });
+
+/**
+ * Approve Experiment Stage
+ *
+ * Approve the stage the experiment is waiting on, then queue it. Approving it again changes nothing.
+ */
+export const approveExperimentStage = <ThrowOnError extends boolean = false>(options: Options<ApproveExperimentStageData, ThrowOnError>): RequestResult<ApproveExperimentStageResponses, ApproveExperimentStageErrors, ThrowOnError> => (options.client ?? client).post<ApproveExperimentStageResponses, ApproveExperimentStageErrors, ThrowOnError>({
+    url: '/api/experiments/{revision_id}/approve',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Cancel Experiment
+ *
+ * Stop the revision's runs and queue nothing more. Repeating it is safe, and superseded revisions accept it.
+ */
+export const cancelExperiment = <ThrowOnError extends boolean = false>(options: Options<CancelExperimentData, ThrowOnError>): RequestResult<CancelExperimentResponses, CancelExperimentErrors, ThrowOnError> => (options.client ?? client).post<CancelExperimentResponses, CancelExperimentErrors, ThrowOnError>({ url: '/api/experiments/{revision_id}/cancel', ...options });
+
+/**
+ * Compare Experiment
+ *
+ * Each suite's base and tuned reports, compared only when their evaluation settings match.
+ */
+export const compareExperiment = <ThrowOnError extends boolean = false>(options: Options<CompareExperimentData, ThrowOnError>): RequestResult<CompareExperimentResponses, CompareExperimentErrors, ThrowOnError> => (options.client ?? client).get<CompareExperimentResponses, CompareExperimentErrors, ThrowOnError>({ url: '/api/experiments/{revision_id}/comparisons', ...options });
+
+/**
+ * Retry Experiment Run
+ */
+export const retryExperimentRun = <ThrowOnError extends boolean = false>(options: Options<RetryExperimentRunData, ThrowOnError>): RequestResult<RetryExperimentRunResponses, RetryExperimentRunErrors, ThrowOnError> => (options.client ?? client).post<RetryExperimentRunResponses, RetryExperimentRunErrors, ThrowOnError>({
+    url: '/api/experiments/{revision_id}/retry',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Revise Experiment
+ *
+ * Freeze edited inputs as the next revision, when this one offers `revise`. Repeating the key returns it.
+ */
+export const reviseExperiment = <ThrowOnError extends boolean = false>(options: Options<ReviseExperimentData, ThrowOnError>): RequestResult<ReviseExperimentResponses, ReviseExperimentErrors, ThrowOnError> => (options.client ?? client).post<ReviseExperimentResponses, ReviseExperimentErrors, ThrowOnError>({
+    url: '/api/experiments/{revision_id}/revise',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * List Runs
