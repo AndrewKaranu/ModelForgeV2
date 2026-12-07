@@ -9,6 +9,7 @@ from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from .dataset_store import DatasetStore
 from .eval_scoring import case_from_row, count_overlap, score_case, supports_tool_calls, validate_report_suite
 from .evaluation_contracts import (
+    SCORER_VERSION,
     EvalAdapterModel,
     EvalBaseModel,
     EvalBaseTarget,
@@ -127,7 +128,7 @@ def resolve_eval(
         ) from None
     return ResolvedEvalConfig(
         request=request, recipe=recipe, model=model, quantization=quantization,
-        precision=precision, overlap=overlap, case_count=len(cases),
+        precision=precision, overlap=overlap, case_count=len(cases), scorer_version=SCORER_VERSION,
     )
 
 
@@ -173,12 +174,13 @@ def score_evaluation(
         ):
             raise ValueError("The worker's token counts do not match the pinned limits")
         results.append(score_case(
-            case, chat_template_sha256=protocol.chat_template_sha256,
+            case, chat_template_sha256=protocol.chat_template_sha256, scorer_version=protocol.scorer_version,
             **output_row.model_dump(exclude={"row_id"}),
         ))
     saved = tuple(results)
     report = EvalReport(
-        kind="eval_report", run_id=attempt.run_id, attempt_id=attempt.attempt_id, request=config.request,
+        schema_version=protocol.scorer_version, kind="eval_report", run_id=attempt.run_id,
+        attempt_id=attempt.attempt_id, request=config.request,
         protocol=protocol, protocol_sha256=protocol.fingerprint(), model=config.model, runtime=runtime,
         results=saved, metrics=EvalMetrics.from_results(saved), overlap=config.overlap,
     )

@@ -1,14 +1,21 @@
 """Known answers and artifact integrity for the CPU-only evaluation slice."""
 
+import io
 import json
 import re
+import runpy
 from collections import Counter
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from pydantic import TypeAdapter, ValidationError
 
+from modelforge.artifact_store import ArtifactStore
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
+from modelforge.dataset_jsonl import ParsedDataset, validate_jsonl
 from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
 from modelforge.evaluation_contracts import (
     EvalAdapterModel,
@@ -31,7 +38,7 @@ from modelforge.training_contracts import (
     validate_run_events,
 )
 from scripts.generate_eval_fixture import build_fixture
-from runtimes.unsloth.mf003a_spike import FIXTURES, build_split
+from runtimes.unsloth.mf003a_spike import CITIES, FIXTURES, ISSUES, build_split
 
 RECIPE = ModelRecipe.model_validate_json(
     (FIXTURES.parent / "recipes/llama-3.2-1b-instruct-qlora.json").read_bytes()
@@ -71,6 +78,57 @@ def expected_output(case):
 
 
 class ScoringTests(TestCase):
+    def test_tool_diagnostics_leave_strict_results_unchanged(self):
+        case = case_from_row(row({"tool_calls": [
+            {"id": "one", "name": "lookup", "arguments": {"id": 42, "options": [True, 0.1, "0042"]}},
+        ]}))
+        examples = (
+            ('{"name":"lookup","parameters":{"id":42,"options":[true,0.1,"0042"]}}',
+             (True, "parsed", "exact", True, True, True)),
+            ('{"name":"lookup","parameters":{"id":"42","options":[true,"1e-1","0042"]}}',
+             (False, "parsed", "exact", True, True, True)),
+            ('{"name":"lookup","arguments":{"id":42,"options":[true,0.1,"0042"]}}',
+             (False, "unparsed", "other_known_format", True, True, True)),
+            ('{"type":"function","function":{"name":"lookup","parameters":{"id":"42",'
+             '"options":[true,0.1,"0042"]}}}',
+             (False, "unparsed", "other_known_format", True, True, True)),
+            (json.dumps({"id": "generated", "type": "function", "function": {
+                "name": "lookup", "arguments": '{"id":"42","options":[true,0.1,"0042"]}',
+            }}), (False, "unparsed", "other_known_format", True, True, True)),
+            ('{"type":"function","function":{"name":"other","arguments":{"id":42,'
+             '"options":[true,0.1,"0042"]}}}',
+             (False, "unparsed", "other_known_format", False, True, True)),
+            ('{"name":"lookup","parameters":{"wrong_id":42,"options":[true,0.1,"0042"]}}',
+             (False, "parsed", "exact", True, False, False)),
+            ('{"name":"lookup","parameters":{"id":42,"options":[1,0.1,"0042"]}}',
+             (False, "parsed", "exact", True, True, False)),
+            ('{"name":"lookup","parameters":{"id":42,"options":[true,0.1,42]}}',
+             (False, "parsed", "exact", True, True, False)),
+            ('{"name":"lookup","parameters":{"id":"042","options":[true,0.1,"0042"]}}',
+             (False, "parsed", "exact", True, True, False)),
+            ('{"name":"lookup","parameters":{"id":42,"options":[true,"0.100000000000000001","0042"]}}',
+             (False, "parsed", "exact", True, True, False)),
+            ('{"type":"function","function":{"name":"lookup","arguments":"{\\"id\\":1,\\"id\\":42}"}}',
+             (False, "unparsed", "unparsed", None, None, None)),
+            ('{"type":"function","function":{"name":"lookup","arguments":{},"parameters":{}}}',
+             (False, "unparsed", "unparsed", None, None, None)),
+            ('{"name":"lookup","parameters":{"id":NaN}}',
+             (False, "unparsed", "unparsed", None, None, None)),
+            ('[]', (False, "parsed", "exact", False, False, False)),
+        )
+        for output, expected in examples:
+            with self.subTest(output=output):
+                result = score(case, output)
+                legacy = score(case, output, scorer_version=1)
+                self.assertEqual((legacy.correct, legacy.parse), expected[:2])
+                self.assertNotIn("tool_diagnostics", legacy.model_dump())
+                self.assertEqual((result.correct, result.parse), expected[:2])
+                self.assertEqual(result.tool_diagnostics.model_dump(), dict(zip((
+                    "format", "names_match", "argument_names_match", "relaxed_argument_values_match",
+                ), expected[2:], strict=True)))
+        for finish, extra in (("length", {}), ("error", {"error_code": "generation_failed"})):
+            self.assertIsNone(score(case, examples[0][0], finish=finish, **extra).tool_diagnostics)
+
     def test_json_requires_one_object_and_compares_exact_value_types(self):
         case = case_from_row(row({"content": '{"order": 5405, "info": {"resolved": true}}'}))
         examples = (
@@ -202,7 +260,7 @@ class ReportTests(TestCase):
             tokenizer_revision=RECIPE.tokenizer_revision, chat_template_sha256=TEMPLATE,
             chat_template_kwargs=RECIPE.chat_template_kwargs, quantization=RECIPE.defaults.quantization,
             precision="fp16", max_seq_length=RECIPE.max_seq_length_limit, max_new_tokens=256,
-            runtime_id=RECIPE.runtime_id,
+            runtime_id=RECIPE.runtime_id, scorer_version=1,
         )
 
     def report(self, *, adapter=False, protocol=None, wrong=(), results=None):
@@ -221,14 +279,37 @@ class ReportTests(TestCase):
             },
         })
         if results is None:
-            results = tuple(score(case, "wrong" if index in wrong else expected_output(case))
+            results = tuple(score(case, "wrong" if index in wrong else expected_output(case),
+                                  scorer_version=protocol.scorer_version)
                             for index, case in enumerate(self.cases))
         return EvalReport(
-            kind="eval_report", run_id="eval-tuned" if adapter else "eval-base", attempt_id="attempt", request=request,
+            schema_version=protocol.scorer_version, kind="eval_report",
+            run_id="eval-tuned" if adapter else "eval-base", attempt_id="attempt", request=request,
             protocol=protocol, protocol_sha256=protocol.fingerprint(), model=model,
             runtime=RuntimeFingerprint(runtime_id=protocol.runtime_id, packages={"torch": "test"}),
             results=results, metrics=EvalMetrics.from_results(results), overlap=0 if adapter else None,
         )
+
+    def test_report_versions_preserve_legacy_json_and_comparison(self):
+        examples = json.loads((FIXTURES.parents[2] / "contracts/fixtures/runs/run-api.json").read_bytes())
+        raw = examples["evaluation_report"]
+        old = RUN_ARTIFACT.validate_json(json.dumps(raw))
+        self.assertEqual(json.loads(old.model_dump_json()), raw)
+        legacy = self.report()
+        self.assertTrue(compare_reports(legacy, self.report(adapter=True)).comparable)
+
+        protocol = EvalProtocol.model_validate({**dict(self.protocol), "scorer_version": 2})
+        self.assertNotEqual(protocol.fingerprint(), legacy.protocol_sha256)
+        current = self.report(protocol=protocol)
+        tuned = self.report(adapter=True, protocol=protocol)
+        self.assertEqual(RUN_ARTIFACT.validate_json(current.model_dump_json()), current)
+        self.assertTrue(compare_reports(current, tuned).comparable)
+        self.assertFalse(compare_reports(legacy, tuned).comparable)
+        with self.assertRaisesRegex(ValidationError, "report version"):
+            EvalReport.model_validate({**dict(current), "schema_version": 1})
+        with self.assertRaisesRegex(ValidationError, "diagnostics"):
+            self.report(protocol=protocol, results=legacy.results)
+
 
     def test_fingerprint_pins_settings_but_not_the_target(self):
         base, tuned = self.report(), self.report(adapter=True)
@@ -357,6 +438,51 @@ class ReportTests(TestCase):
 
 
 class FixtureAndEventTests(TestCase):
+    def test_new_wording_suite_imports_and_uses_independent_prompts_and_order_ids(self):
+        generator = runpy.run_path(str(FIXTURES.parents[2] / "scripts/generate_new_wording_fixture.py"))
+        path = generator["SOURCE"]
+        raw = path.read_bytes()
+        self.assertEqual(raw, generator["build_source"]())
+        with TemporaryDirectory() as folder:
+            store = ArtifactStore(Path(folder))
+            ref = store.put(io.BytesIO(raw))
+            parsed = validate_jsonl(store, ref, "mf008a-new-wording", path.name, "messages_jsonl")
+            self.assertIsInstance(parsed, ParsedDataset)
+            self.assertEqual((parsed.validation.accepted_rows, parsed.validation.rejected_rows), (32, 0))
+            with store.open(parsed.shard.artifact) as stream:
+                cases = [case_from_row(ConversationRow.model_validate_json(line)) for line in stream]
+        self.assertEqual(Counter(case.kind for case in cases), {"json": 12, "tool_call": 10, "text": 10})
+        no_tool = [case for case in cases if case.kind == "text" and case.tools and
+                   not any(message.role == "tool" for message in case.messages)]
+        self.assertEqual(len(no_tool), 4)
+        for case in no_tool:
+            expected = score(case, expected_output(case))
+            self.assertTrue(expected.correct)
+            self.assertIsNone(expected.tool_diagnostics)
+            order_id = int(re.search(r"#(\d+)", case.messages[-1].content)[1])
+            self.assertFalse(score(case, json.dumps({"name": "lookup_order", "parameters": {"order_id": order_id}})).correct)
+
+        prior = [item for split in ("train", "validation", "test") for item in rows(split)]
+        self.assertEqual(count_overlap(cases, prior), 0)
+        number = re.compile(r"(?<!\d)\d{3,5}(?!\d)")
+        previous_ids = set(number.findall("\n".join(item.model_dump_json() for item in prior)))
+        found_ids = set()
+        for case in cases:
+            order_ids = set(number.findall(case.model_dump_json(exclude={"row_id"})))
+            self.assertEqual(len(order_ids), 1, case.row_id)
+            self.assertTrue(order_ids.isdisjoint(previous_ids | found_ids), case.row_id)
+            found_ids.update(order_ids)
+
+        def user_templates(items):
+            variables = re.compile(r"\b(?:" + "|".join(map(re.escape, [*CITIES, *ISSUES.values()])) + r")\b", re.I)
+            return {tuple(re.findall(r"\w+", number.sub("ID", variables.sub("VALUE", message.content)).lower()))
+                    for item in items for message in item.messages if message.role == "user"}
+
+        for template in user_templates(cases):
+            for existing in user_templates(prior):
+                self.assertLess(SequenceMatcher(None, existing, template, autojunk=False).ratio(), 0.8,
+                                (existing, template))
+
     def test_held_out_fixture_is_reproducible_and_disjoint(self):
         for name, generated in build_fixture().items():
             self.assertEqual((FIXTURES / name).read_bytes(), generated, name)
