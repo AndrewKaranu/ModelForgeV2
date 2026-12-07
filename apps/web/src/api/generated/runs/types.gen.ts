@@ -391,6 +391,7 @@ export type EvalCaseResult = {
      * Row Id
      */
     row_id: string;
+    tool_diagnostics?: EvalToolDiagnostics | null;
 };
 
 /**
@@ -536,7 +537,7 @@ export type EvalProtocol = {
     /**
      * Scorer Version
      */
-    scorer_version?: 1;
+    scorer_version?: 1 | 2;
     suite: DatasetVersionRef;
     /**
      * Tokenizer Revision
@@ -589,7 +590,7 @@ export type EvalReport = {
     /**
      * Schema Version
      */
-    schema_version?: 1;
+    schema_version?: 1 | 2;
 };
 
 /**
@@ -635,6 +636,30 @@ export type EvalRowChange = {
      * Row Id
      */
     row_id: string;
+};
+
+/**
+ * EvalToolDiagnostics
+ *
+ * Format and ordered call matches for a completed tool-call case.
+ */
+export type EvalToolDiagnostics = {
+    /**
+     * Argument Names Match
+     */
+    argument_names_match: boolean | null;
+    /**
+     * Format
+     */
+    format: 'exact' | 'other_known_format' | 'unparsed';
+    /**
+     * Names Match
+     */
+    names_match: boolean | null;
+    /**
+     * Relaxed Argument Values Match
+     */
+    relaxed_argument_values_match: boolean | null;
 };
 
 /**

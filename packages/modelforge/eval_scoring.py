@@ -2,14 +2,18 @@
 
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from .dataset_contracts import ArtifactRef, AssistantMessage, ConversationRow, DatasetManifest, Message, ToolDefinition
+from .dataset_contracts import (
+    ArtifactRef, AssistantMessage, ConversationRow, DatasetManifest, Message, ToolCall, ToolDefinition,
+)
 from .evaluation_contracts import (
     CASE_KINDS,
+    SCORER_VERSION,
     ComparableEval,
     EvalAdapterModel,
     EvalBaseModel,
@@ -20,7 +24,9 @@ from .evaluation_contracts import (
     EvalFieldResult,
     EvalReport,
     EvalRowChange,
+    EvalToolDiagnostics,
     IncomparableEval,
+    ScorerVersion,
 )
 from .training_contracts import _canonical_sha256
 
@@ -55,7 +61,10 @@ def _object(output: str) -> dict[str, Any] | None:
     return result if isinstance(result, dict) else None
 
 
-def _same_json(left: Any, right: Any) -> bool:
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+
+
+def _same_json(left: Any, right: Any, *, relax_numbers: bool = False) -> bool:
     # Python normally considers True, 1 and 1.0 equal. They are distinct here.
     stack = [(left, right)]
     while stack:
@@ -65,6 +74,16 @@ def _same_json(left: Any, right: Any) -> bool:
             a = Decimal(str(a))
         if type(b) is float:
             b = Decimal(str(b))
+        if relax_numbers and type(a) in (int, Decimal):
+            if isinstance(b, str) and _JSON_NUMBER.fullmatch(b):
+                try:
+                    b = Decimal(b)
+                except InvalidOperation:
+                    return False
+            if type(b) in (int, Decimal):
+                if a != b:
+                    return False
+                continue
         if type(a) is not type(b):
             return False
         if isinstance(a, dict):
@@ -97,7 +116,10 @@ def case_from_row(row: ConversationRow) -> EvalCase:
     return EvalCase(row_id=row.row_id, kind=kind, messages=prompt, tools=row.tools, expected=expected)
 
 
-def _llama_json_calls(output: str) -> list[tuple[str, dict[str, Any]]] | None:
+ParsedCall = tuple[str, dict[str, Any]]
+
+
+def _parse_calls(output: str, *, allow_wrapped: bool = False) -> list[ParsedCall] | None:
     text = output.strip().removeprefix("<|python_tag|>").strip()
     try:
         value = _strict_json(text)
@@ -106,9 +128,22 @@ def _llama_json_calls(output: str) -> list[tuple[str, dict[str, Any]]] | None:
     records = value if isinstance(value, list) else [value]
     calls = []
     for record in records:
-        if not isinstance(record, dict) or record.keys() != {"name", "parameters"}:
+        if not isinstance(record, dict):
             return None
-        name, arguments = record["name"], record["parameters"]
+        if allow_wrapped and record.keys() in ({"type", "function"}, {"type", "function", "id"}):
+            if record["type"] != "function" or not isinstance(record["function"], dict):
+                return None
+            if "id" in record and (not isinstance(record["id"], str) or not record["id"].strip()):
+                return None
+            record = record["function"]
+        if record.keys() == {"name", "parameters"}:
+            name, arguments = record["name"], record["parameters"]
+        elif allow_wrapped and record.keys() == {"name", "arguments"}:
+            name, arguments = record["name"], record["arguments"]
+            if isinstance(arguments, str):
+                arguments = _object(arguments)
+        else:
+            return None
         if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
             return None
         calls.append((name, arguments))
@@ -117,7 +152,7 @@ def _llama_json_calls(output: str) -> list[tuple[str, dict[str, Any]]] | None:
 
 # Register the parser against the exact Unsloth chat template.
 _TOOL_PARSERS = {
-    "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4": _llama_json_calls,
+    "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4": _parse_calls,
 }
 
 
@@ -129,15 +164,34 @@ def _text(output: str) -> str:
     return output.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+def _tool_diagnostics(
+    output: str, native_calls: list[ParsedCall] | None, expected: tuple[ToolCall, ...],
+) -> EvalToolDiagnostics:
+    calls = native_calls if native_calls is not None else _parse_calls(output, allow_wrapped=True)
+    if calls is None:
+        return EvalToolDiagnostics(format="unparsed", names_match=None, argument_names_match=None,
+                                   relaxed_argument_values_match=None)
+    same_count = len(calls) == len(expected)
+    return EvalToolDiagnostics(
+        format="exact" if native_calls is not None else "other_known_format",
+        names_match=same_count and all(name == call.name for (name, _), call in zip(calls, expected)),
+        argument_names_match=same_count and all(args.keys() == call.arguments.keys()
+                                               for (_, args), call in zip(calls, expected)),
+        relaxed_argument_values_match=same_count and all(_same_json(call.arguments, args, relax_numbers=True)
+                                                        for (_, args), call in zip(calls, expected)),
+    )
+
+
 def score_case(
     case: EvalCase, output: str, *, chat_template_sha256: str, prompt_sha256: str,
     prompt_tokens: int, output_tokens: int, finish: Literal["stop", "length", "error"],
-    error_code: str | None = None,
+    error_code: str | None = None, scorer_version: ScorerVersion = SCORER_VERSION,
 ) -> EvalCaseResult:
     """Score one completion. A limit hit is incorrect even if the text looks complete."""
     parse: Literal["parsed", "unparsed", "not_applicable"] = "not_applicable"
     correct: bool | None = None
     fields: tuple[EvalFieldResult, ...] = ()
+    tool_diagnostics = None
     if finish == "length":
         correct = False
     elif finish == "stop":
@@ -162,12 +216,15 @@ def score_case(
                 name == expected.name and _same_json(args, expected.arguments)
                 for (name, args), expected in zip(actual_calls, expected_calls)
             )
+            if scorer_version == 2:
+                tool_diagnostics = _tool_diagnostics(output, actual_calls, expected_calls)
         else:
             correct = _text(output) == _text(case.expected.content or "")
     return EvalCaseResult(
         row_id=case.row_id, kind=case.kind, prompt_sha256=prompt_sha256,
         prompt_tokens=prompt_tokens, output_tokens=output_tokens, output=output,
         finish=finish, parse=parse, correct=correct, fields=fields, error_code=error_code,
+        tool_diagnostics=tool_diagnostics,
     )
 
 

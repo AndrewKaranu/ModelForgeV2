@@ -664,6 +664,16 @@
           "row_id": {
             "title": "Row Id",
             "type": "string"
+          },
+          "tool_diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalToolDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -922,8 +932,11 @@
             "type": "integer"
           },
           "scorer_version": {
-            "const": 1,
             "default": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Scorer Version",
             "type": "integer"
           },
@@ -1025,8 +1038,11 @@
             "$ref": "#/components/schemas/RuntimeFingerprint"
           },
           "schema_version": {
-            "const": 1,
             "default": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Schema Version",
             "type": "integer"
           }
@@ -1136,6 +1152,62 @@
           "change"
         ],
         "title": "EvalRowChange",
+        "type": "object"
+      },
+      "EvalToolDiagnostics": {
+        "additionalProperties": false,
+        "description": "Format and ordered call matches for a completed tool-call case.",
+        "properties": {
+          "argument_names_match": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Argument Names Match"
+          },
+          "format": {
+            "enum": [
+              "exact",
+              "other_known_format",
+              "unparsed"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "names_match": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Names Match"
+          },
+          "relaxed_argument_values_match": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relaxed Argument Values Match"
+          }
+        },
+        "required": [
+          "format",
+          "names_match",
+          "argument_names_match",
+          "relaxed_argument_values_match"
+        ],
+        "title": "EvalToolDiagnostics",
         "type": "object"
       },
       "EventPage": {

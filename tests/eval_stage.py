@@ -9,9 +9,10 @@ from pathlib import Path
 
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow
 from modelforge.eval_scoring import case_from_row
+from modelforge.evaluation_contracts import EvalProtocol
 from modelforge.training_contracts import ArtifactFile, EvalProgress, RunError, RuntimeFingerprint
 from modelforge.worker_protocol import (
-    EVAL_ADAPTER, EVAL_DIAGNOSTICS, EVAL_OUTPUT, OUTBOX, SPEC, EvalAttemptSpec, EvalRawCase, EvaluationDone,
+    CONFIG, EVAL_ADAPTER, EVAL_DIAGNOSTICS, EVAL_OUTPUT, OUTBOX, SPEC, EvalAttemptSpec, EvalRawCase, EvaluationDone,
     PreflightOutcome, StageChannel, StageFailed, evaluation_trace, write_new,
 )
 
@@ -32,15 +33,24 @@ def main() -> None:
         ))
         return
     assert stage == "evaluate" and os.environ["HF_HUB_OFFLINE"] == "1"
+    protocol = EvalProtocol.model_validate_json((folder / CONFIG).read_bytes())
+    assert protocol == spec.config.protocol(protocol.precision)
+    assert protocol.scorer_version == plan.get("scorer_version", 2)
     rows = [ConversationRow.model_validate_json(line) for file in spec.suite
             for line in (folder / file.path).read_bytes().splitlines()]
     outputs = []
+    wrap_call = plan.get("wrap_call") and spec.config.model.kind == "base"
     for index, row in enumerate(rows, 1):
         case = case_from_row(row)
         output = case.expected.content or ""
         if case.kind == "tool_call":
             call, = case.expected.tool_calls
             output = json.dumps({"name": call.name, "parameters": call.arguments})
+            if wrap_call:
+                output = json.dumps({"type": "function", "function": {
+                    "name": call.name, "arguments": json.dumps({"order_id": str(call.arguments["order_id"])}),
+                }})
+                wrap_call = False
         if spec.config.model.kind == "base" and index == 1:
             output = PRIVATE_OUTPUT
         raw = EvalRawCase(
