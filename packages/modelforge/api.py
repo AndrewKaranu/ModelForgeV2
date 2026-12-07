@@ -68,9 +68,14 @@ def local_app() -> FastAPI:
     return build_local_app(load_training_setup(Path(runtime).expanduser()) if runtime else None)
 
 
-def build_local_app(setup: TrainingSetup | None) -> FastAPI:
-    web_dist = os.environ.get("MODELFORGE_WEB_DIST")
-    data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
+def build_local_app(
+    setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
+) -> FastAPI:
+    """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST."""
+    if web_dist is None and (configured := os.environ.get("MODELFORGE_WEB_DIST")):
+        web_dist = Path(configured)
+    if data_dir is None:
+        data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
     dataset_store = DatasetStore(data_dir)
     service = LocalDatasetImportService(dataset_store)
     ledger = JobLedger(dataset_store.artifacts)
@@ -110,5 +115,5 @@ def build_local_app(setup: TrainingSetup | None) -> FastAPI:
                 finally:
                     await service.finish_pending()
 
-    return create_app(Path(web_dist) if web_dist else None, dataset_imports=service, jobs=jobs, training=training,
+    return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training,
                       lifespan=lifespan)
