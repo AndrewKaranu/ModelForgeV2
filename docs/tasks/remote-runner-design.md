@@ -1,17 +1,17 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. No implementation.
+Status: Design draft for review. The #71 host interface and coordinator foundation are in Part C.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
 Milestone:
 Dependencies: [MF-006a durable jobs](mf-006a-durable-jobs.md), [MF-006b worker](mf-006b-unsloth-worker.md), [overhaul plan, remote compute](../overhaul-plan.md#installation-and-remote-compute)
-Issue or PR: #71 (remote runner), #72 (Runpod seam). **Neither issue body was read. See [Evidence](#part-b-evidence-and-what-wasnt-checked).**
+Issue or PR: #71 (remote runner), #72 (Runpod seam), #76 (draft design).
 Base commit: `4d927e2`
 Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
 Write scope: this file only.
 
-This note has two parts. **Part A is feature design**: proposals, none of them built or tested. **Part B is evidence**: what was read and what was not. Nothing in Part A should be quoted as verified behavior.
+**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Part C** records the scope and decisions for the first implementation.
 
 ---
 
@@ -35,7 +35,7 @@ These are the places where the local assumptions would be wrong over a network.
 2. **The coordinator is typed to the local class.** `available` reads `host.command` and `host.evaluation_command` (`sft_jobs.py:165`, `:426`). `is_starting` and `kill_launched` only mean something for a child process of this controller. **Proposal:** extract an `AttemptHost` protocol. Replace the command attributes with `supports(kind)`. Remote implementations return `False` from `is_starting` and make `kill_launched` a no-op, because the remote agent owns its processes.
 3. **`attempt_id` is not validated.** `_folder` is `self.root / attempt_id`. That's fine when the controller is the only caller. A remote agent must accept only a single safe path component, or a bad request could escape the attempts folder.
 4. **`prepare` returns early if the folder exists** without comparing specs. A remote `prepare` must compare the stored `spec.json` bytes with the request and fail loudly on a difference.
-5. **Kill timing is in controller memory.** `_stop_requested` uses a monotonic clock started at the first tick. If the stop could not be delivered, the 30 s grace period expires while the host is unreachable, so the first delivered stop would become an immediate kill. **Proposal:** start the grace period at the first *acknowledged* stop.
+5. **Kill timing is in controller memory.** The coordinator starts the monotonic grace period after `request_stop` returns. The SSH adapter must return only after it receives an acknowledgment. An ambiguous response must raise so the next tick can try again.
 6. **`worker_id` is the string `"local"`.** The column exists in `run_attempts`, but nothing resolves a host from it. After a restart, an attempt must be reconciled against the host that launched it, never against whatever host is currently configured.
 
 ## A3. Smallest first remote: a user-owned WSL/Linux machine over SSH
@@ -71,7 +71,7 @@ The controller never forwards its agent, tokens or environment. The worker envir
 
 - **Reconnect:** the durable cursor is `journal_position` (already in the ledger). Output offsets are client-driven. After a drop, the next `status` call resumes. Messages are re-read from the cursor. Duplicates are no-ops in `apply`.
 - **While unreachable:** the run keeps its state. The UI shows "host unreachable since T" from `last_contact_at`. There is no relaunch and no interrupt. This follows the overhaul plan: *never launch a replacement merely because a lease expired*.
-- **Cancel:** the ledger records the cancel as it does today. The attempt stays `launched` and unreleased, so `worker_active` stays true. Each tick keeps sending `request_stop`, which is an idempotent file create. Once an ack arrives and `probe` reports `exited`, the coordinator calls `mark_released`. `kill` follows the existing escalation, but with the timing change in A2.5.
+- **Cancel:** the ledger records the cancel as it does today. The attempt stays `launched` and unreleased, so `worker_active` stays true. Reconciliation retries the idempotent `request_stop` when the host is observable. The coordinator releases after the stop is acknowledged and the process recheck confirms it is safe. The SSH adapter must preserve the acknowledgment timing in A2.5.
 - **A running job with no controller:** the remote supervisor already outlives its parent. A job started before the laptop slept can finish, and the controller synchronizes on reconnect.
 
 ### Durable idempotency
@@ -147,8 +147,8 @@ Cases to cover first:
 
 ## A6. Proposed slices
 
-1. Extract the `AttemptHost` protocol and the `unknown` state, move kill timing, and add `FakeTransport` with the tests above. No networking.
-2. Agent operations and an SSH transport. Fake-binary tests for command construction, forced command and pinning.
+1. Extract the `AttemptHost` protocol and the `unknown` state. Exercise coordinator recovery with an injected host in Part C.
+2. Agent operations and an SSH transport. Fake-binary tests for command construction, forced command, pinning, and stop acknowledgment timing.
 3. Host registry, pairing flow, host resolved by `worker_id`. This needs a ledger migration (a new table). Per AGENTS, raise it with the migration owner before building.
 4. #72: `provider_instances` table, `HostProvisioner`, `FakeProvider` and the crash-point sweep. A real provider adapter comes after its API behavior is checked.
 
@@ -195,4 +195,11 @@ No always-on remote coordinator. No browser access to remote hosts. No Docker or
 - **No hosts, providers, credentials, GPUs or real data were touched.** No commit or push.
 - **No GPU evidence exists for any of this.** Per AGENTS, trainer, checkpoint and numerical compatibility over a remote host can't be claimed without a real GPU job in a later, approved session.
 
-**Next action:** read #71 and #72 with `gh`, reconcile this note with them, then get decisions D1 to D9 from the reviewer. Slice 1 can start once D5 and D6 are settled.
+---
+
+## Part C. #71 host interface and coordinator foundation
+
+Andrew chose SSH as the first remote worker path and Runpod lifecycle as follow-up work. This slice uses one injected `AttemptHost` and leaves host selection to the registry slice.
+
+- `supports(kind)` reports configured capabilities. `probe` returns `unknown` when the attempt's process state cannot be observed. The coordinator leaves that attempt alone until it has a confirmed observation. A lost release recheck also keeps the attempt unreleased and the queue blocked.
+- The injected-host tests cover lost launch response, journal cursor recovery, cancellation while unreachable, and exit confirmation. The coordinator still takes its stop timestamp after `request_stop` returns. Verify ambiguous stop acknowledgments and escalation timing when the SSH adapter is built.
