@@ -20,7 +20,8 @@ from .training_contracts import (
     _canonical_sha256,
 )
 
-SCORER_VERSION = 1
+ScorerVersion = Literal[1, 2]
+SCORER_VERSION: ScorerVersion = 2
 MaxNewTokens = Annotated[int, Field(ge=1, le=2048)]
 CaseKind = Literal["json", "tool_call", "text"]
 CASE_KINDS: tuple[CaseKind, ...] = ("json", "tool_call", "text")
@@ -61,7 +62,7 @@ class EvalProtocol(_Contract):
     decoding: Literal["greedy"] = "greedy"
     max_new_tokens: MaxNewTokens
     batch_size: Literal[1] = 1
-    scorer_version: Literal[1] = SCORER_VERSION
+    scorer_version: ScorerVersion = 1
     runtime_id: NonBlank
 
     def fingerprint(self) -> str:
@@ -118,6 +119,8 @@ class ResolvedEvalConfig(_Contract):
     precision: Precision | None
     overlap: NonNegativeInt | None
     case_count: PositiveInt
+    # Submissions saved before scorer versioning must keep their original protocol on retry.
+    scorer_version: ScorerVersion = 1
 
     def protocol(self, precision: Precision) -> EvalProtocol:
         if self.precision is not None and self.precision != precision:
@@ -127,7 +130,8 @@ class ResolvedEvalConfig(_Contract):
             tokenizer_revision=self.recipe.tokenizer_revision, chat_template_sha256=self.recipe.chat_template_sha256,
             chat_template_kwargs=self.recipe.chat_template_kwargs, quantization=self.quantization,
             precision=precision, max_seq_length=self.recipe.max_seq_length_limit,
-            max_new_tokens=self.request.max_new_tokens, runtime_id=self.recipe.runtime_id,
+            max_new_tokens=self.request.max_new_tokens, scorer_version=self.scorer_version,
+            runtime_id=self.recipe.runtime_id,
         )
 
 
@@ -144,6 +148,24 @@ class EvalFieldResult(_Contract):
     correct: bool
 
 
+class EvalToolDiagnostics(_Contract):
+    """Format and ordered call matches for a completed tool-call case."""
+
+    format: Literal["exact", "other_known_format", "unparsed"]
+    names_match: bool | None
+    argument_names_match: bool | None
+    relaxed_argument_values_match: bool | None
+
+    @model_validator(mode="after")
+    def check_matches(self) -> Self:
+        matches = self.names_match, self.argument_names_match, self.relaxed_argument_values_match
+        if any((value is None) != (self.format == "unparsed") for value in matches):
+            raise ValueError("Tool match diagnostics require a recognized format")
+        if self.relaxed_argument_values_match and not self.argument_names_match:
+            raise ValueError("Matching argument values require matching argument names")
+        return self
+
+
 class EvalCaseResult(_Contract):
     row_id: NonBlank
     kind: CaseKind
@@ -156,6 +178,7 @@ class EvalCaseResult(_Contract):
     correct: bool | None
     fields: tuple[EvalFieldResult, ...] = ()
     error_code: NonBlank | None = None
+    tool_diagnostics: EvalToolDiagnostics | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_outcome(self) -> Self:
@@ -177,6 +200,14 @@ class EvalCaseResult(_Contract):
             raise ValueError("Field results must be unique")
         if self.correct and any(not result.correct for result in self.fields):
             raise ValueError("A correct output cannot have an incorrect field")
+        if (diagnostics := self.tool_diagnostics) is not None:
+            if self.kind != "tool_call" or self.finish != "stop":
+                raise ValueError("Tool diagnostics require a completed tool-call case")
+            if (diagnostics.format == "exact") != (self.parse == "parsed"):
+                raise ValueError("Tool diagnostics must agree with strict parsing")
+            if self.correct and not (diagnostics.names_match and diagnostics.argument_names_match
+                                     and diagnostics.relaxed_argument_values_match):
+                raise ValueError("A correct call must match names and arguments")
         return self
 
 
@@ -236,7 +267,7 @@ class EvalMetrics(_Contract):
 class EvalReport(_Contract):
     """The scored outputs. Validate against the pinned suite before publishing."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 1
     kind: Literal["eval_report"]
     run_id: NonBlank
     attempt_id: NonBlank
@@ -252,6 +283,12 @@ class EvalReport(_Contract):
 
     @model_validator(mode="after")
     def check_report(self) -> Self:
+        if self.schema_version != self.protocol.scorer_version:
+            raise ValueError("The report version must match its scorer version")
+        for result in self.results:
+            needs_diagnostics = self.schema_version == 2 and result.kind == "tool_call" and result.finish == "stop"
+            if needs_diagnostics != (result.tool_diagnostics is not None):
+                raise ValueError("Tool diagnostics must be present only for completed v2 tool-call results")
         if self.protocol_sha256 != self.protocol.fingerprint():
             raise ValueError("Protocol fingerprint does not match its settings")
         if (self.request.suite != self.protocol.suite or self.request.max_new_tokens != self.protocol.max_new_tokens

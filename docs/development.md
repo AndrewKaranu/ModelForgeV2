@@ -31,6 +31,57 @@ MODELFORGE_WEB_DIST=apps/web/dist uv run --locked uvicorn modelforge.api:local_a
 
 Open `http://127.0.0.1:8000`. For PowerShell, set `$env:MODELFORGE_WEB_DIST = 'apps/web/dist'` before running the `uv run` command.
 
+### Check and start with one command
+
+`modelforge check` reports what is missing and how to fix it. `modelforge start` runs the same checks, then serves the built app and the API from one process in the foreground. Run them from the repository root after `uv sync --locked` and the build above.
+
+```sh
+uv run --locked modelforge check
+uv run --locked modelforge start
+```
+
+`start` prints `Starting ModelForge` first. That only means the checks passed. When it has taken the data folder's lock and bound the port, it prints `ModelForge is ready`, and Uvicorn logs `Uvicorn running on`. Open `http://127.0.0.1:8000` after that. If the port is taken or another controller holds the data folder, it prints the error and `ModelForge did not start`, never `ready`, and exits with a nonzero code. Press Ctrl+C to stop. Both commands take the same options.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--port` | `8000` | Port on `127.0.0.1`. Give each worktree its own. |
+| `--data-dir` | `MODELFORGE_DATA_DIR`, then `~/.modelforge` | Where datasets, runs and artifacts are stored. Give each worktree its own. |
+| `--runtime` | `MODELFORGE_SFT_RUNTIME` | A training runtime folder such as `runtimes/unsloth`. Without one, only CPU test runs work. |
+
+There's no `--host`. The controller always listens on `127.0.0.1`, because the [local request checks](architecture.md#local-request-checks) aren't authentication. To reach it from another machine, use [an SSH tunnel or WSL2 forwarding](#open-the-app-from-another-machine-or-port).
+
+The controller and training are reported separately.
+
+- **Controller:** the browser build (`apps/web/dist`, or `MODELFORGE_WEB_DIST`), a free port, a data folder you can write to, at least 1 GiB of free space, and, if you set `--runtime`, a complete runtime. `check` exits with 1 and `start` refuses to run if any of these fails. Each problem comes with its fix, and all are listed together.
+- **Training:** whether this machine can train, and whether a runtime was chosen. A machine without an NVIDIA GPU still starts the controller, and CPU test runs work. `Training: not ready` lists what the host lacks, such as the platform, a C compiler, or the NVIDIA driver. `Training: host checks passed` doesn't prove the GPU works. The worker checks the GPU, the CUDA version and the model download when a run starts. Training doesn't change the exit code.
+
+With `--runtime`, `check` also warns when less than 20 GiB is free where the data folder is stored, because training checkpoints and model files need about that much. The warning doesn't change the exit code. All sizes here use GiB (2^30 bytes).
+
+`check` doesn't import torch, create folders, or open files in the data folder. It measures free space on the nearest folder that exists. It also can't tell whether another controller holds the data folder. If one does, `start` stops with the message that the folder is in use.
+
+The `uvicorn` commands above still work, and they remain the way to run the API without a browser build.
+
+To train, install the runtime as in the next section, then run `uv run --locked modelforge start --runtime runtimes/unsloth`.
+
+#### Start without training
+
+`start` refuses to run if the runtime you name is missing or incomplete, instead of quietly starting without training. That includes a stale `MODELFORGE_SFT_RUNTIME` left in your shell or profile. To start with CPU test runs only, unset the variable for that command and don't pass `--runtime`.
+
+```sh
+env -u MODELFORGE_SFT_RUNTIME uv run --locked modelforge start
+```
+
+In PowerShell, run `Remove-Item Env:MODELFORGE_SFT_RUNTIME` first. In the same shell, `unset MODELFORGE_SFT_RUNTIME` works for the rest of the session. Passing `--runtime` overrides the variable.
+
+#### Keep the controller in the foreground on WSL2
+
+`modelforge start` doesn't detach. It runs until you press Ctrl+C or close its terminal, and it prints its logs there. Treat that terminal as the controller's lifetime.
+
+- Start it in a WSL2 terminal and leave the terminal open. Don't add `&`, `nohup` or `disown`, or start it from a shortcut that exits. If WSL2 stops, the controller stops with it, and a training worker may stop too.
+- Keep `--data-dir` in the Linux file system, such as `~/.modelforge`, not under `/mnt/c`. Dataset storage needs hard links and file locks, and `check` warns when the folder is on a Windows drive. The repository and the runtime's `.venv` should also be in the Linux file system.
+- Open `http://localhost:8000` in a Windows browser. If it can't connect, see [WSL2 localhost forwarding](#open-the-app-from-another-machine-or-port) below. Don't change `--host` to make it work, because there isn't one.
+- If `check` says the NVIDIA driver couldn't be loaded, install or repair the driver in Windows, not in WSL2.
+
 ### Train with Unsloth
 
 Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller in WSL2. [The GPU sessions](tasks/mf-006b-unsloth-worker.md#pr-5-gpu-session-results-e8a82de) tested the runtime install, training, and recovery in WSL2, and opened the app from a Windows browser and through an SSH tunnel. They started the controller with the environment's Python instead of `uv run`.

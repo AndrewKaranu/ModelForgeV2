@@ -21,7 +21,7 @@ from test_sft_jobs import TrainingTestCase, publish
 
 from modelforge.api import build_local_app
 from modelforge.eval_scoring import case_from_row
-from modelforge.evaluation_contracts import EvalRequest
+from modelforge.evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import CancelRunRequest, RetryRunRequest
@@ -58,6 +58,7 @@ class EvaluationJobTests(TrainingTestCase):
         return history
 
     def test_api_publishes_comparable_reports_and_rejects_training_and_validation_versions(self):
+        self.plan(evaluate={"wrap_call": True})
         with TestClient(build_local_app(setup(self.control))) as client:
             def submit(request, key):
                 return client.post("/api/runs", json=request.model_dump(mode="json"),
@@ -88,13 +89,23 @@ class EvaluationJobTests(TrainingTestCase):
             baseline = client.get(f"/api/runs/{base.run_id}/artifact").json()
             adapted = client.get(f"/api/runs/{tuned.run_id}/artifact").json()
             self.assertEqual(baseline["kind"], "eval_report")
+            self.assertEqual((baseline["schema_version"], baseline["protocol"]["scorer_version"]), (2, 2))
+            base_call = next(result for result in baseline["results"] if result["kind"] == "tool_call")
+            tuned_call = next(result for result in adapted["results"] if result["kind"] == "tool_call")
+            self.assertEqual((base_call["correct"], base_call["parse"]), (False, "unparsed"))
+            self.assertEqual(base_call["tool_diagnostics"], {
+                "format": "other_known_format", "names_match": True, "argument_names_match": True,
+                "relaxed_argument_values_match": True,
+            })
+            self.assertTrue(tuned_call["correct"])
+            self.assertEqual(tuned_call["tool_diagnostics"]["format"], "exact")
             self.assertEqual(adapted["model"]["manifest"], trained.artifact.model_dump())
             self.assertEqual(adapted["protocol_sha256"], baseline["protocol_sha256"])
             self.assertEqual(adapted["overlap"], 0)
             self.assertEqual(baseline["results"][0]["output"], PRIVATE_OUTPUT)
             counts = client.get(f"/api/evaluations/compare?base={base.run_id}&tuned={tuned.run_id}").json()
             self.assertTrue(counts["comparable"], counts)
-            self.assertEqual(counts["counts"][0]["delta_correct"], 1)
+            self.assertEqual(counts["counts"][0]["delta_correct"], 2)
             backwards = client.get(f"/api/evaluations/compare?base={tuned.run_id}&tuned={base.run_id}").json()
             self.assertFalse(backwards["comparable"], backwards)
             events = client.get(f"/api/runs/{base.run_id}/events?limit=100").text
@@ -102,6 +113,28 @@ class EvaluationJobTests(TrainingTestCase):
             output = client.get(f"/api/runs/{base.run_id}/attempts/{base.attempt_id}/output").json()
             self.assertNotIn(PRIVATE_OUTPUT, output["text"])
             self.assertEqual(client.get(f"/api/runs/{base.run_id}/checkpoints").json()["checkpoints"], [])
+
+    def test_a_queued_legacy_evaluation_retries_with_its_original_scorer(self):
+        serialize = ResolvedEvalConfig.model_dump_json
+
+        def serialize_legacy(config):
+            return serialize(config, exclude={"scorer_version"})
+
+        with patch.object(ResolvedEvalConfig, "model_dump_json", serialize_legacy):
+            evaluation = self.baseline()
+        self.plan(evaluate={"scorer_version": 1, "kill": True})
+        stopped = self.finish(evaluation)
+        self.assertEqual(stopped.state, "interrupted")
+        self.plan(evaluate={"scorer_version": 1, "wrap_call": True})
+        retry = self.training.retry(stopped.run_id, RetryRunRequest(**confirmed(self.ledger, stopped.run_id)))
+        done = self.finish(retry)
+        self.assertEqual(done.state, "succeeded")
+        with self.ledger.artifacts.open(done.artifact) as stream:
+            report = json.load(stream)
+        self.assertEqual((report["schema_version"], report["protocol"]["scorer_version"]), (1, 1))
+        base_call = next(result for result in report["results"] if result["kind"] == "tool_call")
+        self.assertEqual((base_call["correct"], base_call["parse"]), (False, "unparsed"))
+        self.assertNotIn("tool_diagnostics", base_call)
 
     def test_shared_queue_and_restart_keep_one_active_gpu_attempt(self):
         evaluation = self.baseline()
