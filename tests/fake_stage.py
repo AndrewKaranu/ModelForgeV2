@@ -61,6 +61,12 @@ def main() -> int:
             time.sleep(0.02)
     if plan(f"kill_{stage}"):
         os.kill(os.getpid(), 9)
+    if stage == "check_export":
+        sys.modules["sft_stage"] = module
+        sys.path.insert(0, str(STAGE.parent))
+        import check_export
+
+        return check_export.main(sys.argv[3:])
     return module.main(sys.argv[2:])
 
 

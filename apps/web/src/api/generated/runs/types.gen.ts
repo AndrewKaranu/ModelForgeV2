@@ -1173,7 +1173,7 @@ export type RunApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'config_invalid' | 'training_unavailable' | 'run_not_found' | 'attempt_not_found' | 'checkpoint_not_found' | 'preflight_not_found' | 'output_not_found' | 'artifact_not_found' | 'idempotency_conflict' | 'attempt_changed' | 'run_changed' | 'run_not_interrupted' | 'run_storage_unavailable';
+    code: 'invalid_request' | 'config_invalid' | 'training_unavailable' | 'run_not_found' | 'attempt_not_found' | 'checkpoint_not_found' | 'preflight_not_found' | 'output_not_found' | 'artifact_not_found' | 'idempotency_conflict' | 'attempt_changed' | 'run_changed' | 'run_not_interrupted' | 'export_not_ready' | 'export_artifact_invalid' | 'run_storage_unavailable';
     /**
      * Issues
      */
@@ -2181,6 +2181,90 @@ export type ListRunEventsResponses = {
 };
 
 export type ListRunEventsResponse = ListRunEventsResponses[keyof ListRunEventsResponses];
+
+export type DownloadRunExportData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/export';
+};
+
+export type DownloadRunExportErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type DownloadRunExportError = DownloadRunExportErrors[keyof DownloadRunExportErrors];
+
+export type DownloadRunExportResponses = {
+    /**
+     * Verified, uncompressed adapter ZIP for the published training attempt.
+     */
+    200: Blob | File;
+};
+
+export type DownloadRunExportResponse = DownloadRunExportResponses[keyof DownloadRunExportResponses];
+
+export type CheckRunExportReadinessData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/export/readiness';
+};
+
+export type CheckRunExportReadinessErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type CheckRunExportReadinessError = CheckRunExportReadinessErrors[keyof CheckRunExportReadinessErrors];
+
+export type CheckRunExportReadinessResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type CheckRunExportReadinessResponse = CheckRunExportReadinessResponses[keyof CheckRunExportReadinessResponses];
 
 export type RetryRunData = {
     body: RetryRunRequest;

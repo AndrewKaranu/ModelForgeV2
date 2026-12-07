@@ -264,6 +264,8 @@ class RunApiError(_Contract):
         "attempt_changed",
         "run_changed",
         "run_not_interrupted",
+        "export_not_ready",
+        "export_artifact_invalid",
         "run_storage_unavailable",
     ]
     message: NonBlank

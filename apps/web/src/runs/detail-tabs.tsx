@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { JobRun, ResolvedSftConfig, RunAttempt, RuntimeFingerprint } from '../api/generated/runs';
+import type { Client } from '../api/generated/runs/client';
 import { evaluationPath } from '../evaluation/evaluation-data';
 import { runPath } from './run-ui';
 import { versionPath } from '../data/dataset-ui';
@@ -8,6 +9,7 @@ import { checkpointRows, checkStatus, fieldPath, fileSize, issues, memory, reaso
 import { formatValue } from './loss-chart';
 import type { RunSnapshot } from './run-data';
 import { Time } from './status';
+import { AdapterDownload } from './adapter-download';
 
 const issuesPage = 50;
 
@@ -247,7 +249,7 @@ export function CheckpointsTab({ run, snapshot }: { run: JobRun; snapshot: RunSn
 
 // ==================== Model ====================
 
-export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot }) {
+export function ModelTab({ client, run, snapshot }: { client: Client; run: JobRun; snapshot: RunSnapshot }) {
   const { artifact } = snapshot;
   const numbers = new Map(snapshot.attempts.map(attempt => [attempt.attempt_id, attempt.number]));
   let body: ReactNode;
@@ -274,7 +276,7 @@ export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot
     body = (
       <>
         <p className="detail-note">
-          A LoRA adapter for <code>{config.recipe.base_model.repo_id}</code>. ModelForge can’t download it yet.
+          A LoRA adapter for <code>{config.recipe.base_model.repo_id}</code>.
         </p>
         <Facts items={[
           ['Attempt', numbers.get(artifact.attempt_id) ?? <code>{artifact.attempt_id}</code>],
@@ -290,7 +292,12 @@ export function ModelTab({ run, snapshot }: { run: JobRun; snapshot: RunSnapshot
           ['Settings fingerprint', <Hash value={config.config_sha256} />],
           ['Runtime', <code>{artifact.runtime.runtime_id}</code>],
         ]} />
-        {run.state === 'succeeded' && <a className="button button-primary" href={evaluationPath(run.run_id)}>Evaluate this adapter</a>}
+        {run.state === 'succeeded' && (
+          <div className="model-actions">
+            <a className="button button-primary" href={evaluationPath(run.run_id)}>Evaluate this adapter</a>
+            <AdapterDownload key={run.artifact?.sha256} client={client} runId={run.run_id} />
+          </div>
+        )}
         <h3 className="detail-subheading">Reload check</h3>
         <p className="detail-note">
           Passed <Time at={verification.verified_at} />. The saved files loaded cleanly and generated text. This shows the

@@ -149,8 +149,10 @@ def send_result(stage, plan, spec, folder, control, channel) -> None:
         for step in plan.get("report_again", ()):
             channel.send(CheckpointWritten(global_step=step))
         model.mkdir()
+        base = config.recipe.base_model
         for name, text in plan.get("files", {
-            "adapter_config.json": "{}", "adapter_model.safetensors": spec.attempt_id, "tokenizer/tokenizer.json": "{}",
+            "adapter_config.json": json.dumps({"base_model_name_or_path": base.repo_id, "revision": base.revision}),
+            "adapter_model.safetensors": spec.attempt_id, "tokenizer.json": "{}", "tokenizer_config.json": "{}",
         }).items():
             (model / name).parent.mkdir(exist_ok=True)
             (model / name).write_text(text)

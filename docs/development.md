@@ -88,6 +88,20 @@ The workbench and CI can run on a machine without an NVIDIA GPU.
 
 Use the [durable jobs API walkthrough](tasks/mf-006a-durable-jobs.md) to submit CPU test runs and inspect their events through the local controller.
 
+### MF-008a adapter export
+
+Open **Model** on a succeeded training run and select **Download adapter ZIP**. The readiness check can report missing files in the run view. The download request checks the published bytes, builds one temporary ZIP in the controller's data directory, and streams it to the browser with its size and SHA-256. The browser handles failures that occur after the readiness check.
+
+From `runtimes/unsloth`, use the locked runtime and the exact base revision already in the local cache.
+
+```sh
+uv run --locked --offline python -m check_export /path/to/download.zip
+```
+
+The checker verifies the manifest and model file checksums, then compares the hashes of the regenerated verification prompt and output against the publication record. The archive includes dataset version references, resolved settings, runtime information, metrics, and verification hashes. It omits dataset rows, output labels, worker logs, and generated example text.
+
+MF-008a export verification used CPU stand-ins for the ML libraries. GPU reload and numerical reproducibility remain unverified for this change.
+
 ## GPU training runtime
 
 The Unsloth training runtime is a separate uv project in `runtimes/unsloth`, pinned by its own `uv.lock`. It is not part of the controller environment. It targets Linux x86_64 with an NVIDIA GPU. Andrew's Windows PC runs it under WSL2 Ubuntu 24.04. The [MF-003a spike](tasks/mf-003a-unsloth-spike.md) verified it on that host, with an RTX 3070 Ti, 8 GB, on driver 610.88.

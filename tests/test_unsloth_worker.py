@@ -163,7 +163,9 @@ class TrainingTests(WorkerTestCase):
         self.assertEqual([(item["name"], item["offline"], item["gpus"], item["dtype"], item["load_in_4bit"])
                           for item in loads], [(str(self.snapshot), "1", "0", "bfloat16", True)] * 2)
         for item in loads:
-            self.assertEqual(item["options"], {"token": False, "trust_remote_code": False, "use_exact_model_name": True})
+            self.assertEqual(item["options"], {
+                "token": False, "trust_remote_code": False, "use_exact_model_name": True, "local_files_only": True,
+            })
         tokenizers = self.logged("load_tokenizer")
         self.assertEqual({item["folder"] for item in tokenizers},
                          {str(self.snapshot), str(self.folder(run) / "outbox/model")})

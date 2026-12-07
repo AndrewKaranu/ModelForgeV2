@@ -565,7 +565,7 @@ def save_model(model: Any, tokenizer: Any, target: Path, config: ResolvedSftConf
 # ==================== Verification ====================
 
 
-def verify(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
+def verify(folder: Path, spec: AttemptSpec | None, channel: StageChannel, *, rebuild_prompt_check: bool = False) -> None:
     """Load the saved adapter on the pinned base model in this new process, then generate from it."""
     from unsloth import FastLanguageModel  # Import this before transformers and peft.
     import torch
@@ -582,12 +582,17 @@ def verify(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
     except (OSError, ValueError):
         # RecipeRefusedError is a ValueError. Here, it means the saved template has changed.
         raise failed("The saved tokenizer can't be loaded, or its chat template changed.") from None
-    # In this new process, the saved tokenizer must give the same tokens as training.
+    # The worker has the training record. An export can replay the training-side encoding
+    # from the saved tokenizer, then check the resulting inference hashes against publication.
+    if rebuild_prompt_check:
+        expected = json.dumps(trained_prompt(tokenizer, recipe)).encode("utf-8")
+    else:
+        expected = read_json_file(folder, PROMPT_CHECK)
     prompt = served_prompt(tokenizer, recipe)
     inputs = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")
     record = prompt_record(prompt, inputs["input_ids"][0].tolist())
     report_prompt(channel, "verify", record)
-    if read_json_file(folder, PROMPT_CHECK) != json.dumps(record).encode("utf-8"):
+    if expected != json.dumps(record).encode("utf-8"):
         raise failed("The saved tokenizer doesn't encode the test prompt in the same way as training did.")
 
     # The test prompt can be longer than the training limit. Unsloth would cut it without an

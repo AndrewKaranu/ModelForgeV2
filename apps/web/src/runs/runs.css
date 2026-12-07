@@ -71,6 +71,8 @@
 .detail-panel h2 small, .issue-group h3 small { color: var(--muted); font-size: 12px; font-weight: 600; }
 .detail-panel > .notice, .measurements > .notice { margin: 12px 0 0; }
 .detail-note { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.model-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.model-actions .notice { flex-basis: 100%; }
 .detail-subheading { margin: 22px 0 2px; font-size: 14px; }
 .muted { color: var(--muted); font-weight: 500; }
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 20px; margin-top: 12px; }
