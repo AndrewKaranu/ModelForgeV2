@@ -1,6 +1,25 @@
 {
   "components": {
     "schemas": {
+      "ApproveExperimentStage": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "enum": [
+              "baseline",
+              "training",
+              "tuned"
+            ],
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage"
+        ],
+        "title": "ApproveExperimentStage",
+        "type": "object"
+      },
       "ArtifactFile": {
         "additionalProperties": false,
         "properties": {
@@ -1238,6 +1257,519 @@
         "title": "EventPage",
         "type": "object"
       },
+      "ExperimentActionView": {
+        "additionalProperties": false,
+        "description": "Something the user can do now. Queueing is done by the controller, so it isn't listed.",
+        "properties": {
+          "dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "approve",
+              "retry",
+              "compare",
+              "export",
+              "revise"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run to retry.",
+            "title": "Run Id"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "baseline",
+                  "training",
+                  "tuned"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ExperimentActionView",
+        "type": "object"
+      },
+      "ExperimentApiError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "config_invalid",
+              "training_unavailable",
+              "experiment_not_found",
+              "run_not_found",
+              "checkpoint_not_found",
+              "idempotency_conflict",
+              "experiment_changed",
+              "experiment_cancelled",
+              "experiment_active",
+              "revision_superseded",
+              "attempt_changed",
+              "run_changed",
+              "run_not_interrupted",
+              "ledger_outdated",
+              "experiment_storage_unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "issues": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ConfigIssue"
+            },
+            "maxItems": 50,
+            "title": "Issues",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "total_issues": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Issues",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ExperimentApiError",
+        "type": "object"
+      },
+      "ExperimentComparisons": {
+        "additionalProperties": false,
+        "properties": {
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "suites": {
+            "items": {
+              "$ref": "#/components/schemas/SuiteComparison"
+            },
+            "title": "Suites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision_id",
+          "suites"
+        ],
+        "title": "ExperimentComparisons",
+        "type": "object"
+      },
+      "ExperimentInputs": {
+        "additionalProperties": false,
+        "description": "What a user chose. The training request pins the recipe, training and validation versions, and settings.\n\nEvery suite is evaluated on the base model first, and on the trained adapter after.",
+        "properties": {
+          "max_new_tokens": {
+            "default": 256,
+            "maximum": 2048.0,
+            "minimum": 1.0,
+            "title": "Max New Tokens",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "automatic",
+              "pause_after_baseline",
+              "manual"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "suites": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetVersionRef"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Suites",
+            "type": "array"
+          },
+          "training": {
+            "$ref": "#/components/schemas/SftRequest"
+          }
+        },
+        "required": [
+          "mode",
+          "training",
+          "suites"
+        ],
+        "title": "ExperimentInputs",
+        "type": "object"
+      },
+      "ExperimentPage": {
+        "additionalProperties": false,
+        "description": "The latest revision of each experiment, newest first.",
+        "properties": {
+          "experiments": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentSummary"
+            },
+            "title": "Experiments",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "experiments",
+          "next_offset"
+        ],
+        "title": "ExperimentPage",
+        "type": "object"
+      },
+      "ExperimentStepError": {
+        "additionalProperties": false,
+        "description": "Why the step's run couldn't be queued yet. Fixed or issue text only.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ExperimentStepError",
+        "type": "object"
+      },
+      "ExperimentStepView": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "description": "This step's run stopped the experiment. See the actions to continue.",
+            "title": "Blocked",
+            "type": "boolean"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef",
+            "description": "The suite for evaluations, or the training version."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentStepError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run queued for this step. Null until it is queued.",
+            "title": "Run Id"
+          },
+          "stage": {
+            "enum": [
+              "baseline",
+              "training",
+              "tuned"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "validating",
+                  "running",
+                  "finalizing",
+                  "succeeded",
+                  "failed",
+                  "cancelled",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "worker_active": {
+            "title": "Worker Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stage",
+          "dataset",
+          "run_id",
+          "state",
+          "worker_active",
+          "blocked",
+          "error"
+        ],
+        "title": "ExperimentStepView",
+        "type": "object"
+      },
+      "ExperimentSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "cancel_requested": {
+            "title": "Cancel Requested",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "experiment_id": {
+            "title": "Experiment Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "automatic",
+              "pause_after_baseline",
+              "manual"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "number": {
+            "exclusiveMinimum": 0.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "baseline",
+                  "training",
+                  "tuned"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "awaiting_approval",
+                  "needs_attention",
+                  "cancelling",
+                  "cancelled",
+                  "compare",
+                  "export",
+                  "complete"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Phase"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "experiment_id",
+          "revision_id",
+          "number",
+          "mode",
+          "phase",
+          "created_at",
+          "cancel_requested"
+        ],
+        "title": "ExperimentSummary",
+        "type": "object"
+      },
+      "ExperimentView": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentActionView"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "approvals": {
+            "items": {
+              "enum": [
+                "baseline",
+                "training",
+                "tuned"
+              ],
+              "type": "string"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "baseline_quantization": {
+            "description": "Every baseline loads the base model with this quantization, and training is refused if it would resolve to another. Compute precision isn't pinned. Each worker chooses it, so check comparisons.",
+            "enum": [
+              "none",
+              "4bit"
+            ],
+            "title": "Baseline Quantization",
+            "type": "string"
+          },
+          "cancel_requested": {
+            "title": "Cancel Requested",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "experiment_id": {
+            "title": "Experiment Id",
+            "type": "string"
+          },
+          "inputs": {
+            "$ref": "#/components/schemas/ExperimentInputs"
+          },
+          "mode": {
+            "enum": [
+              "automatic",
+              "pause_after_baseline",
+              "manual"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "number": {
+            "exclusiveMinimum": 0.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "baseline",
+                  "training",
+                  "tuned"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "awaiting_approval",
+                  "needs_attention",
+                  "cancelling",
+                  "cancelled",
+                  "compare",
+                  "export",
+                  "complete"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Phase"
+          },
+          "revise_waiting": {
+            "description": "A run failed, but revise is withheld until no run of this revision is queued, running, or holds a worker.",
+            "title": "Revise Waiting",
+            "type": "boolean"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "steps": {
+            "description": "Every step, in stage order and then suite order.",
+            "items": {
+              "$ref": "#/components/schemas/ExperimentStepView"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "superseded": {
+            "description": "A newer revision exists. This one keeps its runs but takes only cancel.",
+            "title": "Superseded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "experiment_id",
+          "revision_id",
+          "number",
+          "mode",
+          "inputs",
+          "baseline_quantization",
+          "created_at",
+          "cancel_requested",
+          "superseded",
+          "approvals",
+          "phase",
+          "actions",
+          "revise_waiting",
+          "steps"
+        ],
+        "title": "ExperimentView",
+        "type": "object"
+      },
       "IncomparableEval": {
         "additionalProperties": false,
         "properties": {
@@ -1976,6 +2508,30 @@
         "title": "PreflightReport",
         "type": "object"
       },
+      "ProtocolDifference": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "setting": {
+            "title": "Setting",
+            "type": "string"
+          },
+          "tuned": {
+            "title": "Tuned",
+            "type": "string"
+          }
+        },
+        "required": [
+          "setting",
+          "base",
+          "tuned"
+        ],
+        "title": "ProtocolDifference",
+        "type": "object"
+      },
       "RecipeRef": {
         "additionalProperties": false,
         "properties": {
@@ -2120,6 +2676,55 @@
           "config_sha256"
         ],
         "title": "ResolvedSftConfig",
+        "type": "object"
+      },
+      "RetryExperimentRun": {
+        "additionalProperties": false,
+        "description": "Retry an interrupted run that the experiment offers to retry, with what the client last saw of it.",
+        "properties": {
+          "checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Id"
+          },
+          "expected_attempt_id": {
+            "description": "The run's current attempt.",
+            "title": "Expected Attempt Id",
+            "type": "string"
+          },
+          "expected_event": {
+            "additionalProperties": true,
+            "description": "The last event shown, exactly as the events endpoint returned it. A sequence number isn't enough, because a restored backup can use the same number for a different event.",
+            "title": "Expected Event",
+            "type": "object"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "start_from": {
+            "default": "latest",
+            "enum": [
+              "latest",
+              "beginning",
+              "checkpoint"
+            ],
+            "title": "Start From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_attempt_id",
+          "expected_event",
+          "run_id"
+        ],
+        "title": "RetryExperimentRun",
         "type": "object"
       },
       "RetryRunRequest": {
@@ -3097,6 +3702,82 @@
         "title": "StateChanged",
         "type": "object"
       },
+      "SuiteComparison": {
+        "additionalProperties": false,
+        "description": "Base model against the trained adapter on one suite, from their published reports.",
+        "properties": {
+          "base_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Run Id"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparableEval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "differences": {
+            "default": [],
+            "description": "Evaluation settings that differ between the two reports. The comparison is only shown when there are none.",
+            "items": {
+              "$ref": "#/components/schemas/ProtocolDifference"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "comparable",
+              "incomparable",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "tuned_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuned Run Id"
+          }
+        },
+        "required": [
+          "suite",
+          "base_run_id",
+          "tuned_run_id",
+          "status"
+        ],
+        "title": "SuiteComparison",
+        "type": "object"
+      },
       "TrainingMetrics": {
         "additionalProperties": false,
         "properties": {
@@ -3328,6 +4009,635 @@
         "summary": "Compare Evaluations",
         "tags": [
           "evaluations"
+        ]
+      }
+    },
+    "/api/experiments": {
+      "get": {
+        "operationId": "listExperiments",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Experiments",
+        "tags": [
+          "experiments"
+        ]
+      },
+      "post": {
+        "description": "Freeze the inputs as revision 1 and queue what its mode allows. Repeating the key returns it.",
+        "operationId": "createExperiment",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExperimentInputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Experiment",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}": {
+      "get": {
+        "operationId": "getExperiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Experiment",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/approve": {
+      "post": {
+        "description": "Approve the stage the experiment is waiting on, then queue it. Approving it again changes nothing.",
+        "operationId": "approveExperimentStage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveExperimentStage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Approve Experiment Stage",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/cancel": {
+      "post": {
+        "description": "Stop the revision's runs and queue nothing more. Repeating it is safe, and superseded revisions accept it.",
+        "operationId": "cancelExperiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Cancel Experiment",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/comparisons": {
+      "get": {
+        "description": "Each suite's base and tuned reports, compared only when their evaluation settings match.",
+        "operationId": "compareExperiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentComparisons"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Compare Experiment",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/retry": {
+      "post": {
+        "operationId": "retryExperimentRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryExperimentRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Retry Experiment Run",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/revise": {
+      "post": {
+        "description": "Freeze edited inputs as the next revision, when this one offers `revise`. Repeating the key returns it.",
+        "operationId": "reviseExperiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExperimentInputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Revise Experiment",
+        "tags": [
+          "experiments"
         ]
       }
     },

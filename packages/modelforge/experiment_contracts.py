@@ -1,13 +1,14 @@
-"""Versioned experiment inputs, as saved in a frozen revision."""
+"""Versioned experiment inputs, as saved in a frozen revision, and the experiment API's responses."""
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, model_validator
 
-from .dataset_contracts import _Contract
-from .evaluation_contracts import MaxNewTokens
-from .experiment_planner import ExperimentMode
-from .training_contracts import DatasetVersionRef, Quantization, SftRequest
+from .dataset_contracts import NonBlank, _Contract
+from .evaluation_contracts import ComparableEval, MaxNewTokens
+from .experiment_planner import ExperimentMode, ExperimentPhase, RunStage
+from .run_contracts import RetryRunRequest
+from .training_contracts import MAX_LISTED_ISSUES, ConfigIssue, DatasetVersionRef, Quantization, RunState, SftRequest
 
 
 class ExperimentInputs(_Contract):
@@ -19,7 +20,8 @@ class ExperimentInputs(_Contract):
     schema_version: Literal[1] = 1
     mode: ExperimentMode
     training: SftRequest
-    suites: Annotated[tuple[DatasetVersionRef, ...], Field(min_length=1, max_length=4)]
+    # FastAPI validates a parsed body, where the JSON array is a list. Each suite stays strict.
+    suites: Annotated[tuple[DatasetVersionRef, ...], Field(min_length=1, max_length=4, strict=False)]
     max_new_tokens: MaxNewTokens = 256
 
     @model_validator(mode="after")
@@ -36,3 +38,136 @@ class SavedDefinition(_Contract):
     inputs: ExperimentInputs
     # The training run's quantization, so the base model is evaluated the way the adapter will be.
     baseline_quantization: Quantization
+
+
+# ==================== API ====================
+
+
+class ExperimentStepError(_Contract):
+    """Why the step's run couldn't be queued yet. Fixed or issue text only."""
+
+    code: NonBlank
+    message: NonBlank
+
+
+class ExperimentStepView(_Contract):
+    stage: RunStage
+    dataset: DatasetVersionRef = Field(description="The suite for evaluations, or the training version.")
+    run_id: NonBlank | None = Field(description="The run queued for this step. Null until it is queued.")
+    state: RunState | None
+    worker_active: bool
+    blocked: bool = Field(description="This step's run stopped the experiment. See the actions to continue.")
+    error: ExperimentStepError | None
+
+
+class ExperimentActionView(_Contract):
+    """Something the user can do now. Queueing is done by the controller, so it isn't listed."""
+
+    kind: Literal["approve", "retry", "compare", "export", "revise"]
+    stage: RunStage | None = None
+    dataset: DatasetVersionRef | None = None
+    run_id: NonBlank | None = Field(default=None, description="The run to retry.")
+
+
+class ExperimentView(_Contract):
+    experiment_id: NonBlank
+    revision_id: NonBlank
+    number: PositiveInt
+    mode: ExperimentMode
+    inputs: ExperimentInputs
+    baseline_quantization: Quantization = Field(description=(
+        "Every baseline loads the base model with this quantization, and training is refused if it would "
+        "resolve to another. Compute precision isn't pinned. Each worker chooses it, so check comparisons."
+    ))
+    created_at: AwareDatetime
+    cancel_requested: bool
+    superseded: bool = Field(description="A newer revision exists. This one keeps its runs but takes only cancel.")
+    approvals: tuple[RunStage, ...]
+    phase: ExperimentPhase
+    actions: tuple[ExperimentActionView, ...]
+    revise_waiting: bool = Field(description=(
+        "A run failed, but revise is withheld until no run of this revision is queued, running, or holds a worker."
+    ))
+    steps: tuple[ExperimentStepView, ...] = Field(description="Every step, in stage order and then suite order.")
+
+
+class ExperimentSummary(_Contract):
+    experiment_id: NonBlank
+    revision_id: NonBlank
+    number: PositiveInt
+    mode: ExperimentMode
+    phase: ExperimentPhase
+    created_at: AwareDatetime
+    cancel_requested: bool
+
+
+class ExperimentPage(_Contract):
+    """The latest revision of each experiment, newest first."""
+
+    experiments: tuple[ExperimentSummary, ...]
+    next_offset: NonNegativeInt | None
+
+
+class ApproveExperimentStage(_Contract):
+    stage: RunStage
+
+
+class RetryExperimentRun(RetryRunRequest):
+    """Retry an interrupted run that the experiment offers to retry, with what the client last saw of it."""
+
+    run_id: NonBlank
+
+
+class ProtocolDifference(_Contract):
+    setting: NonBlank
+    base: str
+    tuned: str
+
+
+class SuiteComparison(_Contract):
+    """Base model against the trained adapter on one suite, from their published reports."""
+
+    suite: DatasetVersionRef
+    base_run_id: NonBlank | None
+    tuned_run_id: NonBlank | None
+    status: Literal["pending", "comparable", "incomparable", "unavailable"]
+    reasons: tuple[NonBlank, ...] = ()
+    differences: tuple[ProtocolDifference, ...] = Field(default=(), description=(
+        "Evaluation settings that differ between the two reports. The comparison is only shown when there are none."
+    ))
+    comparison: ComparableEval | None = None
+
+
+class ExperimentComparisons(_Contract):
+    revision_id: NonBlank
+    suites: tuple[SuiteComparison, ...]
+
+
+class ExperimentApiError(_Contract):
+    code: Literal[
+        "invalid_request",
+        "config_invalid",
+        "training_unavailable",
+        "experiment_not_found",
+        "run_not_found",
+        "checkpoint_not_found",
+        "idempotency_conflict",
+        "experiment_changed",
+        "experiment_cancelled",
+        "experiment_active",
+        "revision_superseded",
+        "attempt_changed",
+        "run_changed",
+        "run_not_interrupted",
+        "ledger_outdated",
+        "experiment_storage_unavailable",
+    ]
+    message: NonBlank
+    issues: Annotated[tuple[ConfigIssue, ...], Field(max_length=MAX_LISTED_ISSUES)] = ()
+    total_issues: NonNegativeInt = 0
+
+    @model_validator(mode="after")
+    def check_issues(self) -> Self:
+        if len(self.issues) != min(self.total_issues, MAX_LISTED_ISSUES):
+            raise ValueError(f"List every issue, up to the first {MAX_LISTED_ISSUES}")
+        return self

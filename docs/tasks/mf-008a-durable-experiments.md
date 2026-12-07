@@ -97,6 +97,8 @@ Cases covered:
 
 ## Next seam
 
+Items 1 and 2 are implemented in [MF-008a Experiment API and controller loop](mf-008a-experiment-api.md). The web client still needs regenerating.
+
 1. **Routes.** Add an `/api/experiments` router in `job_api.py` style, including `Idempotency-Key` handling:
    - `POST /api/experiments`
    - `GET /api/experiments/{revision_id}`
