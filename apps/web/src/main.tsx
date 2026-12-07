@@ -7,6 +7,10 @@ import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
 import { ComparisonPage } from './evaluation/comparison-page';
 import { evaluatePath, parseEvaluationRoute } from './evaluation/evaluation-data';
+import { experimentsPath, newExperimentPath, parseExperimentRoute } from './experiments/experiment-data';
+import { ExperimentPage } from './experiments/experiment-page';
+import { ExperimentNotFound, Experiments } from './experiments/experiments';
+import { StartExperiment } from './experiments/start-experiment';
 import { StartEvaluation } from './evaluation/start-evaluation';
 import { RunPage } from './runs/run-page';
 import { parseRunRoute, runsPath, startPath } from './runs/run-ui';
@@ -15,6 +19,7 @@ import { RunNotFound, Runs } from './runs/runs';
 import './styles.css';
 import './runs/runs.css';
 import './evaluation/evaluation.css';
+import './experiments/experiments.css';
 
 const statusMessages = {
   checking: 'Checking local controller…',
@@ -37,6 +42,7 @@ function App() {
 
   const runRoute = parseRunRoute(route);
   const evaluationRoute = parseEvaluationRoute(route);
+  const experimentRoute = parseExperimentRoute(route);
   // Changing a run's tab keeps the page where it is. Opening another page or run starts at the top.
   const page = runRoute?.page === 'run' ? `run:${runRoute.runId}` : route;
   useEffect(() => {
@@ -85,12 +91,15 @@ function App() {
         <aside className="sidebar">
           <nav aria-label="Workbench">
             <p className="nav-group">Data</p>
-            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute && !experimentRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
             <p className="nav-group">Models</p>
             <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
             <a href={startPath} aria-current={runRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start a run</a>
             <a href={evaluatePath} aria-current={evaluationRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an evaluation</a>
+            <p className="nav-group">Experiments</p>
+            <a href={experimentsPath} aria-current={experimentRoute && experimentRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Experiments</a>
+            <a href={newExperimentPath} aria-current={experimentRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an experiment</a>
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
@@ -101,6 +110,10 @@ function App() {
             : evaluationRoute?.page === 'start' ? <StartEvaluation key={route} client={client} runClient={runClient} adapter={evaluationRoute.adapter} route={route} />
             : evaluationRoute?.page === 'compare' ? <ComparisonPage key={route} client={client} runClient={runClient} base={evaluationRoute.base} tuned={evaluationRoute.tuned} />
             : evaluationRoute ? <RunNotFound message="This evaluation page doesn’t exist." />
+            : experimentRoute?.page === 'list' ? <Experiments client={runClient} />
+            : experimentRoute?.page === 'start' ? <StartExperiment key={route} client={client} runClient={runClient} revise={experimentRoute.revise} route={route} />
+            : experimentRoute?.page === 'experiment' ? <ExperimentPage key={route} client={client} runClient={runClient} revisionId={experimentRoute.revisionId} />
+            : experimentRoute ? <ExperimentNotFound />
             : importing ? <ImportDataset client={client} />
             : version ? <SavedVersion key={route} client={client} path={version} />
             : <Datasets client={client} />}

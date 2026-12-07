@@ -117,13 +117,16 @@ export type Built = {
  * The training request, apart from its dataset references, which come from the server. Only
  * settings that differ from the recipe's defaults are sent, so the saved run shows where each
  * value came from.
+ *
+ * A run picks whole datasets, so validating on the training dataset is refused here. A form that
+ * picks versions can pass `sameDataset: 'allowed'` and check the versions itself.
  */
-export function buildRequest(form: StartForm, recipe: ModelRecipe): Built {
+export function buildRequest(form: StartForm, recipe: ModelRecipe, { sameDataset = 'refused' }: { sameDataset?: 'refused' | 'allowed' } = {}): Built {
   const problems: Built['problems'] = {};
   const settings: SftSettingsRequest = {};
   const changed: Built['changed'] = [];
   if (!form.trainId) problems.train = 'Choose a training dataset.';
-  if (form.validationId && form.validationId === form.trainId) problems.validation = 'Choose a different dataset, or none.';
+  if (form.validationId && form.validationId === form.trainId && sameDataset === 'refused') problems.validation = 'Choose a different dataset, or none.';
   if (recipe.status === 'unverified' && !form.acknowledged) problems.recipe = 'Confirm that you want to use a recipe that hasn’t been verified.';
 
   const length = parse('whole', form.length.value);

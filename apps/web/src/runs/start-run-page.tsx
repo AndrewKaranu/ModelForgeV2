@@ -287,70 +287,12 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
             onChange={trainId => update({ trainId })} />
           <DatasetChoice field="validation" label="Validation data (optional)" loaded={loaded} value={form.validationId} problems={problems}
             optional onChange={validationId => update({ validationId })} />
-          <Labelled field="recipe" label="Recipe" problems={problems}>
-            <select value={form.recipeId} onChange={event => {
-              const chosen = loaded.options.recipes.find(item => item.recipe_id === event.target.value);
-              if (chosen) {
-                edits.current += 1;
-                setForm(current => chooseRecipe(current, chosen));
-                setReview(null);
-              }
-            }}>
-              {!form.recipeId && <option value="">Choose a recipe</option>}
-              {loaded.options.recipes.map(item => <option key={item.recipe_id} value={item.recipe_id}>{item.display_name}</option>)}
-            </select>
-          </Labelled>
-          {recipe && <RecipeDetails recipe={recipe} />}
-          {recipe?.status === 'unverified' && (
-            <label className="check-field">
-              <input type="checkbox" checked={form.acknowledged} onChange={event => update({ acknowledged: event.target.checked })} />
-              I understand this recipe hasn’t been verified, and the run might fail or train poorly.
-            </label>
-          )}
-          {recipe && (
-            <>
-              <fieldset className="length-field">
-                <legend>Training length</legend>
-                <div className="length-inputs">
-                  <Labelled field="length" label="Length" problems={problems} hiddenLabel>
-                    <input inputMode="numeric" value={form.length.value} onChange={event => update({ length: { ...form.length, value: event.target.value } })} />
-                  </Labelled>
-                  <select aria-label="Unit" value={form.length.unit} onChange={event => update({ length: { ...form.length, unit: event.target.value as 'steps' | 'epochs' } })}>
-                    <option value="steps">steps</option>
-                    <option value="epochs">epochs</option>
-                  </select>
-                </div>
-                <small>Recipe default: {defaultLength(recipe).value} {defaultLength(recipe).unit}</small>
-              </fieldset>
-              <details className="advanced" open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
-                <summary>Advanced settings</summary>
-                <p className="detail-note">Leave a setting as it is to use the recipe’s default. Only changed settings are sent.</p>
-                <div className="advanced-grid">
-                  {advancedSettings.filter(setting => offered(setting.name, recipe, form.validationId !== '')).map(setting => (
-                    <Labelled key={setting.name} field={setting.name} label={setting.label} problems={problems}
-                      note={`Recipe default: ${defaultText(recipe, setting.name) || 'none'}. ${setting.help}`}>
-                      {setting.kind === 'choice' ? (
-                        <select value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
-                          onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })}>
-                          {recipe.allowed_quantization.map(value => <option key={value} value={value}>{value}</option>)}
-                        </select>
-                      ) : setting.kind === 'onOff' ? (
-                        <select value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
-                          onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })}>
-                          <option value="true">On</option>
-                          <option value="false">Off</option>
-                        </select>
-                      ) : (
-                        <input inputMode={setting.kind === 'whole' ? 'numeric' : 'decimal'} placeholder={defaultText(recipe, setting.name)}
-                          value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
-                          onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })} />
-                      )}
-                    </Labelled>
-                  ))}
-                </div>
-              </details>
-            </>
-          )}
+          <TrainingControls recipes={loaded.options.recipes} form={form} problems={problems} advancedOpen={advancedOpen}
+            onAdvancedToggle={setAdvancedOpen} update={update} choose={chosen => {
+              edits.current += 1;
+              setForm(current => chooseRecipe(current, chosen));
+              setReview(null);
+            }} />
           </fieldset>
           <div className="form-actions">
             <button className="button button-primary" type="submit" disabled={busy || !recipe || pending !== null}>{busy ? 'Loading…' : 'Review'}</button>
@@ -361,9 +303,81 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   );
 }
 
+/** The recipe, its training length, and the advanced settings. The start and experiment forms share them. */
+export function TrainingControls({ recipes, form, problems, advancedOpen, onAdvancedToggle, update, choose }: {
+  recipes: ModelRecipe[]; form: StartForm; problems: Partial<Record<Field, string>>; advancedOpen: boolean;
+  onAdvancedToggle: (open: boolean) => void; update: (change: Partial<StartForm>) => void; choose: (recipe: ModelRecipe) => void;
+}) {
+  const recipe = recipes.find(item => item.recipe_id === form.recipeId);
+  return (
+    <>
+      <Labelled field="recipe" label="Recipe" problems={problems}>
+        <select value={form.recipeId} onChange={event => {
+          const chosen = recipes.find(item => item.recipe_id === event.target.value);
+          if (chosen) choose(chosen);
+        }}>
+          {!form.recipeId && <option value="">Choose a recipe</option>}
+          {recipes.map(item => <option key={item.recipe_id} value={item.recipe_id}>{item.display_name}</option>)}
+        </select>
+      </Labelled>
+      {recipe && <RecipeDetails recipe={recipe} />}
+      {recipe?.status === 'unverified' && (
+        <label className="check-field">
+          <input type="checkbox" checked={form.acknowledged} onChange={event => update({ acknowledged: event.target.checked })} />
+          I understand this recipe hasn’t been verified, and the run might fail or train poorly.
+        </label>
+      )}
+      {recipe && (
+        <>
+          <fieldset className="length-field">
+            <legend>Training length</legend>
+            <div className="length-inputs">
+              <Labelled field="length" label="Length" problems={problems} hiddenLabel>
+                <input inputMode="numeric" value={form.length.value} onChange={event => update({ length: { ...form.length, value: event.target.value } })} />
+              </Labelled>
+              <select aria-label="Unit" value={form.length.unit} onChange={event => update({ length: { ...form.length, unit: event.target.value as 'steps' | 'epochs' } })}>
+                <option value="steps">steps</option>
+                <option value="epochs">epochs</option>
+              </select>
+            </div>
+            <small>Recipe default: {defaultLength(recipe).value} {defaultLength(recipe).unit}</small>
+          </fieldset>
+          <details className="advanced" open={advancedOpen} onToggle={event => onAdvancedToggle(event.currentTarget.open)}>
+            <summary>Advanced settings</summary>
+            <p className="detail-note">Leave a setting as it is to use the recipe’s default. Only changed settings are sent.</p>
+            <div className="advanced-grid">
+              {advancedSettings.filter(setting => offered(setting.name, recipe, form.validationId !== '')).map(setting => (
+                <Labelled key={setting.name} field={setting.name} label={setting.label} problems={problems}
+                  note={`Recipe default: ${defaultText(recipe, setting.name) || 'none'}. ${setting.help}`}>
+                  {setting.kind === 'choice' ? (
+                    <select value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
+                      onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })}>
+                      {recipe.allowed_quantization.map(value => <option key={value} value={value}>{value}</option>)}
+                    </select>
+                  ) : setting.kind === 'onOff' ? (
+                    <select value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
+                      onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })}>
+                      <option value="true">On</option>
+                      <option value="false">Off</option>
+                    </select>
+                  ) : (
+                    <input inputMode={setting.kind === 'whole' ? 'numeric' : 'decimal'} placeholder={defaultText(recipe, setting.name)}
+                      value={form.settings[setting.name] ?? defaultText(recipe, setting.name)}
+                      onChange={event => update({ settings: { ...form.settings, [setting.name]: event.target.value } })} />
+                  )}
+                </Labelled>
+              ))}
+            </div>
+          </details>
+        </>
+      )}
+    </>
+  );
+}
+
 /** One control with its label, note and problem. The control is connected to all three. */
-function Labelled({ field, label, problems, note, hiddenLabel, children }: {
-  field: Field; label: string; problems: Partial<Record<Field, string>>; note?: ReactNode; hiddenLabel?: boolean;
+export function Labelled<Name extends string = Field>({ field, label, problems, note, hiddenLabel, children }: {
+  field: Name; label: string; problems: Partial<Record<Name, string>>; note?: ReactNode; hiddenLabel?: boolean;
   children: ReactElement<Record<string, unknown>>;
 }) {
   const problem = problems[field];
@@ -400,7 +414,7 @@ function DatasetChoice({ field, label, loaded, value, problems, optional, onChan
   );
 }
 
-function RecipeDetails({ recipe }: { recipe: ModelRecipe }) {
+export function RecipeDetails({ recipe }: { recipe: ModelRecipe }) {
   return (
     <dl className="facts recipe-facts">
       <div><dt>Base model</dt><dd><code>{recipe.base_model.repo_id}</code> at <code className="hash">{recipe.base_model.revision}</code></dd></div>
