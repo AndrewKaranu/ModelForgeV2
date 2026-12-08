@@ -1,6 +1,6 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. Parts C–F record the #71 coordinator foundation, SSH client, worker dispatcher, and controller observer.
+Status: Design draft for review. Parts C–G record the #71 implementation slices.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -11,7 +11,7 @@ Base commit: `4d927e2`
 Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
 Write scope: this file only.
 
-**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C–F** record the implementation slices.
+**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C–G** record the implementation slices.
 
 ---
 
@@ -251,3 +251,17 @@ An injected `AttemptJournal` can supply the journal and the files named by its m
 The application entry point continues to create a local launch host. Remaining work includes enrollment and durable binding lookup, remote preparation and launch, SSH journal and artifact transfer, heartbeat, output, escalation, and remote cleanup.
 
 The CPU conformance tests exercise the real client and dispatcher with an in-process exchange, temporary scratch, and no network. The focused run passed 113 tests across SSH, the ledger, attempt ownership and recovery, and evaluation. It skipped the opt-in loopback test because this sandbox refused a temporary loopback bind. Run the loopback SSH command in Part E on a host that permits it.
+
+## Part G. #71 verified SSH worker profile
+
+`SshWorkerTransport(config).verify_profile()` returns an immutable, in-memory profile for the supplied configuration after one successful exchange. SSH uses the host-key pin and dedicated client key from Part D. The controller checks the agent's independently configured routing ID, protocol version, and installed ModelForge package version. Package version equality checks release compatibility. Builds with the same version string can come from different commits.
+
+The version 1 `handshake` operation uses the same frame, deadline, fixed command, and clean exit requirements as the attempt operations. Its request contains exactly `version`, `operation`, and `host_id`. The agent checks the request and echoes the envelope with its configured `host_id`, its `agent_version`, and the ordered `capabilities` array `["probe", "request_stop"]`. These capabilities describe the agent's attempt operations. Runtime and GPU readiness are checked separately. The agent serves the handshake without accessing attempt scratch. A failed exchange returns no profile. The library writes no enrollment record.
+
+The SSH suite in Part E covers the profile exchange and its failure cases. To run just the profile case in the opt-in loopback harness, use temporary server and client keys on a host where an unprivileged test process can bind loopback.
+
+```sh
+MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s tests -p test_ssh_agent.py -k LoopbackSshAgentTests.test_handshake_requires_pinned_host_key_and_configured_agent_id -v
+```
+
+The smallest enrollment follow-up is a local operator command that accepts a preverified host-key pin and expected agent ID, calls `verify_profile()`, and atomically saves one private profile on success.
