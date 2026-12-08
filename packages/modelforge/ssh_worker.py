@@ -45,7 +45,7 @@ class SshProtocolError(SshWorkerError):
 
 
 class SshIdentityError(SshWorkerError):
-    """The responding agent did not have the pinned host ID."""
+    """The responding agent did not have the configured routing ID."""
 
 
 def _valid_host(host: str) -> bool:
@@ -96,6 +96,7 @@ class SshWorkerTransport:
         return cast(ObservedState, state)
 
     def request_stop(self, attempt_id: str, *, fence: str) -> None:
+        """Return after the agent acknowledges durable receipt of the stop request."""
         if self._call("request_stop", attempt_id, fence, "acknowledged") is not True:
             raise SshProtocolError("SSH worker did not acknowledge the stop request")
 
@@ -106,8 +107,7 @@ class SshWorkerTransport:
             "version": _VERSION, "operation": operation, "host_id": self._config.host_id,
             "attempt_id": attempt_id, "fence": fence,
         }
-        payload = json.dumps(request, separators=(",", ":")).encode("utf-8")
-        frame = _exchange(self._argv(), _FRAME_LENGTH.pack(len(payload)) + payload, self._config.timeout)
+        frame = _exchange(self._argv(), _encode(request), self._config.timeout)
         response = _decode(frame)
         if response.keys() != request.keys() | {result} or type(response["version"]) is not int:
             raise SshProtocolError("SSH worker returned an invalid response envelope")
@@ -135,11 +135,16 @@ class SshWorkerTransport:
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("Duplicate response field")
+        raise ValueError("Duplicate JSON field")
     return fields
 
 
-def _decode(frame: bytearray) -> dict[str, object]:
+def _encode(fields: dict[str, object]) -> bytes:
+    payload = json.dumps(fields, separators=(",", ":")).encode("utf-8")
+    return _FRAME_LENGTH.pack(len(payload)) + payload
+
+
+def _decode(frame: bytes | bytearray) -> dict[str, object]:
     if len(frame) < _FRAME_LENGTH.size:
         raise SshProtocolError("SSH worker response frame is missing or truncated")
     (length,) = _FRAME_LENGTH.unpack_from(frame)

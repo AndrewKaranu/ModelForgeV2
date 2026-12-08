@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 modelforge = "modelforge.cli:main"
+modelforge-agent = "modelforge.ssh_agent:main"
 
 [dependency-groups]
 dev = ["httpx2>=2,<3"]

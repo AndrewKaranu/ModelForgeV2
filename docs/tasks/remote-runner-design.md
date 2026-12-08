@@ -1,6 +1,6 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. Parts C and D record the #71 coordinator foundation and SSH client.
+Status: Design draft for review. Parts C–E record the #71 coordinator foundation, SSH client, and worker dispatcher.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -214,4 +214,28 @@ Andrew chose SSH as the first remote worker path and Runpod lifecycle as follow-
 
 The client tests use a fake SSH executable and scripted frames. An offline test also runs `ssh -G` with the actual transport arguments when `/usr/bin/ssh` is available. It checks that OpenSSH parses both paths with spaces and reports the intended trust, authentication, and forwarding settings.
 
-The next slice covers a fixed two-operation dispatcher against a temporary `LocalAttemptHost` and live loopback verification of the forced command and `restrict` policy. Verify that host ID and fence checks run before dispatch and that repeating a stop after a lost acknowledgment is safe. Then exercise stop acknowledgment timing through the #77 coordinator seam.
+## Part E. #71 worker dispatcher
+
+The `modelforge-agent` entry point takes the worker's own `--host-id` and an absolute, canonical `--scratch-root` from its forced-command configuration. It expects the exact SSH original command `modelforge-agent`. The dispatcher uses one five-second stdin deadline for the four-byte header, the payload of up to 4,096 bytes, and EOF. It refuses an incomplete frame, trailing bytes, or a missing EOF. The configured host ID check catches misrouting only. SSH host-key pinning authenticates the host, and the restricted SSH client key authorizes the controller.
+
+Use a private local Linux filesystem, including the filesystem inside a WSL2 distro. The dispatcher relies on Unix ownership and modes, symlink protection, `flock`, and file and directory `fsync`. Network shares and Windows-mounted paths such as `/mnt/c` are outside the supported configuration. The operator must provide stable, trusted parent directories. The scratch root, its `attempts` directory, and each published attempt directory must be owned by the agent account and private to it. The dispatcher checks the entire request before looking up the attempt. It reads at most 1 MiB plus one byte from a regular, owned, single-link `spec.json` and refuses a spec over 1 MiB or one whose attempt ID or fence differs from the request. The stdin deadline covers the frame only. Local filesystem operations depend on the filesystem returning.
+
+The attempt publisher must publish each directory with its complete spec and keep that directory and spec in place while the attempt is addressable or requests are in flight. The spec and its fence are immutable once published. Every replacement or retry of a run gets a new attempt ID, a new fence, and a fresh directory. An attempt ID stays retired even after its directory is removed. Never carry a stop marker into a new directory. The empty marker belongs to the immutable directory and spec that were checked before it was written. The dispatcher trusts the operator and other code running as the agent account to preserve this invariant across one-shot calls.
+
+The dispatcher uses `LocalAttemptHost` to probe process locks. To record a stop it creates an empty `stop` marker or opens the existing marker without truncating it or following a link. It requires a regular, empty, single-link marker owned by the agent account with no group or other permissions. It syncs the marker and then the attempt directory before every ACK, including a repeat after a lost response. An ACK records durable receipt of the stop request. Process exit is checked separately by probing. A refusal exits nonzero with empty stdout.
+
+The CPU suite exercises malformed frames, the stdin deadline, the spec cap, identity and scope refusal, local lock states, and a lost response followed by a successful retry while the attempt still holds its locks.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_ssh_*.py' -v
+```
+
+To also check OpenSSH negotiation and the server's forced-command and `restrict` behavior, run the opt-in harness on a host that already supports running `sshd` as the current unprivileged account.
+
+```sh
+MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s tests -p test_ssh_agent.py -v
+```
+
+The harness binds a temporary high port on `127.0.0.1` and creates test keys, pins, server configuration, authorization, and scratch in a temporary directory. It shuts down the test daemon and deletes that directory on completion.
+
+The remaining seam is a controller-side `AttemptHost` adapter that maps unverified probes to `unknown`, keeps stop failures unacknowledged, and exercises cancellation grace timing through #77. Host enrollment and remote attempt preparation remain separate work.
