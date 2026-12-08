@@ -3,7 +3,11 @@
 .compute-gpu p { margin-top: 8px; font-size: 14px; }
 .compute-test { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .compute-test p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
-.compute-summary, .compute-next, .compute-checks, .compute-gpu, .compute-storage { padding: 17px; min-width: 0; }
+.compute-summary, .compute-next, .compute-checks, .compute-gpu, .compute-storage, .compute-plan { padding: 17px; min-width: 0; }
+.compute-plan p { margin-top: 8px; font-size: 14px; }
+.compute-plan h3 { margin: 16px 0 0; font-size: 14px; }
+.compute-scope { margin: 8px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.compute-plan dd code { display: block; }
 .compute-next p, .compute-storage p { margin-top: 8px; font-size: 14px; }
 .compute-command { margin: 10px 0 6px; padding: 10px 12px; border-radius: 8px; background: #f2f5f8; overflow-x: auto; font-size: 13px; }
 .compute-list { display: grid; gap: 12px; margin: 12px 0 0; padding: 0; list-style: none; }

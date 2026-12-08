@@ -1,5 +1,5 @@
-import { getComputeInventory, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
-import type { ComputeCheck, ComputeInventory, GpuTestResult } from '../api/generated/runs';
+import { getComputeInstallPlan, getComputeInventory, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
+import type { ComputeCheck, ComputeInventory, DownloadEstimate, GpuTestResult, InstallPlan, InstallStep } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { errorCode, requestError } from '../requests';
 import type { Tone } from '../runs/run-ui';
@@ -111,4 +111,54 @@ export async function runGpuTest(client: Client, signal?: AbortSignal): Promise<
     throw new Error(requestError(result, 'The GPU test could not be started.'));
   }
   return result.data;
+}
+
+/**
+ * Read the install preview. It is a GET that only reads: nothing is installed or downloaded, and the page has no way
+ * to apply the plan. A reply that doesn't say it is read-only and not applicable is refused instead of shown.
+ */
+export async function loadInstallPlan(client: Client, signal?: AbortSignal): Promise<InstallPlan> {
+  const result = await getComputeInstallPlan({ client, signal });
+  const plan = result.data;
+  if (!plan || plan.read_only !== true || plan.apply_available !== false || !Array.isArray(plan.steps) || typeof plan.outcome !== 'string') {
+    throw new Error(requestError(result, 'The install preview could not be loaded.'));
+  }
+  return plan;
+}
+
+/** A size for people. Small sizes stay in MiB so they don't round to 0.0 GiB. */
+export function formatSize(bytes: number) {
+  return bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(1)} GiB` : `${Math.round(bytes / 2 ** 20)} MiB`;
+}
+
+/** "Unknown" stays unknown. An estimate says it is only the lockfile's packages, so it isn't read as a total or a maximum. */
+export function formatDownload(download: DownloadEstimate) {
+  switch (download.kind) {
+    case 'none': return 'None';
+    case 'unknown': return 'Unknown';
+    case 'lock_estimate': return download.size_bytes === null ? 'Unknown' : `Lockfile package estimate: about ${formatSize(download.size_bytes)}`;
+  }
+}
+
+/** Already present is good news. A step that needs the user is a problem. The app's own pending work is only neutral. */
+export function stepBadge(step: InstallStep): { label: string; tone: Tone } {
+  switch (step.state) {
+    case 'present': return { label: 'Already present', tone: 'good' };
+    case 'missing': return step.owner === 'user' ? { label: 'Needs you', tone: 'bad' } : { label: 'Missing', tone: 'neutral' };
+    case 'blocked': return { label: 'Blocked', tone: 'bad' };
+    case 'unknown': return { label: 'Not checked', tone: 'neutral' };
+  }
+}
+
+export function ownerLabel(owner: InstallStep['owner']) {
+  return owner === 'app' ? 'App-managed' : 'You do this';
+}
+
+export function outcomeBadge(outcome: InstallPlan['outcome']): { label: string; tone: Tone } {
+  switch (outcome) {
+    case 'environment_unverified': return { label: 'Found, not verified', tone: 'neutral' };
+    case 'app_steps_pending': return { label: 'Install pending', tone: 'neutral' };
+    case 'user_action_needed': return { label: 'Needs you first', tone: 'bad' };
+    case 'unsupported': return { label: 'Unsupported platform', tone: 'neutral' };
+  }
 }

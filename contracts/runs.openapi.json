@@ -592,6 +592,43 @@
         "title": "DatasetVersionRef",
         "type": "object"
       },
+      "DownloadEstimate": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "none",
+              "lock_estimate",
+              "unknown"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "required": [
+          "kind",
+          "size_bytes",
+          "detail"
+        ],
+        "title": "DownloadEstimate",
+        "type": "object"
+      },
       "EvalAdapterModel": {
         "additionalProperties": false,
         "description": "The identity and lineage read from the exact adapter manifest at submission.",
@@ -2110,6 +2147,210 @@
           "reasons"
         ],
         "title": "IncomparableEval",
+        "type": "object"
+      },
+      "InstallPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "apply_available": {
+            "const": false,
+            "title": "Apply Available",
+            "type": "boolean"
+          },
+          "download": {
+            "$ref": "#/components/schemas/DownloadEstimate"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "manual_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Command"
+          },
+          "notice": {
+            "title": "Notice",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "environment_unverified",
+              "app_steps_pending",
+              "user_action_needed",
+              "unsupported"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "read_only": {
+            "const": true,
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/InstallScope"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/InstallStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "read_only",
+          "apply_available",
+          "outcome",
+          "headline",
+          "notice",
+          "scope",
+          "download",
+          "steps",
+          "manual_command"
+        ],
+        "title": "InstallPlan",
+        "type": "object"
+      },
+      "InstallScope": {
+        "additionalProperties": false,
+        "properties": {
+          "shared_by_uv": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared By Uv",
+            "type": "array"
+          },
+          "untouched": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Untouched",
+            "type": "array"
+          },
+          "writes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Writes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "writes",
+          "shared_by_uv",
+          "untouched"
+        ],
+        "title": "InstallScope",
+        "type": "object"
+      },
+      "InstallStep": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "download": {
+            "$ref": "#/components/schemas/DownloadEstimate"
+          },
+          "evidence": {
+            "enum": [
+              "observed",
+              "not_checked"
+            ],
+            "title": "Evidence",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "platform",
+              "nvidia_driver",
+              "build_tools",
+              "host_other",
+              "uv",
+              "runtime_files",
+              "storage",
+              "managed_python",
+              "runtime_env",
+              "download_cache"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "owner": {
+            "enum": [
+              "app",
+              "user"
+            ],
+            "title": "Owner",
+            "type": "string"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requires",
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "present",
+              "missing",
+              "blocked",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "owner",
+          "state",
+          "evidence",
+          "detail",
+          "location",
+          "requires",
+          "command",
+          "download"
+        ],
+        "title": "InstallStep",
         "type": "object"
       },
       "IssueRow": {
@@ -4414,6 +4655,38 @@
           }
         },
         "summary": "Test Compute Gpu",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
+    "/api/compute/install-plan": {
+      "get": {
+        "description": "A read-only preview of the runtime install. It changes nothing and there is no route that applies it.",
+        "operationId": "getComputeInstallPlan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Compute Install Plan",
         "tags": [
           "compute"
         ]

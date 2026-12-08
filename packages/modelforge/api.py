@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
+from .compute_install_plan import install_plan_router
 from .compute_inventory import ComputeInventoryService, compute_router
 from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
@@ -50,6 +51,7 @@ def create_app(
     if compute is not None:
         app.state.compute = compute
         app.include_router(compute_router)
+        app.include_router(install_plan_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports

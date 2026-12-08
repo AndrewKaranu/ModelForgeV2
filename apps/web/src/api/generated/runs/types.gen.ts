@@ -356,6 +356,24 @@ export type DatasetVersionRef = {
 };
 
 /**
+ * DownloadEstimate
+ */
+export type DownloadEstimate = {
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Kind
+     */
+    kind: 'none' | 'lock_estimate' | 'unknown';
+    /**
+     * Size Bytes
+     */
+    size_bytes: number | null;
+};
+
+/**
  * EvalAdapterModel
  *
  * The identity and lineage read from the exact adapter manifest at submission.
@@ -1136,6 +1154,103 @@ export type IncomparableEval = {
      * Reasons
      */
     reasons: Array<string>;
+};
+
+/**
+ * InstallPlan
+ */
+export type InstallPlan = {
+    /**
+     * Apply Available
+     */
+    apply_available: false;
+    download: DownloadEstimate;
+    /**
+     * Headline
+     */
+    headline: string;
+    /**
+     * Manual Command
+     */
+    manual_command: string | null;
+    /**
+     * Notice
+     */
+    notice: string;
+    /**
+     * Outcome
+     */
+    outcome: 'environment_unverified' | 'app_steps_pending' | 'user_action_needed' | 'unsupported';
+    /**
+     * Read Only
+     */
+    read_only: true;
+    scope: InstallScope;
+    /**
+     * Steps
+     */
+    steps: Array<InstallStep>;
+};
+
+/**
+ * InstallScope
+ */
+export type InstallScope = {
+    /**
+     * Shared By Uv
+     */
+    shared_by_uv: Array<string>;
+    /**
+     * Untouched
+     */
+    untouched: Array<string>;
+    /**
+     * Writes
+     */
+    writes: Array<string>;
+};
+
+/**
+ * InstallStep
+ */
+export type InstallStep = {
+    /**
+     * Command
+     */
+    command: string | null;
+    /**
+     * Detail
+     */
+    detail: string;
+    download: DownloadEstimate;
+    /**
+     * Evidence
+     */
+    evidence: 'observed' | 'not_checked';
+    /**
+     * Id
+     */
+    id: 'platform' | 'nvidia_driver' | 'build_tools' | 'host_other' | 'uv' | 'runtime_files' | 'storage' | 'managed_python' | 'runtime_env' | 'download_cache';
+    /**
+     * Location
+     */
+    location: string | null;
+    /**
+     * Owner
+     */
+    owner: 'app' | 'user';
+    /**
+     * Requires
+     */
+    requires: Array<string>;
+    /**
+     * State
+     */
+    state: 'present' | 'missing' | 'blocked' | 'unknown';
+    /**
+     * Title
+     */
+    title: string;
 };
 
 /**
@@ -2347,6 +2462,31 @@ export type TestComputeGpuResponses = {
 };
 
 export type TestComputeGpuResponse = TestComputeGpuResponses[keyof TestComputeGpuResponses];
+
+export type GetComputeInstallPlanData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/install-plan';
+};
+
+export type GetComputeInstallPlanErrors = {
+    /**
+     * Service Unavailable
+     */
+    503: ComputeApiError;
+};
+
+export type GetComputeInstallPlanError = GetComputeInstallPlanErrors[keyof GetComputeInstallPlanErrors];
+
+export type GetComputeInstallPlanResponses = {
+    /**
+     * Successful Response
+     */
+    200: InstallPlan;
+};
+
+export type GetComputeInstallPlanResponse = GetComputeInstallPlanResponses[keyof GetComputeInstallPlanResponses];
 
 export type GetComputeInventoryData = {
     body?: never;

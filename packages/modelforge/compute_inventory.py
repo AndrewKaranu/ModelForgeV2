@@ -677,8 +677,10 @@ class ComputeInventoryService:
         recheck_interval: float = RECHECK_SECONDS, clock: Callable[[], float] = time.monotonic,
         gpu_detect: Callable[[], tuple[GpuDetectionStatus, tuple[GpuDevice, ...]]] | None = None,
         gpu_test: Callable[[Path | None], tuple[GpuTestStatus, str | None]] | None = None,
-        gpu_test_python: Path | None = None,
+        gpu_test_python: Path | None = None, runtime_facts: Callable[[], Any] | None = None,
     ):
+        # Reads the runtime folder for the install preview. None means the real, read-only reader.
+        self.runtime_facts = runtime_facts
         self._data_dir, self._training, self._probe = data_dir, training, probe
         self._gpu_detect = gpu_detect or (detect_gpus if probe is None else (lambda: ("not_found", ())))
         self._gpu_test, self._gpu_test_python = gpu_test or run_gpu_test, gpu_test_python

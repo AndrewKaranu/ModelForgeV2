@@ -21,6 +21,8 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
   const env = {
     XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '',
     MODELFORGE_TEST_TRAINING: training ? '1' : '0', MODELFORGE_TEST_RECHECK_SECONDS: String(recheckSeconds),
+    // A fixed amount of free space, so the real disk can't decide the install preview's outcome.
+    MODELFORGE_TEST_FREE_GIB: '100',
   };
   const app = ['--app-dir', join(root, 'tests'), 'compute_controller:create'];
   const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
@@ -43,7 +45,10 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
   const gpus = (...devices) => writeFile(join(control, 'gpus.json'), JSON.stringify({ status: devices.length ? 'detected' : 'not_found', gpus: devices }));
   const gpuTest = script => writeFile(join(control, 'gputest.json'), JSON.stringify(script));
   const gpuTests = async () => (await readFile(join(control, 'gputests.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
-  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests };
+  // What the install preview finds in the runtime folder. Nothing real is read, and nothing is ever installed.
+  const facts = value => writeFile(join(control, 'facts.json'), JSON.stringify(value));
+  const plans = async () => (await readFile(join(control, 'plans.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
+  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests, facts, plans };
 }
 
 test('Settings shows what can be done next, and rechecking follows a changed machine', async t => {
@@ -319,4 +324,159 @@ test('another site cannot start a GPU test', async t => {
     assert.ok(attempt.error || attempt.status === 403 || attempt.type === 'opaque', JSON.stringify(attempt));
   }
   assert.equal(await gpuTests(), 0, 'The GPU test must not run for another site');
+});
+
+const step = (page, id) => page.locator(`[data-step=${id}]`);
+
+test('the install preview shows what is missing, its size and scope, and only reads', async t => {
+  const { open, folder, errors, plans } = await start(t);
+  const page = await open();
+  // Every request the page makes is recorded from here on, including the ones after the first load.
+  const writes = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/') && request.method() !== 'GET') writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  });
+  await page.reload();
+  const plan = page.locator('[data-testid=install-plan]');
+  await plan.waitFor();
+  assert.equal(await plan.getAttribute('data-outcome'), 'app_steps_pending');
+  assert.match(await page.locator('[data-testid=plan-readonly]').innerText(), /Read-only[\s\S]*installs nothing, downloads nothing and runs no command/);
+
+  // Already present, missing, and not checked are told apart, and the OS steps are the user's own.
+  for (const id of ['platform', 'nvidia_driver', 'build_tools', 'uv', 'runtime_files', 'storage']) {
+    assert.equal(await step(page, id).getAttribute('data-state'), 'present', id);
+    assert.equal(await step(page, id).getAttribute('data-owner'), 'user', id);
+  }
+  assert.match(await step(page, 'uv').innerText(), /Already present/);
+  for (const id of ['managed_python', 'runtime_env']) {
+    assert.equal(await step(page, id).getAttribute('data-state'), 'missing', id);
+    assert.equal(await step(page, id).getAttribute('data-owner'), 'app', id);
+    assert.match(await step(page, id).innerText(), /App-managed|Missing/);
+  }
+  assert.equal(await step(page, 'download_cache').getAttribute('data-state'), 'unknown');
+  assert.match(await step(page, 'download_cache').innerText(), /Not checked/);
+
+  // The size is a labeled lockfile estimate that says what it leaves out, and what can't be known says unknown.
+  assert.equal(await page.locator('[data-testid=plan-download]').innerText(), 'Lockfile package estimate: about 5.0 GiB');
+  assert.match(await plan.innerText(), /leaves out Python, anything built from source, base models and uv.s cache/);
+  assert.doesNotMatch(await plan.innerText(), /Up to 5|ceiling/);
+  assert.match(await step(page, 'managed_python').locator('[data-testid=step-download]').innerText(), /Unknown/);
+  assert.match(await step(page, 'download_cache').locator('[data-testid=step-download]').innerText(), /Unknown/);
+
+  // The exact scope: one folder the app owns, and what is shared or left alone.
+  assert.equal(await page.locator('[data-testid=plan-writes] code').allInnerTexts().then(items => items.join()), 'runtimes/unsloth/.venv');
+  const scope = await page.locator('[data-testid=plan-scope]').innerText();
+  assert.match(scope, /Shared, owned by uv: uv.s own managed Python folder/);
+  assert.match(scope, /Not touched: Your ModelForge data folder/);
+  assert.match(scope, /Not touched: System packages, the NVIDIA driver/);
+
+  // The user runs the install. The page offers no way to apply it, and it made no write.
+  assert.match(await plan.locator('pre code').innerText(), /uv sync --locked/);
+  assert.match(await plan.innerText(), /no Apply button/);
+  assert.equal(await plan.getByRole('button').count(), 0);
+  assert.equal(await page.getByRole('button', { name: /apply|install/i }).count(), 0);
+  assert.deepEqual(writes, []);
+
+  const text = await page.locator('body').innerText();
+  for (const secret of [folder, '/private/', '/Users/', '/home/']) assert.ok(!text.includes(secret), secret);
+  assert.ok(await plans() >= 1);
+  assert.deepEqual(errors, []);
+});
+
+test('an environment that exists is found but not verified, and a different Python is blocked, never repaired', async t => {
+  const { open, facts, errors } = await start(t);
+  await facts({ env_python_present: true, env_python_version: '3.12.8', package_estimate: 5 * 2 ** 30 });
+  const page = await open();
+  const plan = page.locator('[data-testid=install-plan]');
+  await plan.waitFor();
+  assert.equal(await plan.getAttribute('data-outcome'), 'environment_unverified');
+  assert.match(await plan.innerText(), /Found, not verified/);
+  assert.equal(await step(page, 'managed_python').getAttribute('data-state'), 'unknown');
+  assert.equal(await step(page, 'runtime_env').getAttribute('data-state'), 'unknown');
+  assert.match(await step(page, 'runtime_env').innerText(), /weren.t compared with the lock[\s\S]*isn.t verified/);
+  assert.doesNotMatch(await step(page, 'runtime_env').innerText(), /Already present/);
+  assert.doesNotMatch(await step(page, 'managed_python').innerText(), /Already present|Download: None/);
+  assert.doesNotMatch(await plan.innerText(), /Nothing to install|up to date/i);
+  assert.equal(await page.locator('[data-testid=plan-download]').innerText(), 'Unknown');
+  assert.equal(await plan.locator('pre').count(), 0);
+
+  await facts({ env_python_present: true, env_python_version: '3.11.9' });
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await page.locator('[data-testid=install-plan][data-outcome=user_action_needed]').waitFor();
+  assert.equal(await step(page, 'managed_python').getAttribute('data-state'), 'blocked');
+  assert.equal(await step(page, 'runtime_env').getAttribute('data-state'), 'blocked');
+  assert.match(await step(page, 'managed_python').innerText(), /Python 3\.11\.9[\s\S]*never deletes or recreates/);
+  assert.equal(await page.locator('[data-testid=plan-download]').innerText(), 'Unknown');
+  assert.equal(await plan.getByRole('button').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('OS steps that need the user are separate from the app’s own, and an unsupported platform installs nothing', async t => {
+  const { open, host, facts, errors } = await start(t);
+  await host(['compiler_missing']);
+  await facts({ uv_found: false });
+  const page = await open();
+  const plan = page.locator('[data-testid=install-plan]');
+  await plan.waitFor();
+  assert.equal(await plan.getAttribute('data-outcome'), 'user_action_needed');
+  assert.equal(await step(page, 'build_tools').getAttribute('data-state'), 'missing');
+  assert.match(await step(page, 'build_tools').innerText(), /Needs you/);
+  assert.match(await step(page, 'build_tools').locator('code').innerText(), /sudo apt-get install -y build-essential/);
+  assert.equal(await step(page, 'uv').getAttribute('data-state'), 'missing');
+  assert.match(await step(page, 'uv').innerText(), /docs\.astral\.sh[\s\S]*ModelForge doesn.t install it/);
+  assert.match(await page.locator('[data-testid=plan-headline]').innerText(), /2 steps need you: .*C compiler.*uv/);
+  // The app's steps are still described, so the user sees the whole plan. They say what they need first.
+  assert.equal(await step(page, 'runtime_env').getAttribute('data-state'), 'missing');
+  assert.match(await step(page, 'runtime_env').innerText(), /Needs: platform, uv, runtime_files, storage/);
+  assert.match(await plan.innerText(), /The app doesn.t run it/);
+
+  await host(['driver_unavailable']);
+  await facts({ uv_found: true });
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await page.locator('[data-step=nvidia_driver][data-state=missing]').waitFor();
+  assert.match(await step(page, 'nvidia_driver').innerText(), /Needs you/);
+  assert.match(await step(page, 'nvidia_driver').innerText(), /This can block training[\s\S]*doesn.t necessarily block every package install/);
+
+  await host(['unsupported_platform']);
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await page.locator('[data-testid=install-plan][data-outcome=unsupported]').waitFor();
+  assert.equal(await step(page, 'platform').getAttribute('data-state'), 'blocked');
+  for (const id of ['managed_python', 'runtime_env']) assert.equal(await step(page, id).getAttribute('data-state'), 'blocked', id);
+  assert.equal(await page.locator('[data-testid=plan-download]').innerText(), 'None');
+  assert.equal(await plan.locator('pre').count(), 0);
+  assert.equal(await plan.getByRole('button').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a failed preview refresh shows the failure and clears the older plan instead of leaving it as if current', async t => {
+  const { open, facts } = await start(t);
+  const page = await open();
+  const plan = page.locator('[data-testid=install-plan]');
+  await plan.waitFor();
+  await facts({ fail: true });
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await page.locator('[data-testid=install-plan-error]').waitFor();
+  assert.equal(await plan.count(), 0);
+  assert.equal(await page.locator('[data-step]').count(), 0);
+  // The inventory itself is still shown, since only the preview failed.
+  assert.ok(await page.locator('[data-testid=training]').count() > 0);
+  // Fixing the cause and rechecking brings a fresh plan back.
+  await facts({});
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await plan.waitFor();
+  assert.equal(await page.locator('[data-testid=install-plan-error]').count(), 0);
+});
+
+test('no other site or script can apply a plan, because the controller has no such route', async t => {
+  const { open, origin } = await start(t);
+  const page = await open();
+  await page.locator('[data-testid=install-plan]').waitFor();
+  const schema = await (await page.request.get(`${origin}/openapi.json`)).json();
+  const paths = Object.entries(schema.paths).filter(([path]) => /install|apply/i.test(path));
+  assert.deepEqual(paths.map(([path, methods]) => [path, Object.keys(methods)]), [['/api/compute/install-plan', ['get']]]);
+  // A write to the preview's route, or a guessed apply route, is refused or doesn't exist. Nothing is created.
+  for (const [method, path] of [['post', '/api/compute/install-plan'], ['post', '/api/compute/install'], ['put', '/api/compute/install-plan']]) {
+    const response = await page.request.fetch(`${origin}${path}`, { method, data: { command: 'touch /tmp/should-not-exist' } });
+    assert.ok([403, 404, 405].includes(response.status()), `${method} ${path} gave ${response.status()}`);
+  }
 });
