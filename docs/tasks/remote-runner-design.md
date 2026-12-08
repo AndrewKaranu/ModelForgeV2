@@ -1,6 +1,6 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. The #71 host interface and coordinator foundation are in Part C.
+Status: Design draft for review. Parts C and D record the #71 coordinator foundation and SSH client.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -11,7 +11,7 @@ Base commit: `4d927e2`
 Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
 Write scope: this file only.
 
-**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Part C** records the scope and decisions for the first implementation.
+**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C and D** record the implementation slices.
 
 ---
 
@@ -44,7 +44,7 @@ These are the places where the local assumptions would be wrong over a network.
 
 **Transport (proposed): one-shot SSH exec of a forced-command agent.**
 
-- Each host operation is one short `ssh` invocation of `modelforge-agent <op>`. It sends JSON, plus an input stream for uploads, and returns JSON, plus an output stream for downloads.
+- Each host operation is one short `ssh` invocation of `modelforge-agent`. The JSON request names the operation. Future file transfers can also carry an input or output stream.
 - The agent is a thin wrapper that calls a real `LocalAttemptHost` rooted at a private directory on the remote machine. So the remote semantics are the local semantics, already exercised by the existing tests.
 - Every call is independent and all state is in the remote attempt folder. Reconnecting is therefore just the next call. There is no session to resume.
 - The controller sends one batched `status(attempt_id, after, output_offset)` per tick (probe, journal messages after the cursor, heartbeat, output chunk) so polling at 0.5 s doesn't cost five handshakes. Connection reuse (`ControlPersist`) is an optional optimization, not a requirement.
@@ -56,7 +56,7 @@ These are the places where the local assumptions would be wrong over a network.
 | Claim | Proposed mechanism |
 |---|---|
 | **Authenticated:** this controller may use the host | A dedicated key pair, restricted in the remote `authorized_keys` to a forced command (`command="modelforge-agent",restrict`): no shell, no forwarding. |
-| **Verified identity:** the host is the one the user paired | The SSH host-key fingerprint is shown to the user at pairing and pinned in a controller-owned `known_hosts` with `StrictHostKeyChecking=yes`. The agent also keeps a random `host_id` created at first init and returns it on every response. The controller pins that too. A reimaged WSL distro keeps its name but gets a new `host_id`, so it's refused. |
+| **Verified identity:** the host is the one the user paired | The paired SSH host key is the root of trust. Pairing shows its fingerprint to the user and pins the key in a controller-owned `known_hosts` with `StrictHostKeyChecking=yes`. The agent's `host_id` serves only as a misrouting check once the dispatcher loads an independently stored ID, refuses mismatched requests before dispatch, and returns the stored ID. |
 | **Capable:** the runtime can train | Not identity. It comes from the existing preflight and `RuntimeFingerprint` pinned in `ValuesPinned`. |
 
 The controller never forwards its agent, tokens or environment. The worker environment stays the existing allowlist (`worker_environment()`), now built on the remote side. Provider and Hugging Face credentials never enter a spec.
@@ -136,7 +136,7 @@ Cases to cover first:
 2. Lost ack on `launch` and on `prepare`: retried, one supervisor, one `STARTED`.
 3. Upload truncated or mismatched hash is refused. A partial draft is removed.
 4. A pull with a bad hash is refused and never published. Path traversal and link names are refused.
-5. Changed `host_id` refuses every operation.
+5. The dispatcher refuses every request whose `host_id` differs from its stored ID. The controller rejects responses carrying a different ID.
 6. Reconnect resumes from `journal_position` with no duplicate events.
 7. Cancel during an outage delivers the stop after reconnect, with grace timing starting at the first ack, and the attempt releases only after `exited`.
 8. A restart mid-attempt reconciles against the host recorded for that attempt.
@@ -203,3 +203,15 @@ Andrew chose SSH as the first remote worker path and Runpod lifecycle as follow-
 
 - `supports(kind)` reports configured capabilities. `probe` returns `unknown` when the attempt's process state cannot be observed. The coordinator leaves that attempt alone until it has a confirmed observation. A lost release recheck also keeps the attempt unreleased and the queue blocked.
 - The injected-host tests cover lost launch response, journal cursor recovery, cancellation while unreachable, and exit confirmation. The coordinator still takes its stop timestamp after `request_stop` returns. Verify ambiguous stop acknowledgments and escalation timing when the SSH adapter is built.
+
+## Part D. #71 configured SSH client and framing
+
+`SshWorkerTransport` issues `probe` and `request_stop` against an explicitly configured host, user, port, private key, host-key pin file, and agent host ID. It runs `/usr/bin/ssh` on POSIX with the fixed remote command `modelforge-agent`. The paired SSH host key is the root of trust. The controller-owned `known_hosts` file must contain only that key for the configured destination, using `[host]:port` for a nondefault port. SSH uses strict host-key checking and the explicitly configured client key. The client disables SSH configuration loading, inherited credentials and environment, forwarding, and multiplexing. The server is expected to enforce the forced command in its key policy.
+
+- A call sends one frame on stdin and reads one frame on stdout. Each frame starts with a four-byte unsigned big-endian length and contains a UTF-8 JSON object of at most 4,096 bytes. Stdin closes after the request and the response must end at EOF with a zero SSH exit status.
+- Requests carry `version` (integer `1`), `operation`, `host_id`, `attempt_id`, and `fence`. `host_id` serves only as a misrouting check once the dispatcher compares it with its independently stored ID and refuses a mismatch before dispatch. The dispatcher must also refuse a mismatch with the stored attempt fence. On success it returns its stored `host_id` and echoes the other envelope fields. `probe` adds `state` (`not_started`, `running`, `orphaned`, or `exited`). `request_stop` adds `acknowledged` (JSON `true` after the stop is recorded).
+- The transport raises `SshWorkerError` subclasses for unavailable SSH, deadline expiry, invalid responses, and an agent host ID mismatch. The deadline spans request I/O, response I/O, and child exit. On abort the client kills and reaps its local SSH subprocess. A timeout means the controller received no verified acknowledgment. The worker may already have received and acted on the request. The future `AttemptHost` adapter maps an unverified probe to `unknown` and lets stop failures raise, so reconciliation can retry the same idempotent stop and start the grace period after a verified acknowledgment.
+
+The client tests use a fake SSH executable and scripted frames. An offline test also runs `ssh -G` with the actual transport arguments when `/usr/bin/ssh` is available. It checks that OpenSSH parses both paths with spaces and reports the intended trust, authentication, and forwarding settings.
+
+The next slice covers a fixed two-operation dispatcher against a temporary `LocalAttemptHost` and live loopback verification of the forced command and `restrict` policy. Verify that host ID and fence checks run before dispatch and that repeating a stop after a lost acknowledgment is safe. Then exercise stop acknowledgment timing through the #77 coordinator seam.
