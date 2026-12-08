@@ -1,4 +1,4 @@
-"""One-shot SSH calls to a paired worker's forced-command agent."""
+"""Verify and call a pinned worker's forced-command agent over one-shot SSH."""
 
 import ipaddress
 import json
@@ -11,6 +11,7 @@ import subprocess
 import time
 from contextlib import suppress
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal, cast
 
@@ -25,7 +26,8 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 ObservedState = Literal["not_started", "running", "orphaned", "exited"]
-_Operation = Literal["probe", "request_stop"]
+WorkerCapability = Literal["probe", "request_stop"]
+_CAPABILITIES: tuple[WorkerCapability, ...] = ("probe", "request_stop")
 
 
 class SshWorkerError(ConnectionError):
@@ -41,11 +43,18 @@ class SshTimedOut(SshWorkerError):
 
 
 class SshProtocolError(SshWorkerError):
-    """The agent's response did not match the requested operation."""
+    """The agent's response is malformed or incompatible."""
 
 
 class SshIdentityError(SshWorkerError):
     """The responding agent did not have the configured routing ID."""
+
+
+def _installed_version() -> str:
+    installed = version("modelforge")
+    if not isinstance(installed, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}", installed):
+        raise ValueError("Invalid installed ModelForge version")
+    return installed
 
 
 def _valid_host(host: str) -> bool:
@@ -85,6 +94,20 @@ class SshWorkerConfig:
                 raise ValueError("SSH key paths must be absolute and contain no SSH configuration syntax")
 
 
+@dataclass(frozen=True)
+class VerifiedSshWorkerProfile:
+    """In-memory evidence from a successful handshake for this SSH configuration."""
+
+    config: SshWorkerConfig
+    protocol_version: int
+    agent_version: str
+    capabilities: tuple[WorkerCapability, ...]
+
+    @property
+    def host_id(self) -> str:
+        return self.config.host_id
+
+
 class SshWorkerTransport:
     def __init__(self, config: SshWorkerConfig) -> None:
         self._config = config
@@ -94,34 +117,50 @@ class SshWorkerTransport:
         """The agent ID configured for this host-key pin."""
         return self._config.host_id
 
+    def verify_profile(self) -> VerifiedSshWorkerProfile:
+        """Verify the configured host and agent in one read-only SSH call."""
+        try:
+            expected_version = _installed_version()
+        except (OSError, PackageNotFoundError, ValueError):
+            raise SshUnavailable("Could not determine the local ModelForge version") from None
+        request = {"version": _VERSION, "operation": "handshake", "host_id": self.host_id}
+        response = self._call(request, {"agent_version", "capabilities"})
+        if response["agent_version"] != expected_version:
+            raise SshProtocolError("SSH worker agent version did not match the local ModelForge version")
+        if response["capabilities"] != list(_CAPABILITIES):
+            raise SshProtocolError("SSH worker returned an invalid capability list")
+        return VerifiedSshWorkerProfile(self._config, _VERSION, expected_version, _CAPABILITIES)
+
     def probe(self, attempt_id: str, *, fence: str) -> ObservedState:
-        state = self._call("probe", attempt_id, fence, "state")
+        state = self._attempt_call("probe", attempt_id, fence, "state")
         if state not in ("not_started", "running", "orphaned", "exited"):
             raise SshProtocolError("SSH worker returned an invalid process state")
         return cast(ObservedState, state)
 
     def request_stop(self, attempt_id: str, *, fence: str) -> None:
         """Return after the agent acknowledges durable receipt of the stop request."""
-        if self._call("request_stop", attempt_id, fence, "acknowledged") is not True:
+        if self._attempt_call("request_stop", attempt_id, fence, "acknowledged") is not True:
             raise SshProtocolError("SSH worker did not acknowledge the stop request")
 
-    def _call(self, operation: _Operation, attempt_id: str, fence: str, result: str) -> object:
+    def _attempt_call(self, operation: WorkerCapability, attempt_id: str, fence: str, result: str) -> object:
         if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
             raise ValueError("Invalid SSH worker attempt ID or fence")
-        request = {
+        request: dict[str, object] = {
             "version": _VERSION, "operation": operation, "host_id": self.host_id,
             "attempt_id": attempt_id, "fence": fence,
         }
+        return self._call(request, {result})[result]
+
+    def _call(self, request: dict[str, object], results: set[str]) -> dict[str, object]:
         frame = _exchange(self._argv(), _encode(request), self._config.timeout)
         response = _decode(frame)
-        if response.keys() != request.keys() | {result} or type(response["version"]) is not int:
+        if response.keys() != request.keys() | results or type(response["version"]) is not int:
             raise SshProtocolError("SSH worker returned an invalid response envelope")
-        if response.pop("host_id") != request.pop("host_id"):
+        if response["host_id"] != request["host_id"]:
             raise SshIdentityError("SSH worker agent identity did not match the pin")
-        value = response.pop(result)
-        if response != request:
+        if any(response[name] != value for name, value in request.items()):
             raise SshProtocolError("SSH worker response did not match the request")
-        return value
+        return response
 
     def _argv(self) -> list[str]:
         config = self._config

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from unittest import TestCase, skipUnless
@@ -31,6 +32,7 @@ ATTEMPT_ID = "attempt-1"
 FENCE = "fence-1"
 REQUEST = {"version": 1, "operation": "probe", "host_id": HOST_ID, "attempt_id": ATTEMPT_ID, "fence": FENCE}
 STOP_REQUEST = REQUEST | {"operation": "request_stop"}
+HANDSHAKE = {"version": 1, "operation": "handshake", "host_id": HOST_ID}
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE_FILE = ROOT / "runtimes/unsloth/recipes/llama-3.2-1b-instruct-qlora.json"
 
@@ -77,6 +79,52 @@ class SshAgentTests(ScratchCase):
             self.assertEqual(self.serve(packet, scratch_root), (1, b""))
         probe.assert_not_called()
         stop.assert_not_called()
+
+    def test_handshake_reports_installed_version_and_operations_without_touching_scratch(self):
+        absent = self.root / "absent"
+        expected = HANDSHAKE | {"agent_version": version("modelforge"), "capabilities": ["probe", "request_stop"]}
+        transport = SshWorkerTransport(SshWorkerConfig(
+            host="worker.example", user="test", host_id=HOST_ID,
+            known_hosts=self.root / "known_hosts", identity_file=self.root / "client",
+        ))
+
+        def exchange(argv, packet, timeout):
+            self.assertEqual(packet, encoded(HANDSHAKE))
+            status, response = self.serve(packet, absent)
+            self.assertEqual((status, response), (0, encoded(expected)))
+            return response
+
+        with (
+            patch("modelforge.ssh_worker._exchange", side_effect=exchange),
+            patch("modelforge.ssh_agent._checked_attempt") as lookup,
+            patch("modelforge.ssh_agent._record_stop") as stop,
+        ):
+            profile = transport.verify_profile()
+        self.assertEqual(profile.host_id, HOST_ID)
+        self.assertEqual(profile.agent_version, expected["agent_version"])
+        self.assertEqual(profile.capabilities, ("probe", "request_stop"))
+        lookup.assert_not_called()
+        stop.assert_not_called()
+        self.assertFalse(absent.exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_handshake_refuses_wrong_identity_and_extra_fields_before_reading_metadata(self):
+        good = encoded(HANDSHAKE)
+        malformed = [good[:-1], good + good, frame(good[4:-1] + b', "host_id": "scratch-agent"}')]
+        malformed.extend(encoded(HANDSHAKE | fields) for fields in (
+            {"host_id": "different"}, {"host_id": None}, {"version": True}, {"version": 2},
+            {"fence": FENCE}, {"attempt_id": ATTEMPT_ID}, {"command": "probe"},
+        ))
+        malformed.append(encoded({"version": 1, "operation": "handshake"}))
+        with patch("modelforge.ssh_agent._installed_version") as installed:
+            for packet in malformed:
+                with self.subTest(packet=packet):
+                    self.assert_refused(packet)
+        installed.assert_not_called()
+
+    def test_handshake_refuses_when_agent_version_is_unavailable(self):
+        with patch("modelforge.ssh_agent._installed_version", side_effect=PackageNotFoundError("modelforge")):
+            self.assert_refused(encoded(HANDSHAKE))
 
     def test_exact_frame_and_envelope_before_dispatch(self):
         good = encoded(STOP_REQUEST)
@@ -383,6 +431,28 @@ class LoopbackSshAgentTests(ScratchCase):
 
     def raw_ssh(self, argv):
         return subprocess.run(argv, input=encoded(STOP_REQUEST), env=self.env, capture_output=True, timeout=8)
+
+    def test_handshake_requires_pinned_host_key_and_configured_agent_id(self):
+        wrong_pin = SshWorkerTransport(replace(self.config, known_hosts=self.wrong_pins))
+        with self.assertRaises(SshUnavailable):
+            wrong_pin.verify_profile()
+        self.assertFalse(self.calls.exists())
+
+        wrong_identity = SshWorkerTransport(replace(self.config, host_id="different"))
+        with self.assertRaises(SshUnavailable):
+            wrong_identity.verify_profile()
+        self.assertEqual(self.calls.read_text(), "called\n")
+
+        before = self.config.known_hosts.read_bytes()
+        profile = SshWorkerTransport(self.config).verify_profile()
+        self.assertIs(profile.config, self.config)
+        self.assertEqual(profile.host_id, HOST_ID)
+        self.assertEqual(profile.protocol_version, 1)
+        self.assertEqual(profile.agent_version, version("modelforge"))
+        self.assertEqual(profile.capabilities, ("probe", "request_stop"))
+        self.assertEqual(self.calls.read_text(), "called\n" * 2)
+        self.assertEqual(self.config.known_hosts.read_bytes(), before)
+        self.assertFalse(self.marker.exists())
 
     def test_pin_refusal_forced_command_and_duplicate_stop(self):
         wrong_pin = SshWorkerTransport(replace(self.config, known_hosts=self.wrong_pins))

@@ -8,6 +8,7 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import replace
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -20,6 +21,7 @@ from modelforge.ssh_worker import (
     SshUnavailable,
     SshWorkerConfig,
     SshWorkerTransport,
+    _exchange,
 )
 
 
@@ -132,6 +134,7 @@ class SshWorkerTests(TestCase):
         self.transport = SshWorkerTransport(self.config)
         self.envelope = {"version": 1, "operation": "probe", "host_id": "paired-host",
                          "attempt_id": "attempt-1", "fence": "fence-1"}
+        self.handshake = {"version": 1, "operation": "handshake", "host_id": "paired-host"}
 
     def script(self, response=b"", **overrides):
         config = {
@@ -145,6 +148,10 @@ class SshWorkerTests(TestCase):
 
     def stop_response(self, ack=True, **fields):
         return frame(json.dumps(self.envelope | {"operation": "request_stop", "acknowledged": ack} | fields).encode())
+
+    def handshake_response(self, **fields):
+        response = self.handshake | {"agent_version": version("modelforge"), "capabilities": ["probe", "request_stop"]}
+        return frame(json.dumps(response | fields).encode())
 
     def probe(self):
         return self.transport.probe("attempt-1", fence="fence-1")
@@ -193,6 +200,62 @@ class SshWorkerTests(TestCase):
         self.script(self.response())
         self.assertEqual(self.probe(), "running")
         self.assertEqual(self.capture()["argv"][-3:], ["--", "2001:db8::1", "modelforge-agent"])
+
+    def test_handshake_accepts_one_verified_profile_for_the_configured_worker(self):
+        self.script(self.handshake_response())
+        with patch("modelforge.ssh_worker._exchange", wraps=_exchange) as exchange:
+            profile = self.transport.verify_profile()
+        exchange.assert_called_once()
+        self.assertIs(profile.config, self.config)
+        self.assertEqual(profile.host_id, self.config.host_id)
+        self.assertEqual(profile.protocol_version, 1)
+        self.assertEqual(profile.agent_version, version("modelforge"))
+        self.assertEqual(profile.capabilities, ("probe", "request_stop"))
+        self.assertEqual(self.capture()["request"], self.handshake)
+        self.assertEqual(self.capture()["trailing"], "")
+        self.assertEqual(self.capture()["argv"], self.transport._argv()[1:])
+        self.assert_reaped()
+
+    def test_handshake_refuses_incompatible_or_malformed_responses(self):
+        good = self.handshake_response()
+        cases = {
+            "missing fields": frame(json.dumps(self.handshake).encode()),
+            "truncated": good[:-1], "extra frame": good * 2,
+            "duplicate field": frame(good[4:-1] + b', "capabilities": []}'),
+            "boolean protocol": self.handshake_response(version=True),
+            "future protocol": self.handshake_response(version=2),
+            "wrong operation": self.handshake_response(operation="probe"),
+            "incompatible version": self.handshake_response(agent_version="99.0"),
+            "invalid version": self.handshake_response(agent_version=1),
+            "missing capability": self.handshake_response(capabilities=["probe"]),
+            "unknown capability": self.handshake_response(capabilities=["probe", "request_stop", "launch"]),
+            "duplicate capability": self.handshake_response(capabilities=["probe", "probe"]),
+            "invalid capabilities": self.handshake_response(capabilities="probe"),
+            "extra field": self.handshake_response(attempt_id="attempt-1"),
+        }
+        for case, response in cases.items():
+            with self.subTest(case=case):
+                self.script(response)
+                with self.assertRaises(SshProtocolError):
+                    self.transport.verify_profile()
+        self.script(self.handshake_response(host_id="different-host"))
+        with self.assertRaises(SshIdentityError):
+            self.transport.verify_profile()
+        self.assert_reaped()
+
+    def test_handshake_refuses_ssh_failure_even_after_a_valid_frame(self):
+        for response in (b"", self.handshake_response()):
+            with self.subTest(response=response):
+                self.script(response, exit_code=1)
+                with self.assertRaises(SshUnavailable):
+                    self.transport.verify_profile()
+                self.assert_reaped()
+
+    def test_handshake_requires_local_package_version_before_connecting(self):
+        with patch("modelforge.ssh_worker.version", side_effect=PackageNotFoundError("modelforge")):
+            with self.assertRaisesRegex(SshUnavailable, "local ModelForge version"):
+                self.transport.verify_profile()
+        self.assertFalse((self.root / "pid").exists())
 
     def test_unsafe_configuration_and_attempt_tokens_are_rejected_before_spawn(self):
         bad_config = (
@@ -272,17 +335,18 @@ class SshWorkerTests(TestCase):
     def test_deadline_covers_stalled_response_and_exit_after_apparent_ack(self):
         self.transport = SshWorkerTransport(replace(self.config, timeout=0.75))
         cases = (
-            ("probe", self.probe, b"", False),
-            ("request_stop", self.stop, self.stop_response(), True),
+            (self.envelope, self.probe, b"", False),
+            (self.envelope | {"operation": "request_stop"}, self.stop, self.stop_response(), True),
+            (self.handshake, self.transport.verify_profile, self.handshake_response(), True),
         )
-        for operation, call, response, close_stdout in cases:
-            with self.subTest(operation=operation):
+        for request, call, response, close_stdout in cases:
+            with self.subTest(operation=request["operation"]):
                 self.script(response, stall=True, close_stdout=close_stdout)
                 start = time.monotonic()
                 with self.assertRaises(SshTimedOut):
                     call()
                 self.assertLess(time.monotonic() - start, 3)
-                self.assertEqual(self.capture()["request"], self.envelope | {"operation": operation})
+                self.assertEqual(self.capture()["request"], request)
                 self.assert_reaped()
 
     def test_oversized_stdout_kills_and_reaps_the_process(self):

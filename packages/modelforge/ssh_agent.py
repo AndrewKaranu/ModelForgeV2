@@ -1,4 +1,4 @@
-"""Serve one probe or stop frame from a configured OpenSSH forced command."""
+"""Serve one handshake, probe, or stop frame from an OpenSSH forced command."""
 
 import argparse
 import json
@@ -7,20 +7,22 @@ import selectors
 import stat
 import sys
 import time
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import BinaryIO
 
 from .local_attempt_host import LocalAttemptHost
 from .ssh_worker import (
-    _AGENT, _FRAME_LENGTH, _MAX_PAYLOAD, _TOKEN, _VERSION, SshProtocolError,
-    _decode, _encode, _unique_fields,
+    _AGENT, _CAPABILITIES, _FRAME_LENGTH, _MAX_PAYLOAD, _TOKEN, _VERSION, SshProtocolError,
+    _decode, _encode, _installed_version, _unique_fields,
 )
 from .worker_protocol import (
     ATTEMPT_LOCK, ATTEMPT_SPEC, SPEC, STARTED, STOP, SUPERVISOR_LOCK,
     UnsafeFileError, open_worker_file, sync_directory,
 )
 
-_REQUEST_FIELDS = {"version", "operation", "host_id", "attempt_id", "fence"}
+_REQUEST_FIELDS = {"version", "operation", "host_id"}
+_ATTEMPT_FIELDS = {"attempt_id", "fence"}
 _STDIN_TIMEOUT = 5.0
 _MAX_SPEC_BYTES = 1024 * 1024
 
@@ -57,16 +59,21 @@ def _read_frame(source: int) -> bytes:
 
 def _read_request(source: int, host_id: str) -> dict[str, object]:
     request = _decode(_read_frame(source))
-    if request.keys() != _REQUEST_FIELDS or type(request["version"]) is not int or request["version"] != _VERSION:
-        raise ValueError("Invalid request envelope")
-    if request["operation"] not in ("probe", "request_stop"):
+    operation = request.get("operation")
+    if operation == "handshake":
+        fields = _REQUEST_FIELDS
+    elif operation in _CAPABILITIES:
+        fields = _REQUEST_FIELDS | _ATTEMPT_FIELDS
+    else:
         raise ValueError("Unsupported operation")
-    for name in ("host_id", "attempt_id", "fence"):
+    if request.keys() != fields or type(request["version"]) is not int or request["version"] != _VERSION:
+        raise ValueError("Invalid request envelope")
+    if request["host_id"] != host_id:
+        raise ValueError("Wrong agent ID")
+    for name in fields & _ATTEMPT_FIELDS:
         token = request[name]
         if not isinstance(token, str) or not _TOKEN.fullmatch(token):
             raise ValueError("Invalid request token")
-    if request["host_id"] != host_id:
-        raise ValueError("Wrong agent ID")
     return request
 
 
@@ -137,18 +144,24 @@ def serve_request(source: int, destination: BinaryIO, *, host_id: str, scratch_r
         if not _TOKEN.fullmatch(host_id):
             raise ValueError("Invalid configured agent ID")
         request = _read_request(source, host_id)
-        attempt_id, fence = request["attempt_id"], request["fence"]
-        assert isinstance(attempt_id, str) and isinstance(fence, str)
-        folder = _checked_attempt(scratch_root, attempt_id, fence)
-        if request["operation"] == "probe":
-            for name in (STARTED, ATTEMPT_LOCK, SUPERVISOR_LOCK):
-                _check_control_file(folder / name)
-            result = {"state": LocalAttemptHost(scratch_root).probe(attempt_id)}
+        operation = request["operation"]
+        if operation == "handshake":
+            result = {"agent_version": _installed_version(), "capabilities": list(_CAPABILITIES)}
         else:
-            _record_stop(folder)
-            result = {"acknowledged": True}
+            attempt_id, fence = request["attempt_id"], request["fence"]
+            assert isinstance(attempt_id, str) and isinstance(fence, str)
+            folder = _checked_attempt(scratch_root, attempt_id, fence)
+            if operation == "probe":
+                for name in (STARTED, ATTEMPT_LOCK, SUPERVISOR_LOCK):
+                    _check_control_file(folder / name)
+                result = {"state": LocalAttemptHost(scratch_root).probe(attempt_id)}
+            elif operation == "request_stop":
+                _record_stop(folder)
+                result = {"acknowledged": True}
+            else:
+                raise ValueError("Unsupported attempt operation")
         response = _encode(request | {"host_id": host_id} | result)
-    except (OSError, RecursionError, SshProtocolError, UnsafeFileError, ValueError):
+    except (OSError, PackageNotFoundError, RecursionError, SshProtocolError, UnsafeFileError, ValueError):
         return 1
     try:
         destination.write(response)
