@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -479,4 +479,136 @@ test('no other site or script can apply a plan, because the controller has no su
     const response = await page.request.fetch(`${origin}${path}`, { method, data: { command: 'touch /tmp/should-not-exist' } });
     assert.ok([403, 404, 405].includes(response.status()), `${method} ${path} gave ${response.status()}`);
   }
+});
+
+/** Scratch profiles only. They live in the test's own data folder, and no host named in them is ever contacted. */
+async function profiles(folder, entries) {
+  const store = join(folder, 'data', 'ssh-workers');
+  await mkdir(store, { recursive: true, mode: 0o700 });
+  await chmod(join(folder, 'data'), 0o700);
+  await chmod(store, 0o700);
+  for (const [name, content] of Object.entries(entries)) {
+    const path = join(store, name);
+    await writeFile(path, typeof content === 'string' ? content : JSON.stringify(content), { mode: 0o600 });
+    await chmod(path, 0o600);
+  }
+  return store;
+}
+
+const scratchKey = 'AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f';
+const scratchProfile = (id, overrides = {}) => ({
+  schema_version: 1, host_id: id, host: 'scratch-host.invalid', port: 2222, user: 'scratch-user',
+  host_key_pin: `[scratch-host.invalid]:2222 ssh-ed25519 ${scratchKey}\n`, identity_file: '/scratch/private-key', timeout: 5,
+  protocol_version: 1, agent_version: '1.2.3', capabilities: ['probe', 'request_stop'], ...overrides,
+});
+
+const PRIVATE = ['scratch-host.invalid', 'scratch-user', scratchKey, '/scratch/private-key', '2222'];
+const savedState = state => `[data-testid=saved-workers][data-state=${state}]`;
+
+test('Saved SSH workers: nothing saved says so, and the panel offers no actions', async t => {
+  const { open, errors } = await start(t);
+  const page = await open();
+  await page.locator(savedState('empty')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-summary]').innerText(), /No SSH workers are saved/);
+  assert.match(await page.locator('[data-testid=saved-workers-notice]').innerText(), /Nothing here connects/);
+  assert.equal(await page.locator('[data-testid=saved-workers]').locator('button, a, input, select').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('Saved SSH workers: a listed worker shows only public facts, and loading connects to nothing', async t => {
+  const { open, folder, errors, context } = await start(t);
+  await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a'), 'scratch-b.json': scratchProfile('scratch-b', { agent_version: '2.0.0' }) });
+  const requests = [];
+  context.on('request', request => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-summary]').innerText(), /2 saved SSH workers/);
+  const row = page.locator('[data-worker=scratch-a]');
+  assert.match(await row.innerText(), /Saved, not connected/);
+  assert.match(await row.innerText(), /agent 1\.2\.3/);
+  assert.match(await row.innerText(), /Check an attempt, Ask an attempt to stop/);
+  assert.match(await page.locator('[data-worker=scratch-b]').innerText(), /agent 2\.0\.0/);
+  assert.equal(await page.locator('[data-testid=saved-workers]').locator('button, a, input, select').count(), 0);
+  const text = await page.locator('body').innerText();
+  for (const secret of [...PRIVATE, folder]) assert.ok(!text.includes(secret), secret);
+  assert.ok(!/scratch-host|scratch-pin|private-key/.test(await page.content()));
+  // The page asked for the list with a GET, and no write went to that route.
+  const listed = requests.filter(line => line.includes('/api/compute/ssh-workers'));
+  assert.deepEqual(listed, ['GET /api/compute/ssh-workers']);
+  assert.deepEqual(errors, []);
+});
+
+test('Saved SSH workers: invalid entries are counted and never shown', async t => {
+  const { open, folder, errors } = await start(t);
+  await profiles(folder, {
+    'good.json': scratchProfile('good'),
+    'broken.json': '{not json',
+    'wrong-name.json': scratchProfile('someone-else'),
+    'extra-field.json': scratchProfile('extra-field', { password: 'scratch-secret' }),
+  });
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-summary]').innerText(), /1 saved SSH worker\./);
+  assert.match(await page.locator('[data-testid=saved-workers-invalid]').innerText(), /3 saved entries are not a valid worker profile and are ignored/);
+  assert.equal(await page.locator('[data-testid=saved-workers-list] li').count(), 1);
+  const text = await page.locator('body').innerText();
+  for (const hidden of ['broken', 'wrong-name', 'extra-field', 'someone-else', 'scratch-secret', ...PRIVATE]) assert.ok(!text.includes(hidden), hidden);
+  assert.deepEqual(errors, []);
+});
+
+test('Saved SSH workers: only invalid entries still reads as listed, with no workers', async t => {
+  const { open, folder } = await start(t);
+  await profiles(folder, { 'broken.json': '[]' });
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-summary]').innerText(), /none is a valid worker profile/);
+  assert.match(await page.locator('[data-testid=saved-workers-invalid]').innerText(), /1 saved entry is not a valid worker profile and is ignored/);
+  assert.equal(await page.locator('[data-testid=saved-workers-list]').count(), 0);
+});
+
+test('Saved SSH workers: a folder with too many entries says the list may be incomplete', async t => {
+  const { open, folder } = await start(t);
+  const entries = {};
+  for (let index = 0; index < 70; index += 1) {
+    const id = `w${String(index).padStart(2, '0')}`;
+    entries[`${id}.json`] = scratchProfile(id);
+  }
+  await profiles(folder, entries);
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-truncated]').innerText(), /may be incomplete/);
+  assert.equal(await page.locator('[data-testid=saved-workers-list] li').count(), 64);
+});
+
+test('Saved SSH workers: an unsafe folder is unavailable, and the rest of the page still works', async t => {
+  const { open, folder, errors } = await start(t);
+  const store = await profiles(folder, { 'good.json': scratchProfile('good') });
+  await chmod(store, 0o755);
+  const page = await open();
+  await page.locator(savedState('unavailable')).waitFor();
+  assert.match(await page.locator('[data-testid=saved-workers-summary]').innerText(), /could not be read safely/);
+  assert.equal(await page.locator('[data-testid=saved-workers-list]').count(), 0);
+  assert.equal(await page.locator('[data-testid=training]').getAttribute('data-state'), 'runtime_missing');
+  assert.deepEqual(errors, []);
+});
+
+test('Saved SSH workers: a failed request shows an error with Retry, without hiding the rest of the page', async t => {
+  const { open, folder, errors } = await start(t);
+  await profiles(folder, { 'good.json': scratchProfile('good') });
+  const page = await open('#/data');
+  let fail = true;
+  await page.route('**/api/compute/ssh-workers', route => (fail
+    ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'inventory_unavailable', message: 'The saved workers couldn’t be read. Try again.' }) })
+    : route.continue()));
+  await page.getByRole('link', { name: 'Compute & Storage' }).click();
+  const error = page.locator('[data-testid=saved-workers-error]');
+  await error.waitFor();
+  assert.match(await error.innerText(), /saved workers couldn’t be read/);
+  assert.equal(await page.locator(savedState('error')).count(), 1);
+  assert.equal(await page.locator('[data-testid=training]').getAttribute('data-state'), 'runtime_missing');
+  fail = false;
+  await error.getByRole('button', { name: 'Retry' }).click();
+  await page.locator(savedState('listed')).waitFor();
+  assert.equal(await page.locator('[data-testid=saved-workers-error]').count(), 0);
+  assert.deepEqual(errors.filter(message => !/503/.test(message)), []);
 });

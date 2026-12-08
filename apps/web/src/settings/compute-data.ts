@@ -1,5 +1,5 @@
-import { getComputeInstallPlan, getComputeInventory, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
-import type { ComputeCheck, ComputeInventory, DownloadEstimate, GpuTestResult, InstallPlan, InstallStep } from '../api/generated/runs';
+import { getComputeInstallPlan, getComputeInventory, listSshWorkers, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
+import type { ComputeCheck, ComputeInventory, DownloadEstimate, GpuTestResult, InstallPlan, InstallStep, SshWorkerList } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { errorCode, requestError } from '../requests';
 import type { Tone } from '../runs/run-ui';
@@ -160,5 +160,62 @@ export function outcomeBadge(outcome: InstallPlan['outcome']): { label: string; 
     case 'app_steps_pending': return { label: 'Install pending', tone: 'neutral' };
     case 'user_action_needed': return { label: 'Needs you first', tone: 'bad' };
     case 'unsupported': return { label: 'Unsupported platform', tone: 'neutral' };
+  }
+}
+
+/** What the page keeps of one saved worker. Nothing else from a reply is read, so an extra field can't reach the page. */
+export type SavedWorker = { workerId: string; protocolVersion: number; agentVersion: string; capabilities: string[] };
+
+export type SavedWorkers = {
+  state: SshWorkerList['state'];
+  workers: SavedWorker[];
+  invalidCount: number;
+  truncated: boolean;
+  notice: string;
+};
+
+/**
+ * Read the saved SSH workers. It is a GET that connects to nothing and changes nothing. A reply that doesn't say it is
+ * read-only, or that has an unknown state or a malformed entry, is refused instead of shown.
+ */
+export async function loadSavedWorkers(client: Client, signal?: AbortSignal): Promise<SavedWorkers> {
+  const result = await listSshWorkers({ client, signal });
+  const found = result.data;
+  if (!found || found.read_only !== true || !['empty', 'listed', 'unavailable'].includes(found.state)
+    || !Array.isArray(found.workers) || !Number.isInteger(found.invalid_count) || found.invalid_count < 0
+    || typeof found.truncated !== 'boolean' || typeof found.notice !== 'string'
+    || !found.workers.every(worker => worker && typeof worker.worker_id === 'string' && typeof worker.agent_version === 'string'
+      && typeof worker.protocol_version === 'number' && Array.isArray(worker.capabilities))) {
+    throw new Error(requestError(result, 'The saved workers could not be loaded.'));
+  }
+  return {
+    state: found.state,
+    workers: found.workers.map(worker => ({
+      workerId: worker.worker_id, protocolVersion: worker.protocol_version, agentVersion: worker.agent_version,
+      capabilities: worker.capabilities.map(String),
+    })),
+    invalidCount: found.invalid_count,
+    truncated: found.truncated,
+    notice: found.notice,
+  };
+}
+
+export function capabilityLabel(capability: string) {
+  switch (capability) {
+    case 'probe': return 'Check an attempt';
+    case 'request_stop': return 'Ask an attempt to stop';
+    default: return capability;
+  }
+}
+
+/** The line under the heading for each state. A listed worker is only ever "saved", never "connected" or "ready". */
+export function savedWorkersSummary(saved: SavedWorkers) {
+  switch (saved.state) {
+    case 'unavailable': return 'The saved workers folder could not be read safely, so nothing is listed.';
+    case 'empty': return 'No SSH workers are saved on this machine.';
+    case 'listed': {
+      const count = saved.workers.length;
+      return count === 0 ? 'Saved entries were found, but none is a valid worker profile.' : `${count} saved SSH worker${count === 1 ? '' : 's'}.`;
+    }
   }
 }

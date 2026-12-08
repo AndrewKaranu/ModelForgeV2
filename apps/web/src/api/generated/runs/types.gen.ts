@@ -2260,6 +2260,72 @@ export type SftSettingsRequest = {
 };
 
 /**
+ * SshWorkerList
+ */
+export type SshWorkerList = {
+    /**
+     * Invalid Count
+     *
+     * Entries that were not valid version 1 profiles. They are ignored and not shown.
+     */
+    invalid_count: number;
+    /**
+     * Notice
+     *
+     * Fixed text: these are saved results from enrollment, not a current connection or a runtime check.
+     */
+    notice: string;
+    /**
+     * Read Only
+     *
+     * Reading connects to nothing and changes nothing.
+     */
+    read_only: true;
+    /**
+     * State
+     *
+     * `empty`: no saved workers. `listed`: at least one saved entry was found, though every one can be invalid. `unavailable`: the profile folder couldn't be read safely.
+     */
+    state: 'empty' | 'listed' | 'unavailable';
+    /**
+     * Truncated
+     *
+     * True when there were more entries than the limit, so some weren't read.
+     */
+    truncated: boolean;
+    /**
+     * Workers
+     */
+    workers: Array<SshWorkerSummary>;
+};
+
+/**
+ * SshWorkerSummary
+ */
+export type SshWorkerSummary = {
+    /**
+     * Agent Version
+     */
+    agent_version: string;
+    /**
+     * Capabilities
+     *
+     * What the agent said it can do for an attempt, when it enrolled.
+     */
+    capabilities: Array<'probe' | 'request_stop'>;
+    /**
+     * Protocol Version
+     */
+    protocol_version: 1;
+    /**
+     * Worker Id
+     *
+     * The ID the operator chose at enrollment.
+     */
+    worker_id: string;
+};
+
+/**
  * StateChanged
  */
 export type StateChanged = {
@@ -2541,6 +2607,31 @@ export type RecheckComputeInventoryResponses = {
 };
 
 export type RecheckComputeInventoryResponse = RecheckComputeInventoryResponses[keyof RecheckComputeInventoryResponses];
+
+export type ListSshWorkersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/ssh-workers';
+};
+
+export type ListSshWorkersErrors = {
+    /**
+     * Service Unavailable
+     */
+    503: ComputeApiError;
+};
+
+export type ListSshWorkersError = ListSshWorkersErrors[keyof ListSshWorkersErrors];
+
+export type ListSshWorkersResponses = {
+    /**
+     * Successful Response
+     */
+    200: SshWorkerList;
+};
+
+export type ListSshWorkersResponse = ListSshWorkersResponses[keyof ListSshWorkersResponses];
 
 export type CompareEvaluationsData = {
     body?: never;

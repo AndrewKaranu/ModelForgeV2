@@ -697,6 +697,10 @@ class ComputeInventoryService:
         self._probing = _Flight(self._run_probe, self._probed)
         self._measuring = _Flight(self._measure_free_bytes)
 
+    @property
+    def data_dir(self) -> Path:
+        return self._data_dir
+
     def _run_probe(self) -> tuple[tuple[WorkerIssue, ...], tuple[GpuDetectionStatus, tuple[GpuDevice, ...]]]:
         issues = tuple((self._probe or probe_host)(compile_timeout=COMPILE_SECONDS))
         # A platform that can't train has nothing to list, and nvidia-smi there would only confuse.
