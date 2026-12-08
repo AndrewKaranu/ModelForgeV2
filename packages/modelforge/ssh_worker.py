@@ -89,6 +89,11 @@ class SshWorkerTransport:
     def __init__(self, config: SshWorkerConfig) -> None:
         self._config = config
 
+    @property
+    def host_id(self) -> str:
+        """The agent ID configured for this host-key pin."""
+        return self._config.host_id
+
     def probe(self, attempt_id: str, *, fence: str) -> ObservedState:
         state = self._call("probe", attempt_id, fence, "state")
         if state not in ("not_started", "running", "orphaned", "exited"):
@@ -104,7 +109,7 @@ class SshWorkerTransport:
         if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
             raise ValueError("Invalid SSH worker attempt ID or fence")
         request = {
-            "version": _VERSION, "operation": operation, "host_id": self._config.host_id,
+            "version": _VERSION, "operation": operation, "host_id": self.host_id,
             "attempt_id": attempt_id, "fence": fence,
         }
         frame = _exchange(self._argv(), _encode(request), self._config.timeout)

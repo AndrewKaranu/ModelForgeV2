@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
-from .attempt_host import AttemptHost, JournalError, ProcessState, SpecChangedError
+from .attempt_host import AttemptHost, AttemptJournal, JournalError, ProcessState, SpecChangedError
 from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
@@ -27,8 +27,9 @@ from .dataset_store import DatasetStore
 from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_evaluation
 from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
-from .local_attempt_host import input_files
+from .local_attempt_host import LocalAttemptHost, input_files
 from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
+from .ssh_attempt_observer import SshAttemptObserver
 from .sft_preflight import check_row_support
 from .training_contracts import (
     ConfigIssue,
@@ -147,9 +148,14 @@ class SftCoordinator:
     def __init__(
         self, ledger: JobLedger, datasets: DatasetStore, host: AttemptHost | None,
         recipes: Mapping[str, ModelRecipe] | None = None,
+        *, observers: Mapping[str, SshAttemptObserver] | None = None,
     ):
-        """Without a host or recipes, training can't start. Existing attempts need only the host."""
+        """Inject remote observers by attempt ID. Only the launch host can start work."""
         self.ledger, self.datasets, self.host = ledger, datasets, host
+        self._observers = dict(observers or {})
+        launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
+        if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
+            raise ValueError("SSH observers must have a different worker ID from local and launch hosts")
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
         self._wake = asyncio.Event()
@@ -334,10 +340,17 @@ class SftCoordinator:
                 _LOGGER.warning("Could not delete an unused checkpoint (%s)", type(error).__name__)
 
     def _manage(self, attempt: TrainingAttempt) -> None:
+        if observer := self._observers.get(attempt.attempt_id):
+            if observer.matches(attempt):
+                self._manage_observed(attempt, observer)
+            return
         if self.host is None:
             return
         if not attempt.launched:
             self._start(attempt)
+            return
+        if attempt.worker_id != self.host.worker_id:
+            # Local launches have always saved their worker ID with the launch timestamp.
             return
         # Check for processes before reading the journal. If they've all exited, it's complete.
         state = self.host.probe(attempt.attempt_id)
@@ -354,6 +367,42 @@ class SftCoordinator:
                 return
             problem = _DISCONNECTED
         self._finish(attempt, state, problem if active else None)
+
+    def _manage_observed(self, attempt: TrainingAttempt, observer: SshAttemptObserver) -> None:
+        state = observer.probe()
+        if state == "unknown":
+            return
+        journal = observer.journal
+        problem = None
+        journal_unavailable = journal is None
+        if attempt.active and journal is not None:
+            try:
+                problem = self._save_messages(attempt, journal)
+            except ConnectionError as error:
+                journal_unavailable = True
+                _LOGGER.warning("Could not read a remote attempt journal (%s)", type(error).__name__)
+        active = self._is_active(attempt)
+        if active and problem is None:
+            if journal_unavailable or state in ("running", "not_started"):
+                return
+            problem = _DISCONNECTED
+
+        attempt_id = attempt.attempt_id
+        if state == "exited":
+            # The agent has checked the fence, the one-time start record, and both locks.
+            # A stop receipt is unnecessary once the attempt can no longer run.
+            if active and problem is not None:
+                self._record(attempt, problem)
+            self._release(attempt_id)
+            return
+
+        if attempt_id not in self._stop_requested:
+            try:
+                observer.request_stop()
+            except ConnectionError as error:
+                _LOGGER.warning("Could not stop a remote attempt (%s)", type(error).__name__)
+                return
+            self._stop_requested[attempt_id] = time.monotonic()
 
     def _is_active(self, attempt: TrainingAttempt) -> bool:
         run = self.ledger.get(attempt.run_id)
@@ -375,9 +424,12 @@ class SftCoordinator:
             return
         if error is not None:
             self._record(attempt, error)
-        self.ledger.mark_released(attempt_id)
+        self._release(attempt_id)
         self.host.discard_files(attempt_id)
         self._clean_checkpoints()
+
+    def _release(self, attempt_id: str) -> None:
+        self.ledger.mark_released(attempt_id)
         for saved in (self._launches, self._launched_at, self._stop_requested, self._contacts):
             saved.pop(attempt_id, None)
 
@@ -482,19 +534,26 @@ class SftCoordinator:
 
     # ==================== Reading ====================
 
-    def _save_messages(self, attempt: TrainingAttempt) -> RunError | None:
+    def _save_messages(
+        self, attempt: TrainingAttempt, remote_journal: AttemptJournal | None = None,
+    ) -> RunError | None:
         """Save new journal messages. Returns an error if the attempt can't continue.
 
         Storage errors aren't caught, so the same message is tried again on the next tick.
         """
+        journal = self.host if remote_journal is None else remote_journal
+        assert journal is not None
         try:
-            for message in self.host.read_messages(attempt.attempt_id, attempt.journal_position):
-                report = self._collect(attempt, message)
+            for message in journal.read_messages(attempt.attempt_id, attempt.journal_position):
+                if (message.attempt_id, message.fence) != (attempt.attempt_id, attempt.fence):
+                    raise JournalError("A journal message belongs to a different attempt")
+                report = self._collect(attempt, journal, message)
                 if isinstance(message.body, EvaluationSaved):
                     self.ledger.apply(attempt, message, eval_report=report)
                 else:
                     self.ledger.apply(attempt, message)
-                self._discard_collected(attempt, message)
+                if remote_journal is None:
+                    self._discard_collected(attempt, message)
         except JournalError:
             return _INVALID_JOURNAL
         except CheckpointError as problem:
@@ -509,33 +568,33 @@ class SftCoordinator:
             return _DAMAGED if error.code == "artifact_invalid" else _INVALID_JOURNAL
         return None
 
-    def _collect(self, attempt: TrainingAttempt, message: WorkerMessage) -> ArtifactRef | None:
+    def _collect(self, attempt: TrainingAttempt, journal: AttemptJournal, message: WorkerMessage) -> ArtifactRef | None:
         """Copy a message's files into the artifact store and check them, before saving the message."""
         match message.body:
             case PreflightReported(report=report):
-                with self.host.open_output_file(attempt.attempt_id, report) as stream:
+                with journal.open_output_file(attempt.attempt_id, report) as stream:
                     self.ledger.artifacts.put(stream, expected=report.artifact)
             case CheckpointReported(manifest=saved):
-                with self.host.open_output_file(attempt.attempt_id, saved) as stream:
+                with journal.open_output_file(attempt.attempt_id, saved) as stream:
                     self.ledger.artifacts.put(stream, expected=saved.artifact)
                 checkpoint = self.ledger.read_checkpoint(saved.artifact, attempt.run_id, attempt.attempt_id)
                 folder = f"{CHECKPOINTS}/{checkpoint.global_step}"
                 self.checkpoints.publish(
-                    checkpoint, lambda file: self.host.open_output_file(attempt.attempt_id, file, folder),
+                    checkpoint, lambda file: journal.open_output_file(attempt.attempt_id, file, folder),
                 )
             case ModelSaved(manifest=saved):
-                with self.host.open_output_file(attempt.attempt_id, saved) as stream:
+                with journal.open_output_file(attempt.attempt_id, saved) as stream:
                     self.ledger.artifacts.put(stream, expected=saved.artifact)
                 with self.ledger.artifacts.open(saved.artifact) as stream:
                     manifest = ModelArtifactManifest.model_validate_json(stream.read())
                 for file in manifest.files:
-                    with self.host.open_output_file(attempt.attempt_id, file, MODEL) as stream:
+                    with journal.open_output_file(attempt.attempt_id, file, MODEL) as stream:
                         self.ledger.artifacts.put(stream, expected=file.artifact)
             case EvaluationSaved(output=saved):
                 if attempt.kind != "eval":
                     raise JobError("journal_invalid", "Only evaluation attempts can save evaluation output.")
                 try:
-                    with self.host.open_output_file(attempt.attempt_id, saved) as stream:
+                    with journal.open_output_file(attempt.attempt_id, saved) as stream:
                         return score_evaluation(self.ledger, self.datasets, attempt, saved, stream.read())
                 except (FileNotFoundError, ValueError):
                     raise JobError("artifact_invalid", "The evaluation output is incomplete or invalid.") from None

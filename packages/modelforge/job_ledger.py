@@ -133,6 +133,7 @@ class TrainingAttempt(AttemptOwner):
     launched: bool
     journal_position: int
     kind: RunKind = "sft"
+    worker_id: str | None = None
 
 
 _ACTIVE = frozenset({"validating", "running", "finalizing"})
@@ -646,7 +647,9 @@ class JobLedger:
         """Every attempt to manage: current ones in active runs, and any whose exit isn't confirmed."""
         with self._connection() as db:
             rows = db.execute("""
-                SELECT attempt.*, runs.kind, runs.fence, runs.state IN ('validating', 'running', 'finalizing')
+                SELECT attempt.*, runs.kind,
+                    CASE WHEN runs.attempt_id = attempt.attempt_id THEN runs.fence ELSE '' END AS fence,
+                    runs.state IN ('validating', 'running', 'finalizing')
                     AND runs.attempt_id = attempt.attempt_id AS active
                 FROM run_attempts AS attempt JOIN runs ON runs.run_id = attempt.run_id
                 WHERE runs.kind IN ('sft', 'eval') AND (
@@ -657,10 +660,9 @@ class JobLedger:
                 ORDER BY attempt.rowid
             """).fetchall()
         return tuple(TrainingAttempt(
-            # An old attempt doesn't get its run's new fence.
-            run_id=row["run_id"], attempt_id=row["attempt_id"], fence=row["fence"] if row["active"] else "",
+            run_id=row["run_id"], attempt_id=row["attempt_id"], fence=row["fence"],
             active=bool(row["active"]), launched=row["launched_at"] is not None,
-            journal_position=row["journal_position"], kind=row["kind"],
+            journal_position=row["journal_position"], kind=row["kind"], worker_id=row["worker_id"],
         ) for row in rows)
 
     def claim_training(self, *, include_eval: bool = True, include_sft: bool = True) -> bool:

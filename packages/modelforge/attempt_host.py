@@ -33,7 +33,19 @@ class OutputChunk:
     at_end: bool
 
 
-class AttemptHost(Protocol):
+class AttemptJournal(Protocol):
+    """Read an attempt's journal and the files named by its messages."""
+
+    def read_messages(self, attempt_id: str, after: int) -> Iterator[WorkerMessage]:
+        """Yield messages after the saved cursor. Raise ConnectionError on transport failure."""
+        ...
+
+    def open_output_file(self, attempt_id: str, file: ArtifactFile, folder: str = "") -> BinaryIO:
+        """Open a named artifact. Raise ConnectionError if its transport fails."""
+        ...
+
+
+class AttemptHost(AttemptJournal, Protocol):
     """Operate attempts on one verified worker.
 
     Network implementations must bound every call and map unconfirmed process
@@ -77,10 +89,6 @@ class AttemptHost(Protocol):
     def kill(self, attempt_id: str) -> None: ...
 
     def last_contact(self, attempt_id: str) -> datetime | None: ...
-
-    def read_messages(self, attempt_id: str, after: int) -> Iterator[WorkerMessage]: ...
-
-    def open_output_file(self, attempt_id: str, file: ArtifactFile, folder: str = "") -> BinaryIO: ...
 
     def read_output(self, attempt_id: str, offset: int, *, final: bool) -> OutputChunk: ...
 

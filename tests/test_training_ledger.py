@@ -382,7 +382,7 @@ class JournalTests(TestCase):
         cancel(self.ledger, self.run_id, self.attempt.attempt_id)
         self.assertFalse(self.ledger.claim_training())
         (leftover,) = self.ledger.training_attempts()
-        self.assertEqual((leftover.active, leftover.fence), (False, ""))
+        self.assertEqual((leftover.active, leftover.fence, leftover.worker_id), (False, self.attempt.fence, "local"))
         self.ledger.mark_released(self.attempt.attempt_id)
         released = self.ledger.attempt(self.run_id, self.attempt.attempt_id).released_at
         self.ledger.mark_released(self.attempt.attempt_id)
