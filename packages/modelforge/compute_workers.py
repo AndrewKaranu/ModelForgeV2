@@ -91,6 +91,12 @@ class _Record(_Contract):
     agent_version: StrictStr
     capabilities: list[Capability]
 
+    def summary(self) -> SshWorkerSummary:
+        return SshWorkerSummary(
+            worker_id=self.host_id, protocol_version=self.protocol_version, agent_version=self.agent_version,
+            capabilities=tuple(self.capabilities),
+        )
+
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     found = dict(pairs)
@@ -116,7 +122,7 @@ def _valid_pin(record: _Record) -> bool:
                 or (key_type.startswith(b"ecdsa-") and fields[1] != key_type.removeprefix(b"ecdsa-sha2-")))
 
 
-def _summary(name: str, raw: bytes) -> SshWorkerSummary | None:
+def _parse_profile(name: str, raw: bytes) -> _Record | None:
     try:
         record = _Record.model_validate(json.loads(raw, object_pairs_hook=_no_duplicates))
     except (ValueError, ValidationError, RecursionError):
@@ -128,10 +134,12 @@ def _summary(name: str, raw: bytes) -> SshWorkerSummary | None:
             or not _valid_host(record.host) or not _USER.fullmatch(record.user) or not _IDENTITY.fullmatch(record.identity_file)
             or not _valid_pin(record)):
         return None
-    return SshWorkerSummary(
-        worker_id=record.host_id, protocol_version=record.protocol_version, agent_version=record.agent_version,
-        capabilities=tuple(record.capabilities),
-    )
+    return record
+
+
+def _summary(name: str, raw: bytes) -> SshWorkerSummary | None:
+    record = _parse_profile(name, raw)
+    return record.summary() if record is not None else None
 
 
 def _read_profile(store: int, name: str) -> bytes | None:
