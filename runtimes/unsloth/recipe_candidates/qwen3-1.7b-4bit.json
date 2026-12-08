@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "recipe_id": "qwen3-1.7b-4bit",
+  "recipe_version": 1,
+  "status": "unverified",
+  "display_name": "Qwen3 1.7B, 4-bit",
+  "base_model": {
+    "repo_id": "unsloth/Qwen3-1.7B-unsloth-bnb-4bit",
+    "revision": "a972f4304f86a0a705d35b378d7a7675d58063a7"
+  },
+  "tokenizer_revision": "a972f4304f86a0a705d35b378d7a7675d58063a7",
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "allowed_quantization": [
+    "4bit"
+  ]
+}
