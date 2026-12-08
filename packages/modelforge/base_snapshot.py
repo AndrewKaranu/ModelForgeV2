@@ -27,8 +27,10 @@ class BaseModelUnavailableError(RuntimeError):
 
 
 def _hub_snapshot(**arguments) -> str:
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import constants, snapshot_download
 
+    if constants.HF_HUB_OFFLINE:
+        arguments["local_files_only"] = True
     return snapshot_download(**arguments)
 
 

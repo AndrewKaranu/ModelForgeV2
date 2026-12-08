@@ -597,6 +597,21 @@ class VerificationTests(WorkerTestCase):
 class StageUnitTests(TestCase):
     """Small rules that don't need a whole run. The stand-in libraries are loaded in this process."""
 
+    def test_regex_lora_targets_require_every_expected_attachment_and_no_extras(self):
+        names = ("layers.0.q_proj", "layers.1.q_proj", "layers.0.k_proj", "layers.1.k_proj", "layers.0.v_proj")
+        model = SimpleNamespace(named_modules=lambda: [
+            (name, SimpleNamespace(lora_A={"default": object()} if name in attached else {})) for name in names
+        ])
+        attached: set[str] = set(names[:-1])
+        requested = ("q_proj", "k_proj")
+        observed = self.stage._observed_lora_targets
+        self.assertEqual(observed(model, "scoped regex", requested), ["k_proj", "q_proj"])
+        attached.remove(names[0])
+        self.assertEqual(observed(model, "scoped regex", requested), [])
+        attached.update((names[0], names[-1]))
+        self.assertEqual(observed(model, "scoped regex", requested), [])
+        self.assertEqual(observed(model, {"q_proj", "k_proj"}, requested), ["k_proj", "q_proj"])
+
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.snapshot = make_snapshot(self.folder)
