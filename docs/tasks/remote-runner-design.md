@@ -1,6 +1,6 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. Parts C–G record the #71 implementation slices.
+Status: Design draft for review. Parts C–H record the #71 implementation slices.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -11,7 +11,7 @@ Base commit: `4d927e2`
 Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
 Write scope: this file only.
 
-**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C–G** record the implementation slices.
+**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C–H** record the implementation slices.
 
 ---
 
@@ -264,4 +264,26 @@ The SSH suite in Part E covers the profile exchange and its failure cases. To ru
 MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s tests -p test_ssh_agent.py -k LoopbackSshAgentTests.test_handshake_requires_pinned_host_key_and_configured_agent_id -v
 ```
 
-The smallest enrollment follow-up is a local operator command that accepts a preverified host-key pin and expected agent ID, calls `verify_profile()`, and atomically saves one private profile on success.
+## Part H. #71 operator enrollment
+
+From the controller, enroll a worker after independently verifying its SSH host key and obtaining the expected ID from the worker's forced-command configuration. Use a dedicated client identity authorized for that command.
+
+```sh
+uv run --locked modelforge worker enroll \
+  --host worker.example --port 2222 --user trainer --host-id worker-1 \
+  --known-hosts /absolute/path/to/preverified-known-hosts \
+  --identity-file /absolute/path/to/client-key \
+  --data-dir /absolute/path/to/controller-data
+```
+
+The pin file must contain one literal destination and one plain Ed25519, RSA, or ECDSA public key in OpenSSH `known_hosts` format. Use the lowercase hostname or address for port 22 and `[host]:port` for other ports. The client key and pin file must be owned by the calling account, and the client key must be private. Supply canonical, symlink-free paths on a local POSIX filesystem. The data directory's parent must already exist, and the data directory defaults to `MODELFORGE_DATA_DIR` and then `~/.modelforge`.
+
+The command uses a private copy of the preverified pin to make one bounded, read-only `handshake` call. When SSH and the agent checks succeed, it publishes a versioned JSON profile under `ssh-workers/<lowercase-worker-id>.json` inside the data directory. The original ID keeps its case on the wire. `local` is reserved. The profile directory uses mode `0700`, and the profile uses mode `0600`. The record contains the verified public pin, the local client-key path, and the handshake evidence. Any existing entry for the same ID causes a nonzero exit, including a concurrent enrollment race. A handshake failure creates no profile. If an I/O failure interrupts publication, a retry either enrolls or reports that a complete profile already exists.
+
+The opt-in test uses the disposable loopback server from Part E.
+
+```sh
+MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s tests -p test_ssh_agent.py -k test_enrollment_publishes -v
+```
+
+The next UI seam is a controller-side profile reader that presents the worker ID, endpoint, and saved handshake evidence in Compute & Storage. Keep the client-key reference in the controller. A future operator-initiated recheck can use the saved pin to refresh connection status. Runtime and GPU readiness need their own evidence.

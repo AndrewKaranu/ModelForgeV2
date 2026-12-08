@@ -1,4 +1,4 @@
-"""The `modelforge check` and `modelforge start` commands.
+"""Operator commands for the local workbench and SSH worker enrollment.
 
 `check` reports what stops the controller or training from working, and how to fix each problem.
 It never imports torch, creates folders, or opens the data directory. `start` runs the same checks,
@@ -25,6 +25,8 @@ from pydantic import ValidationError
 from .api import build_local_app
 from .compute_inventory import COMFORTABLE_TRAINING_BYTES, GIB, MIN_FREE_BYTES
 from .sft_jobs import load_training_setup
+from .ssh_enrollment import EnrollmentError, enroll_ssh_worker
+from .ssh_worker import SshIdentityError, SshProtocolError, SshTimedOut, SshWorkerConfig, SshWorkerError
 from .training_contracts import ModelRecipe
 from .worker_preflight import STAGE_FILE, _runtime_id, check_host
 
@@ -87,9 +89,9 @@ def _port(text: str) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="modelforge", description="Check and start the local ModelForge workbench.",
+        prog="modelforge", description="Check and start the local ModelForge workbench or enroll an SSH worker.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker}")
     summaries = {
         "check": "Report what is missing and how to fix it. Changes nothing.",
         "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
@@ -108,12 +110,29 @@ def _parser() -> argparse.ArgumentParser:
             help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
                  "Without one, only CPU test runs work.",
         )
+    worker = commands.add_parser("worker", help="Manage SSH worker enrollment.")
+    worker_commands = worker.add_subparsers(required=True)
+    enroll = worker_commands.add_parser("enroll", help="Verify and save a pre-pinned SSH worker.", allow_abbrev=False)
+    enroll.add_argument("--host", required=True, help="SSH hostname, IPv4 address, or unbracketed IPv6 address.")
+    enroll.add_argument("--port", default="22", help="SSH port. Default: 22.")
+    enroll.add_argument("--user", required=True, help="SSH login name.")
+    enroll.add_argument("--host-id", required=True, help="Expected ID from the worker's agent configuration.")
+    enroll.add_argument("--known-hosts", required=True, metavar="FILE",
+                        help="Absolute path to a file containing one preverified known_hosts entry.")
+    enroll.add_argument("--identity-file", required=True, metavar="FILE",
+                        help="Absolute path to the dedicated, private SSH client key.")
+    enroll.add_argument("--data-dir", metavar="DIR",
+                        help="Profile store root. Default: MODELFORGE_DATA_DIR, then ~/.modelforge.")
     return parser
 
 
-def _settings(options: argparse.Namespace, environ: Mapping[str, str]) -> Settings:
-    data = options.data_dir or environ.get("MODELFORGE_DATA_DIR")
+def _data_directory(option: str | None, environ: Mapping[str, str]) -> Path:
+    data = option or environ.get("MODELFORGE_DATA_DIR")
     data_dir = Path(data).expanduser() if data else Path.home() / ".modelforge"
+    return data_dir.absolute()
+
+
+def _settings(options: argparse.Namespace, environ: Mapping[str, str]) -> Settings:
     if options.runtime:
         runtime, source = Path(options.runtime), "--runtime"
     elif environ.get("MODELFORGE_SFT_RUNTIME"):
@@ -127,10 +146,45 @@ def _settings(options: argparse.Namespace, environ: Mapping[str, str]) -> Settin
     else:
         web_dist = None
     return Settings(
-        port=options.port, data_dir=data_dir.absolute(),
+        port=options.port, data_dir=_data_directory(options.data_dir, environ),
         runtime=Path(os.path.abspath(runtime.expanduser())) if runtime else None,
         runtime_source=source, web_dist=web_dist,
     )
+
+
+def _enroll(options: argparse.Namespace, environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
+    try:
+        try:
+            port = int(options.port)
+        except ValueError:
+            raise EnrollmentError("Use an SSH port number from 1 to 65535") from None
+        try:
+            config = SshWorkerConfig(
+                host=options.host, port=port, user=options.user, host_id=options.host_id,
+                known_hosts=Path(options.known_hosts), identity_file=Path(options.identity_file),
+            )
+        except ValueError as error:
+            raise EnrollmentError(str(error)) from None
+        try:
+            data_dir = _data_directory(options.data_dir, environ)
+        except (OSError, RuntimeError):
+            raise EnrollmentError("Could not determine the data directory") from None
+        enroll_ssh_worker(config, data_dir)
+    except EnrollmentError as error:
+        message = str(error)
+    except SshIdentityError:
+        message = "SSH worker agent did not match the expected ID"
+    except SshProtocolError:
+        message = "SSH worker returned an invalid or incompatible handshake"
+    except SshTimedOut:
+        message = "SSH worker verification timed out"
+    except SshWorkerError:
+        message = "SSH worker verification failed. Check the host pin, client key, and worker agent setup"
+    else:
+        print("SSH worker verified and enrolled.", file=out)
+        return 0
+    print(f"SSH enrollment failed. {message}.", file=err)
+    return 1
 
 
 # ==================== Controller checks ====================
@@ -393,11 +447,13 @@ def _serve(app: Any, *, host: str, port: int, on_ready: Callable[[], None]) -> i
 
 def main(
     argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None, stdout: TextIO | None = None,
-    serve: Callable[..., int | None] = _serve,
+    serve: Callable[..., int | None] = _serve, stderr: TextIO | None = None,
 ) -> int:
     options = _parser().parse_args(argv)
     environ = os.environ if environ is None else environ
     out = sys.stdout if stdout is None else stdout
+    if options.command == "worker":
+        return _enroll(options, environ, out, sys.stderr if stderr is None else stderr)
     settings = _settings(options, environ)
     report = diagnose(settings)
     is_start = options.command == "start"

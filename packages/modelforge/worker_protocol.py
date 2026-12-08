@@ -325,19 +325,26 @@ def sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def write_new(path: Path, content: bytes) -> None:
-    """Save a complete file that can't replace another. Raises FileExistsError if it exists."""
+def write_new(path: Path, content: bytes, *, dir_fd: int | None = None) -> None:
+    """Save a complete file without replacing one. With dir_fd, use a single name in that directory."""
+    if dir_fd is not None and (len(path.parts) != 1 or not path.name or path.name == ".."):
+        raise ValueError("A directory descriptor requires a single file name")
     draft = path.with_name(f".{path.name}.{uuid4().hex}")
-    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(descriptor, "wb") as stream:
+            if dir_fd is not None:
+                os.fchmod(stream.fileno(), 0o600)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(draft, path)
+        os.link(draft, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
     finally:
-        os.unlink(draft)
-    sync_directory(path.parent)
+        os.unlink(draft, dir_fd=dir_fd)
+    if dir_fd is None:
+        sync_directory(path.parent)
+    else:
+        os.fsync(dir_fd)
 
 
 def write_latest(path: Path, content: bytes) -> None:
