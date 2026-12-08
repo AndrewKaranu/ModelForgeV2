@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from test_ssh_worker import frame
 
+from modelforge import cli
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import try_lock
@@ -452,6 +453,31 @@ class LoopbackSshAgentTests(ScratchCase):
         self.assertEqual(profile.capabilities, ("probe", "request_stop"))
         self.assertEqual(self.calls.read_text(), "called\n" * 2)
         self.assertEqual(self.config.known_hosts.read_bytes(), before)
+        self.assertFalse(self.marker.exists())
+
+    def test_enrollment_publishes_only_after_pinned_agent_handshake(self):
+        data = self.root / "enrollment"
+
+        def enroll(pin, host_id):
+            out, error = io.StringIO(), io.StringIO()
+            code = cli.main([
+                "worker", "enroll", "--host", self.config.host, "--port", str(self.config.port),
+                "--user", self.config.user, "--host-id", host_id, "--known-hosts", str(pin),
+                "--identity-file", str(self.config.identity_file), "--data-dir", str(data),
+            ], environ={}, stdout=out, stderr=error)
+            return code, error.getvalue()
+
+        self.assertEqual(enroll(self.wrong_pins, HOST_ID)[0], 1)
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(enroll(self.config.known_hosts, "different")[0], 1)
+        self.assertEqual(self.calls.read_text(), "called\n")
+        self.assertFalse(data.exists())
+
+        self.assertEqual(enroll(self.config.known_hosts, HOST_ID), (0, ""))
+        profile = data / "ssh-workers" / f"{HOST_ID}.json"
+        self.assertEqual(json.loads(profile.read_bytes())["host_key_pin"], self.config.known_hosts.read_text())
+        self.assertEqual(enroll(self.config.known_hosts, HOST_ID)[0], 1)
+        self.assertEqual(self.calls.read_text(), "called\n" * 2)
         self.assertFalse(self.marker.exists())
 
     def test_pin_refusal_forced_command_and_duplicate_stop(self):
