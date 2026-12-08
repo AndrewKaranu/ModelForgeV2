@@ -27,7 +27,7 @@ An additional local Jinja probe used the template text from both revision-specif
 | Two user/assistant turns | Preflight returned `prefix_unstable` for the first assistant reply. The empty thinking block present when that reply was final disappeared when the later turn was included. |
 | One tool call and result, followed by an assistant reply | Rendered the tool definition, the call with object arguments and the result string. Preflight returned `prefix_unstable` for the first assistant turn. |
 
-The probe exercised Jinja and ModelForge's prefix checks. The locked Transformers tokenizer, actual token offsets, SFT, VRAM, checkpoint resume, adapter reload and numerical behavior still require evidence.
+A subsequent CPU-only run on WSL with locked Transformers 5.17.0 and revision-pinned tokenizer assets loaded the standalone template (`96fd16d36fb085260f9eb1e717b2c4e6e8b9e75a5e6504f66c8d6b128d82784d`). The single-turn generation prefix matched; the first completed turn was not a prefix of the two-turn render. The fast tokenizer returned 32 token IDs and 32 offsets for that two-turn sample. No model weights were loaded. Tool round-trip behavior with that actual tokenizer, SFT, VRAM, checkpoint resume, adapter reload and numerical behavior still require evidence.
 
 ```sh
 uv run --locked --offline python -B -m unittest discover -s tests -p test_qwen3_recipe.py -v
@@ -38,6 +38,6 @@ The full CPU suite ran 846 tests with 789 passing and five skipped. The other 52
 
 ## Implementation handoff
 
-The parent can review the working-tree diff and the prefix failure before any catalog promotion. The next Qwen step is to retrieve the exact tokenizer and template assets at the pinned revision, confirm the effective template and checksum through the locked loader, and reproduce the prefix cases using real token offsets. Resolve prefix handling before collecting GPU training, checkpoint and reload evidence.
+Before catalog promotion, reproduce the tool round-trip with the locked tokenizer and confirm the supervision boundaries with real token offsets. Resolve the reproduced multi-turn prefix instability before collecting GPU training, checkpoint and reload evidence.
 
 For Gemma 3, reuse the metadata checks and synthetic prefix cases with Gemma's own pinned model and tokenizer. Establish its accepted roles, tool behavior and special-token boundaries before choosing capability flags and collecting its own GPU evidence.
