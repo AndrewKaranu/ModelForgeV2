@@ -7,6 +7,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tomllib
@@ -147,6 +148,29 @@ class BuildTests(TestCase):
         strip = lambda ps: [{k: v for k, v in p.items() if k != "metadata"} for p in ps]  # noqa: E731
         self.assertEqual(strip(before), strip(after))
 
+    def test_the_release_lock_keeps_production_requires_dist_and_drops_requires_dev(self):
+        with Workspace() as w:
+            wheel, _ = inspect_wheel(make_wheel(w.dir))
+        release = derive_release_lock((RUNTIME / "uv.lock").read_text(), wheel)
+        self.assertNotIn("requires-dev", release)
+        self.assertNotIn("httpx2", release)
+        ours = next(p for p in tomllib.loads(release)["package"] if p["name"] == "modelforge")
+        self.assertEqual(set(ours["metadata"]), {"requires-dist"})
+        self.assertEqual(sorted(e["name"] for e in ours["metadata"]["requires-dist"]), sorted(wheel.requires))
+        self.assertEqual(lock_findings(release, wheel), [])
+
+    def test_modelforge_metadata_must_match_the_wheel_by_name(self):
+        with Workspace() as w:
+            wheel, _ = inspect_wheel(make_wheel(w.dir))
+        good = derive_release_lock((RUNTIME / "uv.lock").read_text(), wheel)
+        dropped = good.replace('    { name = "uvicorn", specifier = ">=0.34,<1" },\n', "", 1)
+        extra = good.replace("[package.metadata]\n", '[package.metadata.requires-dev]\ndev = [{ name = "httpx2", specifier = ">=2,<3" }]\n\n[package.metadata]\n', 1)
+        for label, text in (("dropped", dropped), ("group", extra)):
+            self.assertNotEqual(text, good, label)
+            self.assertIn("lock_modelforge_metadata", codes(lock_findings(text, wheel)), label)
+        absent = re.sub(r"\[package\.metadata\]\nrequires-dist = \[\n(?:    .*\n)*?\]\n\n(?=\[\[package\]\]\nname = \"modelforge-unsloth)", "", good, count=1)
+        self.assertIn("lock_modelforge_metadata", codes(lock_findings(absent, wheel)))
+
     def test_developer_files_are_left_alone(self):
         before = {p: p.read_bytes() for p in (RUNTIME / "pyproject.toml", RUNTIME / "uv.lock", ROOT / "uv.lock", ROOT_PYPROJECT)}
         with Workspace() as w:
@@ -166,6 +190,25 @@ class BuildTests(TestCase):
             for options in ({"version": "0.0.9"}, {"requires": ["fastapi>=0.165,<1"]}):
                 with self.assertRaises(BundleError, msg=options):
                     build_bundle(make_wheel(w.dir, **options), ROOT_PYPROJECT, RUNTIME, w.dir / f"out-{len(options)}")
+
+    def test_requires_python_compares_as_a_set_of_clauses(self):
+        from modelforge.release_bundle import _specifier_set
+        self.assertEqual(_specifier_set(">=3.12,<3.13"), _specifier_set("<3.13, >=3.12"))
+        self.assertEqual(_specifier_set(">=3.12,<3.13"), _specifier_set(" >= 3.12 , < 3.13 ,>=3.12"))
+        for different in (">=3.12", ">=3.12,<3.14", ">=3.11,<3.13", ">3.12,<3.13", "", ">=3.12,<3.13,!=3.12.1"):
+            self.assertNotEqual(_specifier_set(">=3.12,<3.13"), _specifier_set(different), different)
+
+    def test_a_reordered_requires_python_is_accepted_and_a_changed_one_is_refused(self):
+        with Workspace() as w:
+            real = make_wheel(w.dir)
+            wheel, _ = inspect_wheel(real)
+            pyproject = ROOT_PYPROJECT.read_text()
+            checks = release_bundle._check_against_checkout
+            self.assertEqual(checks(pyproject, wheel), [])
+            from dataclasses import replace
+            self.assertEqual(checks(pyproject, replace(wheel, requires_python="<3.13, >=3.12")), [])
+            self.assertIn("wheel_python", codes(checks(pyproject, replace(wheel, requires_python=">=3.12,<3.14"))))
+            self.assertIn("wheel_python", codes(checks(pyproject, replace(wheel, requires_python=""))))
 
     def test_an_existing_output_folder_is_never_reused(self):
         with Workspace() as w:

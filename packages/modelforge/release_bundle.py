@@ -370,8 +370,15 @@ def lock_findings(lock_text: str, wheel: WheelFacts) -> list[Finding]:
             out.append(Finding("lock_modelforge_hash", "The locked modelforge hash is not the bundled wheel's sha256."))
         if entries[0].get("size") != wheel.size:
             out.append(Finding("lock_modelforge_size", "The locked modelforge size is not the bundled wheel's size."))
-    if "sdist" in package or "metadata" in package:
-        out.append(Finding("lock_modelforge_extra", "The modelforge entry must not carry an sdist or checkout metadata."))
+    if "sdist" in package:
+        out.append(Finding("lock_modelforge_extra", "The modelforge entry must not carry an sdist."))
+    metadata = package.get("metadata")
+    if metadata is not None or wheel.requires:
+        metadata = metadata or {}
+        # uv's own check compares this table with the wheel's Requires-Dist: production requirements only, no groups.
+        names = sorted(normalize(str(e.get("name", ""))) for e in metadata.get("requires-dist") or ())
+        if set(metadata) != {"requires-dist"} or names != sorted(set(wheel.requires)):
+            out.append(Finding("lock_modelforge_metadata", "The modelforge metadata must be requires-dist naming exactly the wheel's requirements."))
     locked_deps = {normalize(str(d.get("name", ""))) for d in package.get("dependencies") or ()}
     if locked_deps != set(wheel.requires):
         out.append(Finding("lock_modelforge_deps", "The locked modelforge dependencies differ from the wheel's."))
@@ -397,16 +404,20 @@ def derive_release_lock(dev_lock: str, wheel: WheelFacts) -> str:
     path = f"{WHEEL_DIR}/{wheel.filename}"
     block = re.compile(
         r'\[\[package\]\]\nname = "modelforge"\nversion = "[^"]+"\nsource = \{ editable = "[^"]*" \}\n'
-        r"(?P<deps>dependencies = \[\n(?:    .*\n)*?\]\n)\n(?:\[package\.metadata[^\n]*\]\n(?:.*\n)*?\n)*?(?=\[\[package\]\])"
+        r"(?P<deps>dependencies = \[\n(?:    .*\n)*?\]\n)\n(?P<meta>(?:\[package\.metadata[^\n]*\]\n(?:.*\n)*?\n)*?)(?=\[\[package\]\])"
     )
     if len(block.findall(dev_lock)) != 1:
         raise BundleError("the developer runtime lock doesn't have the one editable modelforge entry this expects")
-    new_block = (
-        f'[[package]]\nname = "modelforge"\nversion = "{wheel.version}"\nsource = {{ path = "{path}" }}\n'
-        r"\g<deps>"
-        f'wheels = [\n    {{ filename = "{wheel.filename}", hash = "sha256:{wheel.sha256}", size = {wheel.size} }},\n]\n\n'
-    )
-    out = block.sub(new_block, dev_lock)
+    head = f'[[package]]\nname = "modelforge"\nversion = "{wheel.version}"\nsource = {{ path = "{path}" }}\n'
+    wheels = f'wheels = [\n    {{ filename = "{wheel.filename}", hash = "sha256:{wheel.sha256}", size = {wheel.size} }},\n]\n\n'
+
+    def replace(match: re.Match) -> str:
+        # uv records the wheel's production requirements as [package.metadata] and `lock --check` compares them with the
+        # wheel, so keep that table. Dependency groups (requires-dev) aren't in the wheel; omit them.
+        meta = re.search(r"^\[package\.metadata\]\n(?:.*\n)*?\n", match["meta"], re.MULTILINE)
+        return head + match["deps"] + wheels + (meta[0] if meta else "")
+
+    out = block.sub(replace, dev_lock)
     root = re.compile(r'\{ name = "modelforge", editable = "[^"]*" \},')
     if len(root.findall(out)) != 1:
         raise BundleError("the developer runtime lock doesn't have the one editable requirement this expects")
@@ -414,6 +425,12 @@ def derive_release_lock(dev_lock: str, wheel: WheelFacts) -> str:
 
 
 # --- the bundle -----------------------------------------------------------------------------------------------------
+
+
+def _specifier_set(value: str) -> frozenset[str]:
+    """A Requires-Python value as its set of clauses. Build tools reorder clauses (">=3.12,<3.13" becomes "<3.13,>=3.12")
+    and respace them, so order, spacing and duplicates don't count. The clauses themselves are compared as written."""
+    return frozenset(clause for clause in re.sub(r"\s+", "", value).split(",") if clause)
 
 
 def _check_against_checkout(root_pyproject: str, wheel: WheelFacts) -> list[Finding]:
@@ -425,7 +442,7 @@ def _check_against_checkout(root_pyproject: str, wheel: WheelFacts) -> list[Find
     out = []
     if normalize(str(project.get("name", ""))) != wheel.name or project.get("version") != wheel.version:
         out.append(Finding("wheel_stale", "The wheel's name or version differs from the checkout's pyproject.toml."))
-    if str(project.get("requires-python") or "").replace(" ", "") != wheel.requires_python.replace(" ", ""):
+    if _specifier_set(str(project.get("requires-python") or "")) != _specifier_set(wheel.requires_python):
         out.append(Finding("wheel_python", "The wheel's Requires-Python differs from the checkout's."))
     declared = {normalize(m[1]) for d in dependencies if (m := _REQ_NAME.match(d))}
     if declared != set(wheel.requires):

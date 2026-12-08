@@ -68,6 +68,10 @@ Open uncertainty, in order of importance:
 4. The uv flag spellings (`--no-config`, `--no-editable`, `--no-build`) should be confirmed with `uv sync --help` on the proof host.
 5. Nothing here says the pinned CUDA/torch stack works on any Linux host.
 
+## Parent verification on Linux x86_64
+
+In a disposable WSL checkout, uv 0.13.10 built the actual ModelForge wheel offline. The source-wheel acceptance tests verified that its package files match the checkout, checked staging against the fixture digest, and rejected a wrong digest. With the production `requires-dist` metadata preserved in the derived lock, `uv lock --check` resolved 112 entries and left the lock bytes unchanged. This is not evidence of a successful dependency install, production digest authentication, or GPU execution.
+
 ## Synthetic proof vs full Linux proof
 
 Two different claims; only the first is attempted by `SyntheticUvProof` in `tests/test_release_bundle.py`.
@@ -105,6 +109,39 @@ git status --porcelain runtimes uv.lock pyproject.toml   # expect no output
 
 Step 5, only after 1-4 pass and only where a multi-GB install is acceptable: run the `installer_plan(uv, root).argv` with exactly `.env` as the environment (`env -i` plus those variables) under a fresh root, then `"$ROOT/venv/bin/python" -I -c "import modelforge,sys; print(modelforge.__file__)"` and confirm the path is inside `$ROOT/venv`, not the checkout. This shows isolation, not that training works. Run a real GPU job before claiming trainer or CUDA compatibility.
 
+## Opt-in Linux acceptance harness (`tests/test_linux_bundle_acceptance.py`)
+
+Skipped by default, including in CI and `unittest discover`. It only runs on a disposable Linux x86_64 host, in one fresh temporary folder with its own HOME, uv cache, uv Python folder, bundle, staged copy and venv. It never reads the real home or `~/.modelforge`, starts no controller, calls no route and has no path to browser Apply (`apply_available` is untouched).
+
+| Variable | Effect |
+|---|---|
+| `MODELFORGE_LINUX_PROOF=1` | Opt in. Without it everything is skipped. |
+| `MODELFORGE_LINUX_PROOF_WHEEL=/abs/modelforge-*.whl` | The real `uv build --wheel` output of this checkout. The harness never builds one (that needs hatchling from PyPI). |
+| `MODELFORGE_LINUX_PROOF_UV=/abs/uv` | uv binary, needed only for the install class. |
+| `MODELFORGE_LINUX_PROOF_DOWNLOAD=1` | Explicit permission to fetch about 110 locked packages and uv's Python (multi-GB). Without it the install class is skipped and nothing touches the network; the plan's environment gets `UV_OFFLINE=1` and `UV_PYTHON_DOWNLOADS=never`. |
+
+- **`LinuxBundleProof`** (no uv, no network): builds the bundle from the supplied wheel; checks the digest the build returned (the harness fixture) verifies and a wrong digest does not; checks every packaged `modelforge/` file equals this checkout's `packages/modelforge`; stages only against the right digest; checks the install plan's paths all sit under one root away from the real home.
+- **`LinuxBundleInstallProof`** (needs wheel, uv and download opt-in): stage, then `uv lock --check`, then the plan's `uv sync --project <staged> --locked --no-editable --no-dev --no-build --python 3.12`; the staged lock and bundle must be unchanged; locked packages (`uv export --frozen`) must equal `uv pip freeze` of the venv exactly; then `python -I` from an empty directory must import `modelforge` from inside the venv and not the checkout.
+
+How to run on the Linux host (a later task, not done here):
+
+```sh
+R=$(mktemp -d); uv build --wheel --out-dir "$R/dist"
+MODELFORGE_LINUX_PROOF=1 MODELFORGE_LINUX_PROOF_WHEEL="$(echo $R/dist/modelforge-*.whl)" \
+  uv run --locked python -m unittest -v tests.test_linux_bundle_acceptance              # offline classes only
+# then, only where the multi-GB install is acceptable:
+MODELFORGE_LINUX_PROOF_UV="$(command -v uv)" MODELFORGE_LINUX_PROOF_DOWNLOAD=1 ... same command
+```
+
+**Status: written, not executed.** On this macOS arm64 host the module imports and both classes skip (8 skips in the combined run with `tests.test_release_bundle`, which passes otherwise). Neither class has run on Linux, so nothing here shows uv accepts the derived lock, that `--no-build` works on the real lock, or that the frozen/freeze comparison matches (marker-conditional packages or uv's output format may need adjusting; a mismatch is a finding to read, not a reason to loosen the check).
+
+What a pass would and would not show, precisely:
+
+- **Linux gate:** `sys.platform == "linux"` and `x86_64`; WSL2 counts as Linux but the harness doesn't distinguish it. Python 3.12 is requested from uv; the host's own Python is not used.
+- **Toolchain gate:** the uv version and flag spellings, and the hatchling that built the wheel, are whatever the host had and are not recorded or pinned. Wheel reproducibility is not checked.
+- **Provenance gate:** the trusted digest is produced by the same harness that builds the bundle, so it proves self-consistency only. The wheel's source is compared with this checkout's files, not with a commit or a signed release. PyPI hashes remain trust-as-locked.
+- **Not shown:** CUDA or torch working, GPU or training behaviour, a worker preflight, or any real install through the app.
+
 ## Go / no-go
 
 - **Go** for continuing this design: keep the editable developer workflow, treat the release bundle as separate generated inputs, and have the future installer consume only a verified, staged bundle with the isolated environment above.
@@ -121,4 +158,4 @@ This prototype does not claim full pinning or provenance. Stated plainly:
 - **Toolchain (deferred):** the uv binary, its version and flags, the uv-managed Python download, and the build backend (hatchling) that made the wheel are not pinned or verified by the bundle. `--no-build` means sdists fail rather than build, which keeps build tools out of the install but is untested on the real lock.
 - **Other gates:** `release-bundle.json` carries no signature or expiry/rollback counter, so an older valid bundle with an older trusted digest is accepted.
 
-Release gates still open: all of the above; the synthetic uv proof; the Linux proof steps 1-5; a real GPU job; issue #69 read against this design.
+Release gates still open: all of the above; the opt-in Linux harness run; the synthetic uv proof; the Linux proof steps 1-5; a real GPU job; issue #69 read against this design.
