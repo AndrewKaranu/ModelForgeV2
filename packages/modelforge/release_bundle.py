@@ -95,6 +95,13 @@ class InstallerPlan:
     staged_bundle: str
 
 
+@dataclass(frozen=True)
+class _PreparedBundle:
+    staged_bundle: Path
+    manifest_sha256: str
+    plan: InstallerPlan
+
+
 def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -549,6 +556,8 @@ def _snapshot(root: Path, trusted_sha256: str) -> tuple[Snapshot | None, list[Fi
     shape = _record_findings(record)
     if shape:
         return None, shape
+    if (root / WHEEL_DIR).is_symlink():
+        return None, [Finding("bundle_symlink", f"{WHEEL_DIR} is a link.")]
     listed = record["files"]  # from here on only the keys of this validated copy are used as paths
     out: list[Finding] = []
     for path in sorted(root.rglob("*")):
@@ -673,6 +682,37 @@ def installer_plan(uv: Path, install_root: Path) -> InstallerPlan:
         "--no-build", "--python", PYTHON_SERIES,
     )
     return InstallerPlan(argv, env, str(venv), str(cache), str(pythons), str(bundle))
+
+
+def _prepare_verified_bundle(
+    source: Path,
+    *,
+    trusted_manifest_sha256: str,
+    scratch_root: Path,
+    uv: Path,
+) -> _PreparedBundle:
+    """Stage a bundle using a digest the caller obtained through a trusted channel.
+
+    The caller creates a fresh, empty scratch directory, passes its absolute resolved path, and keeps it stable
+    and exclusively owned throughout preparation and any later use. An empty directory alone cannot establish
+    exclusive ownership. The caller owns its lifetime and cleanup. Only the verified bundle is staged here.
+    Verification findings raise BundleError. The uv path is used only in the returned plan.
+    """
+    root = Path(scratch_root)
+    plan = installer_plan(uv, root)
+    if root.is_symlink() or not root.is_dir() or root.resolve(strict=True) != root:
+        raise BundleError("the scratch root must be an existing directory at its resolved path")
+    if any(root.iterdir()):
+        raise FileExistsError(f"the scratch root must be empty: {root}")
+    source = Path(source)
+    if source.is_dir() and any(source.samefile(parent) for parent in root.parents):
+        raise BundleError("the scratch root must be outside the source bundle")
+
+    staged_bundle = Path(plan.staged_bundle)
+    findings = stage_bundle(source, staged_bundle, trusted_manifest_sha256)
+    if findings:
+        raise BundleError("\n".join(f"{finding.code}: {finding.message}" for finding in findings))
+    return _PreparedBundle(staged_bundle, trusted_manifest_sha256, plan)
 
 
 def main(argv: list[str] | None = None) -> int:
