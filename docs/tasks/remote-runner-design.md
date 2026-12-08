@@ -1,6 +1,6 @@
 # Remote runner (#71) and Runpod lifecycle seam (#72): design note
 
-Status: Design draft for review. Parts C–E record the #71 coordinator foundation, SSH client, and worker dispatcher.
+Status: Design draft for review. Parts C–F record the #71 coordinator foundation, SSH client, worker dispatcher, and controller observer.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -11,7 +11,7 @@ Base commit: `4d927e2`
 Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
 Write scope: this file only.
 
-**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C and D** record the implementation slices.
+**Part A** describes the proposed feature. **Part B** records the evidence from the original design review. **Parts C–F** record the implementation slices.
 
 ---
 
@@ -238,4 +238,16 @@ MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s te
 
 The harness binds a temporary high port on `127.0.0.1` and creates test keys, pins, server configuration, authorization, and scratch in a temporary directory. It shuts down the test daemon and deletes that directory on completion.
 
-The remaining seam is a controller-side `AttemptHost` adapter that maps unverified probes to `unknown`, keeps stop failures unacknowledged, and exercises cancellation grace timing through #77. Host enrollment and remote attempt preparation remain separate work.
+## Part F. #71 controller-side observer for prepared attempts
+
+Status is ready for independent review. The diff is based on `ef33210` (#82).
+
+`SftCoordinator` accepts an explicit `observers` mapping keyed by attempt ID. Each `SshAttemptObserver` binds the run ID, attempt ID, original fence, and ledger worker ID to a configured `SshWorkerTransport`. Provide the binding for an already-prepared attempt with a launch record under that worker ID. Use a unique worker ID distinct from `local` and from the configured launch host's ID. Supply the same binding after a restart. The coordinator checks the recorded worker and attempt identity, and checks the fence while that attempt is current, including after cancellation. For a superseded attempt, the injected binding supplies its original fence and the agent checks it against the immutable spec. A missing or mismatched binding keeps the attempt owned. The coordinator uses a launch host only for launched attempts recorded under that host's worker ID.
+
+An unverified probe leaves the run and its ownership alone. A stop refusal, invalid ACK, or lost response leaves the stop unacknowledged. If the process is still present, the next reachable poll retries the same fenced stop, and the first verified ACK starts the in-memory grace timer. A verified `exited` result can release an already-terminal attempt without a stop ACK; an ACK alone never releases an attempt. `not_started` keeps ownership even after an ACK. A restarted coordinator obtains a fresh ACK if stopping is still needed. The SSH client has no kill operation, so the controller continues probing after grace expires.
+
+An injected `AttemptJournal` can supply the journal and the files named by its messages. The existing ledger resumes from its last committed `journal_position` and verifies journal identity and artifacts before saving results. With just probe and stop, a verified exit of an active attempt still leaves it owned because the terminal journal is unavailable. A cancelled attempt can release after verified exit without reading the journal.
+
+The application entry point continues to create a local launch host. Remaining work includes enrollment and durable binding lookup, remote preparation and launch, SSH journal and artifact transfer, heartbeat, output, escalation, and remote cleanup.
+
+The CPU conformance tests exercise the real client and dispatcher with an in-process exchange, temporary scratch, and no network. The focused run passed 113 tests across SSH, the ledger, attempt ownership and recovery, and evaluation. It skipped the opt-in loopback test because this sandbox refused a temporary loopback bind. Run the loopback SSH command in Part E on a host that permits it.

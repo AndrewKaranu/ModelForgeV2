@@ -253,6 +253,12 @@ class SshWorkerTests(TestCase):
             self.stop()
         self.assert_reaped()
 
+    def test_probe_rejects_an_exited_frame_when_the_ssh_session_fails(self):
+        self.script(self.response(state="exited"), exit_code=1)
+        with self.assertRaises(SshUnavailable):
+            self.probe()
+        self.assert_reaped()
+
     def test_ssh_refusal_or_missing_binary_has_no_result_or_raw_diagnostic(self):
         self.script(exit_code=255, read_request=False, stderr="Host key verification failed. private-details")
         with self.assertRaisesRegex(SshUnavailable, "^SSH worker session failed$"):
