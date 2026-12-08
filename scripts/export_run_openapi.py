@@ -10,6 +10,7 @@ from modelforge.compute_inventory import compute_router
 from modelforge.compute_workers import ssh_worker_router
 from modelforge.experiment_api import experiment_router
 from modelforge.job_api import evaluation_router, job_router, training_router
+from modelforge.ssh_recheck import ssh_recheck_router
 
 
 PATH = Path(__file__).resolve().parents[1] / "contracts" / "runs.openapi.json"
@@ -24,6 +25,7 @@ def build_schema() -> str:
     app.include_router(compute_router)
     app.include_router(install_plan_router)
     app.include_router(ssh_worker_router)
+    app.include_router(ssh_recheck_router)
     return json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
 
 

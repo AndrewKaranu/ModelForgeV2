@@ -48,7 +48,10 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
   // What the install preview finds in the runtime folder. Nothing real is read, and nothing is ever installed.
   const facts = value => writeFile(join(control, 'facts.json'), JSON.stringify(value));
   const plans = async () => (await readFile(join(control, 'plans.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
-  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests, facts, plans };
+  // What a saved worker's Test connection ends as. The fake never reads a profile or contacts a host.
+  const recheck = script => writeFile(join(control, 'recheck.json'), JSON.stringify(script));
+  const rechecks = async () => (await readFile(join(control, 'rechecks.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
+  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests, facts, plans, recheck, rechecks };
 }
 
 test('Settings shows what can be done next, and rechecking follows a changed machine', async t => {
@@ -516,7 +519,7 @@ test('Saved SSH workers: nothing saved says so, and the panel offers no actions'
 });
 
 test('Saved SSH workers: a listed worker shows only public facts, and loading connects to nothing', async t => {
-  const { open, folder, errors, context } = await start(t);
+  const { open, folder, errors, context, rechecks } = await start(t);
   await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a'), 'scratch-b.json': scratchProfile('scratch-b', { agent_version: '2.0.0' }) });
   const requests = [];
   context.on('request', request => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
@@ -528,13 +531,18 @@ test('Saved SSH workers: a listed worker shows only public facts, and loading co
   assert.match(await row.innerText(), /agent 1\.2\.3/);
   assert.match(await row.innerText(), /Check an attempt, Ask an attempt to stop/);
   assert.match(await page.locator('[data-worker=scratch-b]').innerText(), /agent 2\.0\.0/);
-  assert.equal(await page.locator('[data-testid=saved-workers]').locator('button, a, input, select').count(), 0);
+  // The only controls are one Test connection button per worker, and nothing has been clicked.
+  const controls = page.locator('[data-testid=saved-workers]').locator('button, a, input, select');
+  assert.equal(await controls.count(), 2);
+  assert.deepEqual(await controls.allInnerTexts(), ['Test connection', 'Test connection']);
+  assert.match(await page.locator('[data-testid=saved-workers-test-note]').innerText(), /starts no training and does not change the saved profile/);
   const text = await page.locator('body').innerText();
   for (const secret of [...PRIVATE, folder]) assert.ok(!text.includes(secret), secret);
   assert.ok(!/scratch-host|scratch-pin|private-key/.test(await page.content()));
-  // The page asked for the list with a GET, and no write went to that route.
+  // The page asked for the list with a GET, and loading connected to nothing: no write went to any worker route.
   const listed = requests.filter(line => line.includes('/api/compute/ssh-workers'));
   assert.deepEqual(listed, ['GET /api/compute/ssh-workers']);
+  assert.equal(await rechecks(), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -611,4 +619,119 @@ test('Saved SSH workers: a failed request shows an error with Retry, without hid
   await page.locator(savedState('listed')).waitFor();
   assert.equal(await page.locator('[data-testid=saved-workers-error]').count(), 0);
   assert.deepEqual(errors.filter(message => !/503/.test(message)), []);
+});
+
+const row = (page, id) => page.locator(`[data-worker=${id}]`);
+
+test('Test connection: one click is one POST for that ID, shows checking then success, and saves nothing', async t => {
+  const { open, folder, errors, context, recheck, rechecks } = await start(t);
+  await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a'), 'scratch-b.json': scratchProfile('scratch-b') });
+  await recheck({ state: 'verified', delay: 0.8 });
+  const posts = [];
+  context.on('request', request => {
+    if (request.method() !== 'GET') posts.push({ line: `${request.method()} ${new URL(request.url()).pathname}`, body: request.postData() });
+  });
+  const before = await readFile(join(folder, 'data', 'ssh-workers', 'scratch-a.json'), 'utf8');
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  const a = row(page, 'scratch-a');
+  await a.getByRole('button', { name: 'Test connection for scratch-a' }).click();
+  // While it runs: it says what it is doing, and no other worker can be tested.
+  await page.locator('[data-worker=scratch-a][data-check=checking]').waitFor();
+  assert.match(await a.locator('[data-testid=test-result]').innerText(), /Checking… .*starts no training and changes no saved profile/);
+  assert.equal(await row(page, 'scratch-b').getByRole('button').isDisabled(), true);
+  assert.equal(await a.getByRole('button').isDisabled(), true);
+  await page.locator('[data-worker=scratch-a][data-check=success]').waitFor();
+  assert.match(await a.innerText(), /Matches enrollment/);
+  assert.match(await a.locator('[data-testid=test-result]').innerText(), /matches what was saved at enrollment/);
+  assert.equal(await row(page, 'scratch-b').getAttribute('data-check'), 'none');
+  assert.equal(await a.getByRole('button').innerText(), 'Test again');
+  // One POST, to the exact ID, with no body. Nothing was saved or changed.
+  assert.deepEqual(posts, [{ line: 'POST /api/compute/ssh-workers/scratch-a/recheck', body: null }]);
+  assert.equal(await rechecks(), 1);
+  assert.equal(await readFile(join(folder, 'data', 'ssh-workers', 'scratch-a.json'), 'utf8'), before);
+  const text = await page.locator('body').innerText();
+  for (const secret of [...PRIVATE, folder]) assert.ok(!text.includes(secret), secret);
+  assert.deepEqual(errors, []);
+});
+
+test('Test connection: unavailable and changed are shown, nothing retries by itself, and Test again is explicit', async t => {
+  const { open, folder, errors, recheck, rechecks } = await start(t);
+  await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a') });
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  const a = row(page, 'scratch-a');
+  for (const [state, wording, badge] of [
+    ['timed_out', /could not be verified, so it is unavailable/, /Unavailable/],
+    ['verification_failed', /could not be verified, so it is unavailable/, /Unavailable/],
+    ['profile_unavailable', /could not be verified, so it is unavailable/, /Unavailable/],
+    ['verification_changed', /differ from what was saved\. Nothing was updated/, /Changed/],
+  ]) {
+    await recheck({ state });
+    const done = await rechecks();
+    await a.getByRole('button').click();
+    await page.locator(`[data-worker=scratch-a][data-check]:not([data-check=checking]):not([data-check=none])`).waitFor();
+    assert.match(await a.locator('[data-testid=test-result]').innerText(), wording, state);
+    assert.match(await a.innerText(), badge, state);
+    assert.doesNotMatch(await a.innerText(), /Matches enrollment|connected now|reachable|ready/i, state);
+    assert.equal(await a.getByRole('button').innerText(), 'Test again');
+    assert.equal(await a.getByRole('button').isEnabled(), true);
+    // No automatic retry, however long the page sits there.
+    await page.waitForTimeout(500);
+    assert.equal(await rechecks(), done + 1, state);
+  }
+  await recheck({ state: 'verified' });
+  await a.getByRole('button', { name: 'Test again for scratch-a' }).click();
+  await page.locator('[data-worker=scratch-a][data-check=success]').waitFor();
+  assert.equal(await rechecks(), 5);
+  assert.deepEqual(errors, []);
+});
+
+test('Test connection: a check that came too soon says when to retry, and the controller was not asked again', async t => {
+  const { open, folder, errors, recheck, rechecks } = await start(t, { recheckSeconds: 4 });
+  await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a') });
+  await recheck({ state: 'verified' });
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  const a = row(page, 'scratch-a');
+  await a.getByRole('button').click();
+  await page.locator('[data-worker=scratch-a][data-check=success]').waitFor();
+  await a.getByRole('button').click();
+  await page.locator('[data-worker=scratch-a][data-check=too_soon]').waitFor();
+  assert.match(await a.locator('[data-testid=test-result]').innerText(), /Try again in [1-4] seconds?/);
+  assert.match(await a.innerText(), /Not tried/);
+  assert.equal(await rechecks(), 1);
+  assert.equal(await a.getByRole('button').isEnabled(), true);
+  assert.deepEqual(errors.filter(message => !/429/.test(message)), []);
+});
+
+test('Test connection: the controller allows one check at a time and refuses anything but the saved ID', async t => {
+  const { open, folder, origin, context, recheck, rechecks } = await start(t);
+  await profiles(folder, { 'scratch-a.json': scratchProfile('scratch-a'), 'scratch-b.json': scratchProfile('scratch-b') });
+  await recheck({ state: 'verified', delay: 1.5 });
+  const page = await open();
+  await page.locator(savedState('listed')).waitFor();
+  await row(page, 'scratch-a').getByRole('button').click();
+  await page.locator('[data-worker=scratch-a][data-check=checking]').waitFor();
+  const url = id => `${origin}/api/compute/ssh-workers/${id}/recheck`;
+  // Same-origin requests, as the page itself makes them. A second check while one runs is refused, not queued.
+  const busy = await context.request.post(url('scratch-b'), { headers: { Origin: origin } });
+  assert.equal(busy.status(), 409);
+  assert.equal((await busy.json()).code, 'ssh_recheck_running');
+  await page.locator('[data-worker=scratch-a][data-check=success]').waitFor();
+  assert.equal(await rechecks(), 1);
+  // Not a body, a query, another site, a bad ID, or a GET.
+  const body = await context.request.post(url('scratch-b'), { data: { host: 'evil.invalid' } });
+  assert.equal((await body.json()).code, 'invalid_request');
+  const query = await context.request.post(`${url('scratch-b')}?host=evil.invalid`);
+  assert.equal((await query.json()).code, 'invalid_request');
+  const bad = await context.request.post(`${origin}/api/compute/ssh-workers/user%40evil.invalid/recheck`);
+  assert.equal(bad.status(), 422);
+  const crossSite = await context.request.post(url('scratch-b'), { headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  assert.equal(crossSite.status(), 403);
+  const foreign = await context.request.post(url('scratch-b'), { headers: { Origin: 'https://evil.invalid' } });
+  assert.equal(foreign.status(), 403);
+  // The bundled controller may turn an unmatched API method into a 404; it must not dispatch a recheck.
+  assert.ok([404, 405].includes((await context.request.get(url('scratch-b'))).status()));
+  assert.equal(await rechecks(), 1);
 });

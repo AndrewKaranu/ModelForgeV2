@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
-import type { SavedWorkers } from './compute-data';
+import type { SavedWorkers, WorkerCheck } from './compute-data';
 import {
-  RecheckLimited, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
+  RecheckLimited, checkingMessage, testConnectionNote, testSavedWorker, workerCheckBadge, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
   loadInstallPlan, loadInventory, loadSavedWorkers, outcomeBadge, ownerLabel, recheckLabel, runGpuTest, savedWorkersSummary, stepBadge,
 } from './compute-data';
 
@@ -63,14 +63,36 @@ function InstallPlanPanel({ plan, error }: { plan: InstallPlan | null; error: st
 }
 
 /**
- * Saved SSH workers. Read-only: it has no buttons that act on a worker, shows only what enrollment saved, and loading it
- * connects to nothing. A failure here never hides the rest of the page.
+ * Saved SSH workers. Loading the list connects to nothing. The only action is each worker's own Test connection button:
+ * one click is one request for that worker's saved ID, never repeated by the page, and it changes nothing saved. A
+ * failure here never hides the rest of the page.
  */
 function SavedWorkersPanel({ client }: { client: Client }) {
   const [saved, setSaved] = useState<SavedWorkers | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const latest = useRef<AbortController | null>(null);
+  const [checks, setChecks] = useState<Record<string, WorkerCheck | 'checking'>>({});
+  const testing = useRef<AbortController | null>(null);
+  const anyChecking = Object.values(checks).includes('checking');
+
+  // One check at a time, like the controller. The click is the only trigger, and a result is never retried by the page.
+  const test = useCallback(async (workerId: string) => {
+    if (testing.current) return;
+    const controller = new AbortController();
+    testing.current = controller;
+    setChecks(old => ({ ...old, [workerId]: 'checking' }));
+    try {
+      const outcome = await testSavedWorker(client, workerId, controller.signal);
+      if (!controller.signal.aborted) setChecks(old => ({ ...old, [workerId]: outcome }));
+    } catch {
+      // Only an abort on leaving the page gets here, and nothing is left to show.
+    } finally {
+      if (testing.current === controller) testing.current = null;
+    }
+  }, [client]);
+
+  useEffect(() => () => testing.current?.abort(), []);
 
   const load = useCallback(async () => {
     latest.current?.abort();
@@ -110,15 +132,40 @@ function SavedWorkersPanel({ client }: { client: Client }) {
         <>
           <p data-testid="saved-workers-summary">{savedWorkersSummary(saved)}</p>
           {saved.workers.length > 0 && (
-            <ul className="compute-list" data-testid="saved-workers-list">
-              {saved.workers.map(worker => (
-                <li key={worker.workerId} data-worker={worker.workerId}>
-                  <div className="compute-row"><strong>{worker.workerId}</strong><Badge label="Saved, not connected" tone="neutral" /></div>
-                  <small className="muted">Protocol {worker.protocolVersion}, agent {worker.agentVersion}. </small>
-                  <small className="muted">Offered when enrolled: {worker.capabilities.length ? worker.capabilities.map(capabilityLabel).join(', ') : 'nothing'}.</small>
-                </li>
-              ))}
-            </ul>
+            <>
+              <small className="muted" data-testid="saved-workers-test-note">{testConnectionNote}</small>
+              <ul className="compute-list" data-testid="saved-workers-list">
+                {saved.workers.map(worker => {
+                  const check = checks[worker.workerId];
+                  const kind = check === undefined ? 'none' : check === 'checking' ? 'checking' : check.kind;
+                  const checked = kind === 'none' ? null : workerCheckBadge(kind);
+                  return (
+                    <li key={worker.workerId} data-worker={worker.workerId} data-check={kind}>
+                      <div className="compute-row">
+                        <strong>{worker.workerId}</strong>
+                        {checked ? <Badge label={checked.label} tone={checked.tone} /> : <Badge label="Saved, not connected" tone="neutral" />}
+                      </div>
+                      <small className="muted">Protocol {worker.protocolVersion}, agent {worker.agentVersion}. </small>
+                      <small className="muted">Offered when enrolled: {worker.capabilities.length ? worker.capabilities.map(capabilityLabel).join(', ') : 'nothing'}.</small>
+                      <div className="compute-row">
+                        <button
+                          className="button button-secondary" data-testid="test-connection" disabled={anyChecking}
+                          aria-label={`${kind === 'none' || kind === 'checking' ? 'Test connection' : 'Test again'} for ${worker.workerId}`}
+                          onClick={() => void test(worker.workerId)}
+                        >
+                          {kind === 'checking' ? 'Checking…' : kind === 'none' ? 'Test connection' : 'Test again'}
+                        </button>
+                        {check !== undefined && (
+                          <span role="status" data-testid="test-result" className={kind === 'changed' || kind === 'unavailable' ? 'inline-error' : 'muted'}>
+                            {check === 'checking' ? checkingMessage : check.message}
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
           {saved.invalidCount > 0 && (
             <p className="muted" data-testid="saved-workers-invalid">

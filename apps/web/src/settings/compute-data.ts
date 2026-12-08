@@ -1,4 +1,4 @@
-import { getComputeInstallPlan, getComputeInventory, listSshWorkers, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
+import { getComputeInstallPlan, getComputeInventory, listSshWorkers, recheckComputeInventory, recheckSshWorker, testComputeGpu } from '../api/generated/runs';
 import type { ComputeCheck, ComputeInventory, DownloadEstimate, GpuTestResult, InstallPlan, InstallStep, SshWorkerList } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { errorCode, requestError } from '../requests';
@@ -217,5 +217,69 @@ export function savedWorkersSummary(saved: SavedWorkers) {
       const count = saved.workers.length;
       return count === 0 ? 'Saved entries were found, but none is a valid worker profile.' : `${count} saved SSH worker${count === 1 ? '' : 's'}.`;
     }
+  }
+}
+
+const WORKER_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const CHECK_STATES = ['verified', 'profile_unavailable', 'verification_failed', 'verification_changed', 'timed_out'];
+
+/**
+ * What one "Test connection" click ended as. `success` is only a worker that answered and matches enrollment. `changed`
+ * answered but differs. `unavailable` is every way the worker couldn't be verified. `busy` and `too_soon` are refusals
+ * before anything was tried, and `failed` is a request that didn't get an answer. The wording is fixed here, so no text
+ * from a worker or a reply reaches the page.
+ */
+export type WorkerCheck =
+  | { kind: 'success' | 'changed' | 'unavailable' | 'busy' | 'failed'; message: string }
+  | { kind: 'too_soon'; message: string; retryAfter: number };
+
+export const checkingMessage = 'Checking… This connects once with the saved host key. It starts no training and changes no saved profile.';
+export const testConnectionNote = 'Test connection connects once with the host key saved at enrollment. It starts no training and does not change the saved profile.';
+
+const CHECK_MESSAGES = {
+  success: 'The worker answered, and it matches what was saved at enrollment.',
+  changed: 'The worker answered, but its agent version or capabilities differ from what was saved. Nothing was updated.',
+  unavailable: 'The worker could not be verified, so it is unavailable. Nothing was changed.',
+  busy: 'Another worker check is running. Wait for it to finish, then test again.',
+  failed: 'The check could not be run. Nothing was changed. You can test again.',
+} as const;
+
+/**
+ * Test one saved worker once, only when the user clicks. The request holds the worker's own ID and nothing else, and it is
+ * never repeated here: a failure waits for another explicit click. Nothing is thrown for an answer the controller gave.
+ */
+export async function testSavedWorker(client: Client, workerId: string, signal?: AbortSignal): Promise<WorkerCheck> {
+  if (!WORKER_ID.test(workerId)) return { kind: 'failed', message: CHECK_MESSAGES.failed };
+  let result;
+  try {
+    result = await recheckSshWorker({ client, signal, path: { worker_id: workerId } });
+  } catch (problem) {
+    if (signal?.aborted) throw problem;
+    return { kind: 'failed', message: CHECK_MESSAGES.failed };
+  }
+  const status = result.response?.status;
+  const code = errorCode(result);
+  if (status === 409 && code === 'ssh_recheck_running') return { kind: 'busy', message: CHECK_MESSAGES.busy };
+  if (status === 429 && code === 'ssh_recheck_too_soon') {
+    const retryAfter = waitSeconds(result.error);
+    return { kind: 'too_soon', retryAfter, message: `Checked a moment ago. Try again in ${retryAfter} second${retryAfter === 1 ? '' : 's'}.` };
+  }
+  const found = result.data;
+  if (!found || status !== 200 || found.worker_id !== workerId || !CHECK_STATES.includes(found.state)) {
+    return { kind: 'failed', message: CHECK_MESSAGES.failed };
+  }
+  if (found.state === 'verified') return { kind: 'success', message: CHECK_MESSAGES.success };
+  if (found.state === 'verification_changed') return { kind: 'changed', message: CHECK_MESSAGES.changed };
+  return { kind: 'unavailable', message: CHECK_MESSAGES.unavailable };
+}
+
+export function workerCheckBadge(kind: WorkerCheck['kind'] | 'checking'): { label: string; tone: Tone } {
+  switch (kind) {
+    case 'checking': return { label: 'Checking…', tone: 'neutral' };
+    case 'success': return { label: 'Matches enrollment', tone: 'good' };
+    case 'changed': return { label: 'Changed', tone: 'bad' };
+    case 'unavailable': return { label: 'Unavailable', tone: 'bad' };
+    case 'busy': case 'too_soon': return { label: 'Not tried', tone: 'neutral' };
+    case 'failed': return { label: 'Not checked', tone: 'neutral' };
   }
 }
