@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "recipe_id": "gemma-3-1b-it-4bit",
+  "recipe_version": 1,
+  "status": "unverified",
+  "display_name": "Gemma 3 1B IT, 4-bit",
+  "base_model": {
+    "repo_id": "unsloth/gemma-3-1b-it-unsloth-bnb-4bit",
+    "revision": "bfae90ad90f41a9be81bd68255d733bb80c97159"
+  },
+  "tokenizer_revision": "bfae90ad90f41a9be81bd68255d733bb80c97159",
+  "chat_template_sha256": "7de1c58e208eda46e9c7f86397df37ec49883aeece39fb961e0a6b24088dd3c4",
+  "chat_template_kwargs": {},
+  "supports_system_role": true,
+  "supports_tools": false,
+  "allowed_quantization": [
+    "4bit"
+  ]
+}
