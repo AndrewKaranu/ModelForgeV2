@@ -135,4 +135,5 @@ def build_local_app(
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan,
-                      compute=ComputeInventoryService(data_dir, training))
+                      compute=ComputeInventoryService(
+                          data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))

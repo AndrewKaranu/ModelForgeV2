@@ -384,6 +384,28 @@
           "cpu": {
             "$ref": "#/components/schemas/CpuStatus"
           },
+          "gpu_detection": {
+            "$ref": "#/components/schemas/GpuDetection"
+          },
+          "gpu_test": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GpuTestResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last Test GPU result for the current runtime and GPUs, in this controller session. Null if there is none, or the runtime or GPUs changed since."
+          },
+          "gpus": {
+            "description": "NVIDIA GPUs the driver lists. Listed, not shown to work.",
+            "items": {
+              "$ref": "#/components/schemas/GpuDevice"
+            },
+            "title": "Gpus",
+            "type": "array"
+          },
           "host": {
             "$ref": "#/components/schemas/HostInfo"
           },
@@ -404,7 +426,10 @@
           "training",
           "checks",
           "storage",
-          "next_action"
+          "next_action",
+          "gpu_detection",
+          "gpus",
+          "gpu_test"
         ],
         "title": "ComputeInventory",
         "type": "object"
@@ -1904,6 +1929,133 @@
           "steps"
         ],
         "title": "ExperimentView",
+        "type": "object"
+      },
+      "GpuDetection": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "detected",
+              "not_found",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "detail"
+        ],
+        "title": "GpuDetection",
+        "type": "object"
+      },
+      "GpuDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "memory_mib": {
+            "description": "Total VRAM in MiB, as the NVIDIA driver reports it.",
+            "minimum": 1.0,
+            "title": "Memory Mib",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "memory_mib"
+        ],
+        "title": "GpuDevice",
+        "type": "object"
+      },
+      "GpuTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The GPU the runtime's CUDA used. Null when the test didn't get that far.",
+            "title": "Device Name"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "scope": {
+            "description": "What this result covers. It is kept in memory for this controller session only.",
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "cuda_unavailable",
+              "torch_missing",
+              "compute_failed",
+              "wrong_result",
+              "timed_out",
+              "gpu_busy",
+              "runtime_missing",
+              "unsupported_platform",
+              "could_not_run"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tested_at": {
+            "format": "date-time",
+            "title": "Tested At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message",
+          "device_name",
+          "tested_at",
+          "duration_ms",
+          "scope"
+        ],
+        "title": "GpuTestResult",
+        "type": "object"
+      },
+      "GpuTestRunning": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "gpu_test_running",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "GpuTestRunning",
         "type": "object"
       },
       "HostInfo": {
@@ -4235,6 +4387,38 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/compute/gpu-test": {
+      "post": {
+        "description": "Run a tiny CUDA computation in the configured runtime's Python, once the user asks.\n\nIt downloads no model and trains nothing. It takes the GPU lock that training uses, so it never preempts a\nrun: if the lock is held the result is `gpu_busy`. Failures are results (`200`), not errors, so the page can\nexplain them. Only a second test while one is running is refused with `409`.",
+        "operationId": "testComputeGpu",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GpuTestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GpuTestRunning"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Test Compute Gpu",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
     "/api/compute/inventory": {
       "get": {
         "description": "Where training stands on this machine. Reading reuses the last host probe, and probes once if there is none.",

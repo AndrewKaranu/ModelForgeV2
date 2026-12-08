@@ -40,7 +40,10 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
     return page;
   };
   const probes = async () => (await readFile(join(control, 'probes.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
-  return { origin, folder, host, open, errors, probes, worker, context };
+  const gpus = (...devices) => writeFile(join(control, 'gpus.json'), JSON.stringify({ status: devices.length ? 'detected' : 'not_found', gpus: devices }));
+  const gpuTest = script => writeFile(join(control, 'gputest.json'), JSON.stringify(script));
+  const gpuTests = async () => (await readFile(join(control, 'gputests.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
+  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests };
 }
 
 test('Settings shows what can be done next, and rechecking follows a changed machine', async t => {
@@ -187,4 +190,133 @@ test('another site can neither read the inventory nor start a probe', async t =>
   // The cross-origin reads are refused by CORS or by the Origin check, and no recheck got through.
   assert.equal(await probes(), 1);
   assert.equal(await page.locator('[data-testid=training]').getAttribute('data-state'), 'runtime_missing');
+});
+
+const CARD = { name: 'NVIDIA GeForce RTX 4090', memory_mib: 24564 };
+
+test('Recheck shows the detected GPU model and VRAM, and a configured runtime is not called verified', async t => {
+  const { open, gpus, gpuTests, errors } = await start(t, { training: true });
+  await gpus();
+  const page = await open();
+  await page.locator('[data-testid=training][data-state=configured]').waitFor();
+  assert.equal(await page.locator('[data-testid=gpu]').getAttribute('data-detection'), 'not_found');
+  assert.equal(await page.locator('[data-testid=gpu-list]').count(), 0);
+
+  await gpus(CARD);
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  await page.locator('[data-testid=gpu][data-detection=detected]').waitFor();
+  const list = await page.locator('[data-testid=gpu-list]').innerText();
+  assert.match(list, /NVIDIA GeForce RTX 4090/);
+  assert.match(list, /24\.0 GiB VRAM/);
+
+  // Two different badges: the runtime is Configured, and execution is Not verified.
+  assert.equal(await page.locator('[data-check=runtime] .run-badge').innerText(), 'Configured');
+  assert.equal(await page.locator('[data-check=gpu_runtime] .run-badge').innerText(), 'Not verified');
+  // Detecting never ran a test, and nothing claims one.
+  assert.equal(await gpuTests(), 0);
+  assert.match(await page.locator('[data-testid=gpu-test-none]').innerText(), /No GPU test/);
+  assert.deepEqual(errors, []);
+});
+
+test('Test GPU runs once per click, shows the result, time and scope, and never claims training works', async t => {
+  const { open, gpus, gpuTest, gpuTests, errors } = await start(t, { training: true });
+  await gpus(CARD);
+  await gpuTest({ status: 'passed', name: CARD.name, delay: 0.6 });
+  const page = await open();
+  await page.locator('[data-testid=gpu][data-detection=detected]').waitFor();
+  assert.equal(await gpuTests(), 0, 'Opening the page must not test the GPU');
+
+  await page.getByRole('button', { name: 'Test GPU' }).click();
+  // While it runs, nothing else can start another test.
+  await page.getByRole('button', { name: 'Testing GPU…' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Testing GPU…' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: /^Recheck/ }).isDisabled(), true);
+  await page.locator('[data-testid=gpu-test][data-status=passed]').waitFor();
+  assert.equal(await gpuTests(), 1);
+  const result = await page.locator('[data-testid=gpu-test]').innerText();
+  assert.match(result, /Passed/);
+  assert.match(result, /NVIDIA GeForce RTX 4090/);
+  assert.match(result, /took \d+(\.\d)? (ms|s)/);
+  assert.match(result, /session/);
+  assert.match(result, /doesn’t show|doesn't show/);
+  // The execution check is still not verified: a tiny computation isn't training.
+  assert.equal(await page.locator('[data-check=gpu_runtime] .run-badge').innerText(), 'Not verified');
+
+  // Evidence is kept for this runtime and GPU: reloading shows the same result without another test.
+  await page.reload();
+  await page.locator('[data-testid=gpu-test][data-status=passed]').waitFor();
+  assert.equal(await gpuTests(), 1);
+
+  // A different GPU after a recheck is a different scope, so the old result isn't shown.
+  await gpus({ name: 'NVIDIA Other', memory_mib: 8192 });
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  await page.locator('[data-testid=gpu-test-none]').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('failed, busy and missing-runtime GPU tests each say what happened', async t => {
+  const { open, gpus, gpuTest, gpuTests } = await start(t, { training: true });
+  await gpus(CARD);
+  const page = await open();
+  await page.locator('[data-testid=gpu][data-detection=detected]').waitFor();
+  const cases = [
+    ['cuda_unavailable', /Failed/, /CUDA isn.t available/],
+    ['torch_missing', /Failed/, /couldn.t import torch/],
+    ['timed_out', /Timed out/, /stopped/],
+    ['gpu_busy', /GPU busy, not run/, /holds the GPU lock[\s\S]*nothing was interrupted/],
+    ['runtime_missing', /not run/, /No training runtime/],
+  ];
+  let count = 0;
+  for (const [status, badge, message] of cases) {
+    await gpuTest({ status, name: null });
+    await page.getByRole('button', { name: 'Test GPU' }).click();
+    await page.locator(`[data-testid=gpu-test][data-status=${status}]`).waitFor();
+    const text = await page.locator('[data-testid=gpu-test]').innerText();
+    assert.match(text, badge, status);
+    assert.match(text, message, status);
+    assert.equal(await gpuTests(), ++count);
+  }
+});
+
+test('Test GPU is unavailable without a configured runtime', async t => {
+  const { open, gpus, gpuTests } = await start(t);
+  await gpus(CARD);
+  const page = await open();
+  await page.locator('[data-testid=gpu][data-detection=detected]').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Test GPU' }).isDisabled(), true);
+  assert.match(await page.locator('[data-testid=gpu]').innerText(), /Needs a configured training runtime/);
+  assert.equal(await gpuTests(), 0);
+});
+
+test('another site cannot start a GPU test', async t => {
+  const { open, origin, gpus, gpuTest, gpuTests } = await start(t, { training: true });
+  await gpus(CARD);
+  await gpuTest({ status: 'passed', name: CARD.name });
+  const page = await open();
+  await page.locator('[data-testid=gpu][data-detection=detected]').waitFor();
+  const attacker = createHttpServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html');
+    response.end('<!doctype html><title>other site</title>');
+  });
+  attacker.listen(0, '127.0.0.1');
+  await once(attacker, 'listening');
+  t.after(() => attacker.close());
+  const other = await page.context().newPage();
+  await other.goto(`http://127.0.0.1:${attacker.address().port}/`);
+  const result = await other.evaluate(async target => {
+    const attempts = {};
+    for (const [name, options] of Object.entries({ cors: { method: 'POST' }, noCors: { method: 'POST', mode: 'no-cors' } })) {
+      try {
+        const response = await fetch(`${target}/api/compute/gpu-test`, options);
+        attempts[name] = { type: response.type, status: response.status };
+      } catch (error) {
+        attempts[name] = { error: error.name };
+      }
+    }
+    return attempts;
+  }, origin);
+  for (const attempt of Object.values(result)) {
+    assert.ok(attempt.error || attempt.status === 403 || attempt.type === 'opaque', JSON.stringify(attempt));
+  }
+  assert.equal(await gpuTests(), 0, 'The GPU test must not run for another site');
 });
