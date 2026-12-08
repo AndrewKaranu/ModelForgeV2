@@ -1,8 +1,4 @@
-"""Start, check, stop, and read training attempts on this machine.
-
-This is the boundary for remote workers. A remote host would offer the same methods over an
-authenticated connection, and wouldn't need to share any paths with the controller. POSIX only.
-"""
+"""Start, check, stop, and read training attempts on this POSIX machine."""
 
 import codecs
 import os
@@ -11,17 +7,17 @@ import signal
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO
 
 from pydantic import ValidationError
 
+from .attempt_host import JournalError, OutputChunk, ProcessState, SpecChangedError
 from .dataset_contracts import ArtifactRef
 from .process_lock import is_locked
-from .training_contracts import ArtifactFile
+from .training_contracts import ArtifactFile, RunKind
 from .worker_protocol import (
     ATTEMPT_LOCK,
     CHECKPOINTS,
@@ -52,12 +48,6 @@ from .worker_protocol import (
 )
 
 
-# not_started: nothing has run, but a launched process could still start.
-# running: the supervisor is running, or is taking its locks.
-# orphaned: the supervisor has exited, but another process in the attempt hasn't.
-# exited: everything has exited, so the journal can't change.
-ProcessState = Literal["not_started", "running", "orphaned", "exited"]
-
 # The worker gets only these variables. Credentials must never be added.
 _ENVIRONMENT = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CC", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
@@ -67,21 +57,6 @@ _ENVIRONMENT = (
 _LARGE_FOLDERS = (INPUTS, OUTBOX, COMPILED_CACHE)
 _MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 64 * 1024
-
-
-class JournalError(Exception):
-    """A complete journal line is invalid or out of order."""
-
-
-class SpecChangedError(Exception):
-    """The prepared spec isn't the one this attempt must use."""
-
-
-@dataclass(frozen=True)
-class OutputChunk:
-    text: str
-    next_offset: int
-    at_end: bool
 
 
 def worker_environment() -> dict[str, str]:
@@ -108,6 +83,11 @@ class LocalAttemptHost:
         self._launched: dict[str, subprocess.Popen] = {}
         # The last message read from each journal, and where the next one starts.
         self._read: dict[str, tuple[int, int]] = {}
+
+    def supports(self, kind: RunKind) -> bool:
+        if kind == "sft":
+            return self.command is not None
+        return kind == "eval" and self.evaluation_command is not None
 
     def _folder(self, attempt_id: str) -> Path:
         return self.root / attempt_id

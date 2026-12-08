@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
+from .attempt_host import AttemptHost, JournalError, ProcessState, SpecChangedError
 from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
 from .dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
@@ -26,7 +27,7 @@ from .dataset_store import DatasetStore
 from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_evaluation
 from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
-from .local_attempt_host import JournalError, LocalAttemptHost, ProcessState, SpecChangedError, input_files
+from .local_attempt_host import input_files
 from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
 from .sft_preflight import check_row_support
 from .training_contracts import (
@@ -144,7 +145,7 @@ class _InputError(Exception):
 
 class SftCoordinator:
     def __init__(
-        self, ledger: JobLedger, datasets: DatasetStore, host: LocalAttemptHost | None,
+        self, ledger: JobLedger, datasets: DatasetStore, host: AttemptHost | None,
         recipes: Mapping[str, ModelRecipe] | None = None,
     ):
         """Without a host or recipes, training can't start. Existing attempts need only the host."""
@@ -162,11 +163,11 @@ class SftCoordinator:
 
     @property
     def available(self) -> bool:
-        return self.host is not None and self.host.command is not None and bool(self.recipes)
+        return self.host is not None and self.host.supports("sft") and bool(self.recipes)
 
     @property
     def evaluation_available(self) -> bool:
-        return self.host is not None and self.host.evaluation_command is not None
+        return self.host is not None and self.host.supports("eval")
 
     def options(self) -> TrainingOptions:
         """The recipes a new run can use. None are listed when training can't start."""
@@ -340,6 +341,8 @@ class SftCoordinator:
             return
         # Check for processes before reading the journal. If they've all exited, it's complete.
         state = self.host.probe(attempt.attempt_id)
+        if state == "unknown":
+            return
         problem = self._save_messages(attempt) if attempt.active else None
         self._save_contact(attempt)
         active = self._is_active(attempt)
@@ -423,9 +426,9 @@ class SftCoordinator:
             # An earlier controller's supervisor is starting. If it stalls, its guard ends it.
             return
         launches = self._launches.get(attempt_id, 0)
-        command = self.host.evaluation_command if attempt.kind == "eval" else self.host.command
-        if launches >= _MAX_LAUNCHES or command is None:
-            self._finish(attempt, "not_started", _NOT_STARTED if command else _NO_WORKER)
+        supported = self.host.supports(attempt.kind)
+        if launches >= _MAX_LAUNCHES or not supported:
+            self._finish(attempt, "not_started", _NOT_STARTED if supported else _NO_WORKER)
             return
         try:
             # Build the spec from the database for every launch. The prepared file may have changed,
