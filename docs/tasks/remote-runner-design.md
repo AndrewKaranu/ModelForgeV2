@@ -1,0 +1,198 @@
+# Remote runner (#71) and Runpod lifecycle seam (#72): design note
+
+Status: Design draft for review. No implementation.
+
+Owner/tool: Claude Code
+Reviewer: unassigned
+Milestone:
+Dependencies: [MF-006a durable jobs](mf-006a-durable-jobs.md), [MF-006b worker](mf-006b-unsloth-worker.md), [overhaul plan, remote compute](../overhaul-plan.md#installation-and-remote-compute)
+Issue or PR: #71 (remote runner), #72 (Runpod seam). **Neither issue body was read. See [Evidence](#part-b-evidence-and-what-wasnt-checked).**
+Base commit: `4d927e2`
+Branch and worktree: `compute-remote-design`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-remote`
+Write scope: this file only.
+
+This note has two parts. **Part A is feature design**: proposals, none of them built or tested. **Part B is evidence**: what was read and what was not. Nothing in Part A should be quoted as verified behavior.
+
+---
+
+# Part A. Feature design (proposed, unverified)
+
+## A1. What the code does today
+
+Taken from reading the source. Nothing was run.
+
+- `LocalAttemptHost` (`local_attempt_host.py`) is the whole seam. Its docstring says a remote host "would offer the same methods over an authenticated connection" without shared paths. The controller-side methods are `prepare`, `launch`, `probe`, `has_started`, `request_stop`, `kill`, `last_contact`, `read_messages(after)`, `open_output_file`, `read_output(offset)`, `discard_checkpoint`, `discard_files` and `attempts_to_clean`.
+- The messages are already transport-ready. `worker_protocol.py` has a numbered journal (`WorkerMessage`) with `attempt_id` and `fence`, and a `key` that pins a number to exact content. Files are named by relative path with a sha256.
+- The controller already verifies what it pulls. `SftCoordinator._collect` streams outbox files into `artifacts.put(expected=...)`, which checks size and sha256. The ledger's `apply` is idempotent by message number and key, and rejects a wrong attempt or fence.
+- `mark_launched` is written **before** the launch (`job_ledger.py:784`), so a stopped controller can't forget a launch. `mark_released` is written only after every process has exited.
+- The coordinator reconciles by polling `probe`. It never sends a saved PID a signal.
+
+## A2. Gaps the remote case exposes
+
+These are the places where the local assumptions would be wrong over a network.
+
+1. **No "can't tell" state.** `ProcessState` is `not_started | running | orphaned | exited`. An unreachable host must not map to any of them. If it mapped to `not_started`, the coordinator would relaunch. If it mapped to `exited`, `_manage` would record `_DISCONNECTED` and interrupt the run (`sft_jobs.py:352`). **Proposal:** add `unknown`. `_manage` does nothing for it: no launch, no interrupt, no release.
+2. **The coordinator is typed to the local class.** `available` reads `host.command` and `host.evaluation_command` (`sft_jobs.py:165`, `:426`). `is_starting` and `kill_launched` only mean something for a child process of this controller. **Proposal:** extract an `AttemptHost` protocol. Replace the command attributes with `supports(kind)`. Remote implementations return `False` from `is_starting` and make `kill_launched` a no-op, because the remote agent owns its processes.
+3. **`attempt_id` is not validated.** `_folder` is `self.root / attempt_id`. That's fine when the controller is the only caller. A remote agent must accept only a single safe path component, or a bad request could escape the attempts folder.
+4. **`prepare` returns early if the folder exists** without comparing specs. A remote `prepare` must compare the stored `spec.json` bytes with the request and fail loudly on a difference.
+5. **Kill timing is in controller memory.** `_stop_requested` uses a monotonic clock started at the first tick. If the stop could not be delivered, the 30 s grace period expires while the host is unreachable, so the first delivered stop would become an immediate kill. **Proposal:** start the grace period at the first *acknowledged* stop.
+6. **`worker_id` is the string `"local"`.** The column exists in `run_attempts`, but nothing resolves a host from it. After a restart, an attempt must be reconciled against the host that launched it, never against whatever host is currently configured.
+
+## A3. Smallest first remote: a user-owned WSL/Linux machine over SSH
+
+**Scope:** one machine the user owns and controls, running Linux or WSL2 with the Unsloth runtime already installed. The user pairs it once. The controller then runs attempts on it through the same host protocol. No provisioning, no billing, no controller on the remote side.
+
+**Transport (proposed): one-shot SSH exec of a forced-command agent.**
+
+- Each host operation is one short `ssh` invocation of `modelforge-agent <op>`. It sends JSON, plus an input stream for uploads, and returns JSON, plus an output stream for downloads.
+- The agent is a thin wrapper that calls a real `LocalAttemptHost` rooted at a private directory on the remote machine. So the remote semantics are the local semantics, already exercised by the existing tests.
+- Every call is independent and all state is in the remote attempt folder. Reconnecting is therefore just the next call. There is no session to resume.
+- The controller sends one batched `status(attempt_id, after, output_offset)` per tick (probe, journal messages after the cursor, heartbeat, output chunk) so polling at 0.5 s doesn't cost five handshakes. Connection reuse (`ControlPersist`) is an optional optimization, not a requirement.
+
+**Why SSH rather than an HTTPS agent:** it adds no listening port and no enrollment-token store. It matches the overhaul plan's first workflow ("authenticated worker connection over an SSH tunnel"). The project already used SSH to the user's PC for earlier GPU sessions. The cost is process-per-call overhead and reliance on the user's `sshd` (see the WSL note below).
+
+### Verified identity (three separate claims; don't merge them)
+
+| Claim | Proposed mechanism |
+|---|---|
+| **Authenticated:** this controller may use the host | A dedicated key pair, restricted in the remote `authorized_keys` to a forced command (`command="modelforge-agent",restrict`): no shell, no forwarding. |
+| **Verified identity:** the host is the one the user paired | The SSH host-key fingerprint is shown to the user at pairing and pinned in a controller-owned `known_hosts` with `StrictHostKeyChecking=yes`. The agent also keeps a random `host_id` created at first init and returns it on every response. The controller pins that too. A reimaged WSL distro keeps its name but gets a new `host_id`, so it's refused. |
+| **Capable:** the runtime can train | Not identity. It comes from the existing preflight and `RuntimeFingerprint` pinned in `ValuesPinned`. |
+
+The controller never forwards its agent, tokens or environment. The worker environment stays the existing allowlist (`worker_environment()`), now built on the remote side. Provider and Hugging Face credentials never enter a spec.
+
+### Scoped artifacts
+
+- **Inputs, controller to host:** only the files named in the attempt's `AttemptSpec` are uploaded, each as `put_input(attempt_id, path, size, sha256)`. The agent writes with `copy_new`, checks size and sha256 (`measure_files`), and keeps the file only if they match. It has no access to the controller's artifact store and can't list anything.
+- **Outputs, host to controller:** the controller pulls only paths a journal message named, through `open_output_file`'s existing no-links, regular-file check, under `outbox/`. The controller then verifies against the message's sha256 as it does today. The agent trusts nothing it is told about a size or hash.
+- **Bounds:** per-file and per-message byte limits, an operation allowlist, `attempt_id` validation, and every request carries the attempt's `fence`. The agent refuses a mismatch with the stored spec.
+
+### Reconnect and cancel
+
+- **Reconnect:** the durable cursor is `journal_position` (already in the ledger). Output offsets are client-driven. After a drop, the next `status` call resumes. Messages are re-read from the cursor. Duplicates are no-ops in `apply`.
+- **While unreachable:** the run keeps its state. The UI shows "host unreachable since T" from `last_contact_at`. There is no relaunch and no interrupt. This follows the overhaul plan: *never launch a replacement merely because a lease expired*.
+- **Cancel:** the ledger records the cancel as it does today. The attempt stays `launched` and unreleased, so `worker_active` stays true. Each tick keeps sending `request_stop`, which is an idempotent file create. Once an ack arrives and `probe` reports `exited`, the coordinator calls `mark_released`. `kill` follows the existing escalation, but with the timing change in A2.5.
+- **A running job with no controller:** the remote supervisor already outlives its parent. A job started before the laptop slept can finish, and the controller synchronizes on reconnect.
+
+### Durable idempotency
+
+| Operation | Why a repeat is safe (proposed) |
+|---|---|
+| `prepare` | Folder present means compare the stored spec hash, then succeed or raise. |
+| `put_input` | Same path and sha256 succeeds. Different bytes for an existing path is a conflict. |
+| `launch` | The agent verifies the spec checksum, as `LocalAttemptHost.launch` does. Only one start is recorded (`STARTED`), and the locks stop a second supervisor from running. A lost launch ack is retried. |
+| `request_stop`, `kill` | File create that ignores `FileExistsError`. |
+| journal apply | Existing: number plus content key. |
+
+**Lost response is the case to test hardest:** the agent did the work and the ack never arrived. The controller's rule is *retry the same operation, never choose a different one*. A relaunch decision is only taken from a `probe` that actually returned `not_started`.
+
+### WSL tradeoff worth deciding early
+
+Earlier GPU sessions found that WSL stopped an idle distro and ended the controller; the fix was to hold a connection open with `sleep` ([MF-004a](mf-004a-evaluation.md)). One-shot SSH calls leave gaps with no connection. Training on the remote host could therefore die between polls. The documented outcome is safe: the next `probe` says `exited` without a terminal message, the run becomes a retryable `worker_disconnected`, and it resumes from the last checkpoint. It is still a bad experience. Options are a user-run keepalive step in the pairing wizard, or one long-lived multiplexed session. See decision D2.
+
+## A4. #72: reuse the runner for a paid provider
+
+**Split two concerns.**
+
+- `AttemptHost`: operate attempts on a machine. That is A3, unchanged.
+- `HostProvisioner`: obtain and release a machine. A user-owned host is a static provisioner with no lifecycle. A Runpod pod is a provisioner that yields an SSH endpoint, then hands it to the same remote host.
+
+So #72 adds lifecycle (create, wait ready, terminate, list) in front of #71 and adds no new attempt protocol. Provider specifics stay behind the adapter, as AGENTS requires: credentials, IDs and routing in the adapter only.
+
+### Non-duplicate spend
+
+The goal is: **at most one billable instance per attempt, and no instance left running after the attempt ends.**
+
+1. **Write-ahead intent.** Before any create call, insert a `provider_instances` row: `intent_id`, `attempt_id UNIQUE`, provider, state `intended`, a spend cap, and a deterministic tag derived from `intent_id` plus a controller install ID. `UNIQUE(attempt_id)` means a second create for the same attempt is refused by the database.
+2. **Create carries the tag** (and a client token if the provider supports one). State goes `intended` to `requested` before the call, then `created(provider_id)` after.
+3. **Crash or lost response while `requested`:** the next tick lists by tag. If an instance exists, adopt it. If the list shows none, retry only after a second list confirms. If the provider's listing is eventually consistent, the wait must outlast it. The provider's real consistency behavior is **unknown** and must be established in #72 before the retry rule is chosen.
+4. **A retry attempt is a new attempt.** It gets a new instance only after the previous one is confirmed terminated or the user explicitly accepts the risk.
+5. **Spend cap checked before create:** hourly rate times maximum duration must fit the run's budget. Both numbers are recorded in the row.
+6. **Teardown is what stops billing,** so it's durable and retried: `terminating` until the provider confirms, then `terminated`. It triggers on release, cancel, budget exhaustion, and success once outputs are verified and saved. Collect artifacts before teardown. A forced teardown (cancel or cap) may lose uncollected output, and the UI must say so.
+7. **Orphan sweep at startup:** list instances with this install's tag prefix. Show any without a live ledger row. Terminate automatically only those whose ledger row is already terminal.
+8. **Unknown is a state.** If the provider can't be reached, spending is assumed to continue. The UI shows it as `unknown, possibly billing`.
+
+### Identity for a fresh instance (the open problem)
+
+A new machine has no host key the user could have confirmed. Trust-on-first-use over the internet is not acceptable for a host that will receive private data. One candidate is for the controller to pass a one-time secret to the instance through the provider's own API (TLS), and have the agent return an HMAC over its host-key fingerprint. That binds the key to the provider channel. This is a **candidate only**. Whether the provider exposes a trustworthy channel or a console-reported key is unknown. It needs #72 research before an approach is chosen.
+
+## A5. Tests: fake transport first
+
+No network and no real SSH. All of this runs in CI on CPU, using the existing stand-in stages (see `docs/development.md`, CPU verification).
+
+**`FakeTransport`:** calls the agent's operation functions in process against a real `LocalAttemptHost` in a temp directory. Because it uses the real host, the journal, locks and file safety are exercised for real. Fault injection per call:
+
+- drop the request before the agent runs;
+- drop the response after the agent ran (lost ack);
+- deliver the request twice;
+- disconnect during an upload or download, or truncate the stream;
+- return a changed `host_id`;
+- go unreachable and later return;
+- split a message batch mid-journal.
+
+Cases to cover first:
+
+1. Unreachable host never relaunches and never interrupts (`unknown` is a no-op).
+2. Lost ack on `launch` and on `prepare`: retried, one supervisor, one `STARTED`.
+3. Upload truncated or mismatched hash is refused. A partial draft is removed.
+4. A pull with a bad hash is refused and never published. Path traversal and link names are refused.
+5. Changed `host_id` refuses every operation.
+6. Reconnect resumes from `journal_position` with no duplicate events.
+7. Cancel during an outage delivers the stop after reconnect, with grace timing starting at the first ack, and the attempt releases only after `exited`.
+8. A restart mid-attempt reconciles against the host recorded for that attempt.
+
+**`FakeProvider` (#72):** scripted create, list, terminate, and cost. Fault injection: create succeeds but the response is lost; create returns a 5xx; list lags; terminate fails N times; the instance disappears. The key assertion is a crash-point sweep: restart the coordinator after each durable write and check that **creates per attempt never exceed 1** and **every created instance ends terminated or listed as orphaned**.
+
+**Later, real SSH (not part of the first change):** a session run with the user's approval against their machine. Out of scope for this note and not yet planned in detail.
+
+## A6. Proposed slices
+
+1. Extract the `AttemptHost` protocol and the `unknown` state, move kill timing, and add `FakeTransport` with the tests above. No networking.
+2. Agent operations and an SSH transport. Fake-binary tests for command construction, forced command and pinning.
+3. Host registry, pairing flow, host resolved by `worker_id`. This needs a ledger migration (a new table). Per AGENTS, raise it with the migration owner before building.
+4. #72: `provider_instances` table, `HostProvisioner`, `FakeProvider` and the crash-point sweep. A real provider adapter comes after its API behavior is checked.
+
+## A7. Tradeoffs
+
+| Choice | Gain | Cost |
+|---|---|---|
+| SSH one-shot over a forced command | No new port or token store, stateless reconnect | Per-call handshake, depends on the user's `sshd`, can let WSL idle-stop |
+| Agent wraps real `LocalAttemptHost` | Same semantics and tests as local | The agent needs `modelforge` installed on the remote machine |
+| New `unknown` state | Can't relaunch or interrupt on a network error | Runs can sit in `running` while unreachable and need a user escape (cancel) |
+| Write-ahead intent with `UNIQUE(attempt_id)` | Database-enforced single create | A crash can leave `requested` that needs a provider lookup to resolve |
+| Teardown after verified outputs | No data loss on success | A stuck verification keeps an instance billing, so it needs a cap |
+| Separate provisioner and host | #72 doesn't touch the attempt protocol | Two interfaces to maintain |
+
+## A8. Decisions for review
+
+| ID | Decision | Recommendation |
+|---|---|---|
+| D1 | Transport: SSH forced-command one-shot, or a long-lived channel, or an HTTPS agent | One-shot SSH for the first slice |
+| D2 | WSL keepalive: user step in pairing, or a long-lived session | User step first. Revisit after seeing idle-stop in practice |
+| D3 | Where the host registry lives: new ledger table, or a separate store | Ledger table via the migration owner |
+| D4 | Grace for an unreachable host before the UI asks the user to act | Display only. No automatic action for user-owned hosts |
+| D5 | `unknown` added to `ProcessState`, or a separate exception | Add `unknown` (explicit in every `match`) |
+| D6 | Kill timer starts at the first ack | Yes |
+| D7 | #72: auto-terminate orphans, or only report them | Report. Terminate only when a ledger row is terminal |
+| D8 | #72: host identity for fresh instances | Open. Needs provider research. Don't use TOFU |
+| D9 | Whether the remote needs the same checkout of `modelforge` | Yes, same version, checked at pairing |
+
+## A9. Non-goals
+
+No always-on remote coordinator. No browser access to remote hosts. No Docker or task sandboxes. No multi-host scheduling. No provider other than the first one. No change to the journal or spec contracts.
+
+---
+
+# Part B. Evidence and what wasn't checked
+
+**Read (local files, read-only):** `AGENTS.md`, `docs/architecture.md`, `docs/development.md`, `docs/overhaul-plan.md` (remote compute and reliability sections), `docs/tasks/template.md`, `docs/tasks/mf-006a-durable-jobs.md`, `packages/modelforge/local_attempt_host.py`, `worker_protocol.py`, `sft_jobs.py` (coordinator), `job_ledger.py` (attempt ownership, `mark_launched`, `mark_released`, `apply`), the `run_attempts` table in `job_migrations.py`, and grep hits in `docs/` for WSL and remote hosts.
+
+**Not done, and why:**
+
+- **Issue scope:** The parent read #71 and #72 via `gh`. The proposed slices preserve the separation between a user-owned worker and paid provisioning. For #72, a deterministic tag and a database uniqueness constraint alone do not make provider create idempotent. If the provider cannot prove an ambiguous request had no effect, keep the attempt in reconciliation and do not automatically create another Pod. Require explicit launch consent, a maximum runtime, and visible cleanup or retained storage state.
+- **No code was run and no tests were executed.** Every behavior claim in Part A about existing code comes from reading it. Claims about `fcntl`-based locks, `probe` on a missing folder, and `supports(kind)` impact on callers beyond `sft_jobs.py` and `eval_jobs.py` were not traced fully.
+- **Not verified, external:** OpenSSH forced-command and `restrict` behavior, `sshd` under WSL, any Runpod API behavior (idempotency, listing consistency, billing, host-key availability), and whether `ControlPersist` is workable on the user's setup.
+- **No hosts, providers, credentials, GPUs or real data were touched.** No commit or push.
+- **No GPU evidence exists for any of this.** Per AGENTS, trainer, checkpoint and numerical compatibility over a remote host can't be claimed without a real GPU job in a later, approved session.
+
+**Next action:** read #71 and #72 with `gh`, reconcile this note with them, then get decisions D1 to D9 from the reviewer. Slice 1 can start once D5 and D6 are settled.
