@@ -44,6 +44,7 @@ from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, Field, ValidationError
 
 from .dataset_contracts import NonBlank, _Contract
+from .process_lock import gpu_lock_path, try_lock
 from .training_contracts import WorkerIssue
 
 
@@ -63,6 +64,11 @@ REAP_SECONDS = 2.0
 RECHECK_SECONDS = 5.0
 # A folder on a hung mount can block a free-space read. The page then says "unknown" instead of waiting.
 STORAGE_SECONDS = 3.0
+# `nvidia-smi` is fixed, read-only and bounded. It also works in WSL2 and needs no torch.
+GPU_QUERY_SECONDS = 8.0
+# Importing torch and starting CUDA can take a while on a cold start, so the GPU test gets longer than the probes.
+GPU_TEST_SECONDS = 60.0
+_WSL_NVIDIA_SMI = "/usr/lib/wsl/lib/nvidia-smi"
 INSTALL_RUNTIME_COMMAND = "(cd runtimes/unsloth && uv sync --locked) && uv run --locked modelforge start --runtime runtimes/unsloth"
 
 TrainingState = Literal["unsupported_platform", "hardware_unavailable", "host_incomplete", "runtime_missing", "configured"]
@@ -121,6 +127,32 @@ class NextAction(_Contract):
     )
 
 
+GpuDetectionStatus = Literal["detected", "not_found", "unavailable"]
+GpuTestStatus = Literal[
+    "passed", "cuda_unavailable", "torch_missing", "compute_failed", "wrong_result", "timed_out",
+    "gpu_busy", "runtime_missing", "unsupported_platform", "could_not_run",
+]
+
+
+class GpuDevice(_Contract):
+    name: NonBlank
+    memory_mib: int = Field(ge=1, description="Total VRAM in MiB, as the NVIDIA driver reports it.")
+
+
+class GpuDetection(_Contract):
+    status: GpuDetectionStatus
+    detail: NonBlank
+
+
+class GpuTestResult(_Contract):
+    status: GpuTestStatus
+    message: NonBlank
+    device_name: NonBlank | None = Field(description="The GPU the runtime's CUDA used. Null when the test didn't get that far.")
+    tested_at: AwareDatetime
+    duration_ms: int = Field(ge=0)
+    scope: NonBlank = Field(description="What this result covers. It is kept in memory for this controller session only.")
+
+
 class ComputeInventory(_Contract):
     checked_at: AwareDatetime = Field(description="When the host was last probed. Reading again doesn't probe again.")
     host: HostInfo
@@ -129,10 +161,23 @@ class ComputeInventory(_Contract):
     checks: tuple[ComputeCheck, ...]
     storage: StorageStatus
     next_action: NextAction
+    gpu_detection: GpuDetection
+    gpus: tuple[GpuDevice, ...] = Field(description="NVIDIA GPUs the driver lists. Listed, not shown to work.")
+    gpu_test: GpuTestResult | None = Field(
+        description=(
+            "The last Test GPU result for the current runtime and GPUs, in this controller session. "
+            "Null if there is none, or the runtime or GPUs changed since."
+        ),
+    )
 
 
 class ComputeApiError(_Contract):
     code: Literal["inventory_unavailable"]
+    message: NonBlank
+
+
+class GpuTestRunning(_Contract):
+    code: Literal["gpu_test_running"]
     message: NonBlank
 
 
@@ -166,6 +211,26 @@ _WORKER = (
     "The GPU, CUDA version, model download, and the runtime's own Python and build tools "
     "are checked by the worker when a run starts."
 )
+
+_GPU_DETECTION = {
+    "detected": "The NVIDIA driver lists these GPUs. Listing a GPU doesn't show that it works for training.",
+    "not_found": "No NVIDIA GPU was listed. `nvidia-smi` wasn't found or listed no device.",
+    "unavailable": "The GPU list couldn't be read. `nvidia-smi` failed, timed out or gave an unexpected answer.",
+}
+_GPU_SCOPE = "The configured training runtime and the GPUs listed now, for this controller session only. It isn't a training run."
+_NOT_TRAINING = "It doesn't show that training, checkpoints or numerical compatibility work."
+_GPU_TEST_TEXT: dict[str, str] = {
+    "passed": f"A small CUDA computation ran and synchronized in the configured runtime. {_NOT_TRAINING}",
+    "cuda_unavailable": "The runtime's torch started, but CUDA isn't available to it. Check that `nvidia-smi` lists the GPU, then recheck.",
+    "torch_missing": "The runtime's Python couldn't import torch. Reinstall the runtime with `uv sync --locked` in `runtimes/unsloth`.",
+    "compute_failed": "CUDA was available, but the small computation failed. The GPU or driver may be unhealthy.",
+    "wrong_result": "The GPU computed a wrong answer for a small sum. Don't trust this GPU for training until that's explained.",
+    "timed_out": f"The test didn't finish within {int(GPU_TEST_SECONDS)} seconds, so it was stopped with everything it started.",
+    "gpu_busy": "Another process holds the GPU lock, such as a training run. The test didn't start and nothing was interrupted. Try again when it finishes.",
+    "runtime_missing": "No training runtime is configured, or its Python is missing. Start ModelForge with `--runtime` first.",
+    "unsupported_platform": "The GPU test needs Linux, or WSL2 on Windows.",
+    "could_not_run": "The test couldn't run, or the runtime's Python gave no usable answer. Run `modelforge check`, then try again.",
+}
 
 _ACTIONS: dict[str, NextAction] = {
     "use_supported_host": NextAction(
@@ -228,6 +293,10 @@ class InventoryUnavailableError(Exception):
 
 class ProbeFailedError(Exception):
     """The child didn't give a usable answer in time. Carries no text from the child."""
+
+
+class GpuTestRunningError(Exception):
+    """A GPU test is already running. Tests never overlap."""
 
 
 class RecheckTooSoonError(Exception):
@@ -356,6 +425,178 @@ def probe_host(compile_timeout: float = COMPILE_SECONDS, *, total_timeout: float
         raise ProbeFailedError from None
 
 
+class _Slot:
+    """One kind of bounded child at a time. A killed child the system hasn't released blocks the next one."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.unreaped: "subprocess.Popen[bytes] | None" = None
+        self.held: int | None = None  # A GPU lock descriptor kept while its child can't be collected.
+
+    def stuck(self) -> bool:
+        """Whether a killed child is still not released. Frees what it held once it is. Call with `lock` held."""
+        if self.unreaped is None:
+            return False
+        if self.unreaped.poll() is None:
+            return True
+        self.unreaped = None
+        if self.held is not None:
+            os.close(self.held)
+            self.held = None
+        return False
+
+
+def run_bounded(
+    argv: list[str], timeout: float, slot: _Slot, *, env: dict[str, str] | None = None, hold: int | None = None,
+) -> tuple[int, bytes]:
+    """Run a fixed command in its own process group and return (exit code, first output bytes).
+
+    The same pattern as `probe_host`: the answer goes to a temporary file, not a pipe, the group is killed after any
+    exit and at `timeout`, and the child is collected only afterwards. Raises `TimeoutError` at the limit and
+    `ProbeFailedError` if the child can't start or a previous one is still stuck. Call with `slot.lock` held. If a
+    killed child can't be collected, `hold` (a descriptor) stays open in the slot until it is.
+    """
+    if slot.stuck():
+        raise ProbeFailedError
+    options: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {}
+    with tempfile.TemporaryFile() as answer:
+        try:
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=answer, stderr=subprocess.DEVNULL, close_fds=True, env=env, **options,
+            )
+        except (OSError, ValueError):
+            raise ProbeFailedError from None
+        try:
+            if _wait_exit(process, timeout):
+                _kill_group(process)
+                process.wait()
+            else:
+                _kill_group(process)
+                try:
+                    process.wait(timeout=REAP_SECONDS)
+                except subprocess.TimeoutExpired:
+                    slot.unreaped, slot.held = process, hold
+                raise TimeoutError
+        except BaseException:
+            _kill_group(process)
+            raise
+        answer.seek(0)
+        output = answer.read(_MAX_OUTPUT + 1)
+    return process.returncode, output
+
+
+_gpu_query_slot = _Slot()
+_gpu_test_slot = _Slot()
+
+
+def _nvidia_smi() -> str | None:
+    return shutil.which("nvidia-smi") or (_WSL_NVIDIA_SMI if os.path.isfile(_WSL_NVIDIA_SMI) else None)
+
+
+def _printable(text: str, limit: int = 80) -> str:
+    """Printable ASCII only, so a device name can't carry markup, paths or control characters."""
+    return "".join(ch for ch in text if " " <= ch <= "~")[:limit].strip()
+
+
+def detect_gpus() -> tuple[GpuDetectionStatus, tuple[GpuDevice, ...]]:
+    """List NVIDIA GPUs with a fixed read-only `nvidia-smi` query. No torch, so it works in WSL2 and beside training."""
+    tool = _nvidia_smi()
+    if tool is None:
+        return "not_found", ()
+    argv = [tool, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]
+    env = {"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"}
+    try:
+        with _gpu_query_slot.lock:
+            code, output = run_bounded(argv, GPU_QUERY_SECONDS, _gpu_query_slot, env=env)
+    except (TimeoutError, ProbeFailedError):
+        return "unavailable", ()
+    if code != 0 or len(output) > _MAX_OUTPUT:
+        return "unavailable", ()
+    devices: list[GpuDevice] = []
+    try:
+        for line in output.decode("ascii").splitlines():
+            if line.strip():
+                name, _, memory = line.rpartition(",")
+                devices.append(GpuDevice(name=_printable(name), memory_mib=int(memory.strip())))
+    except (ValueError, ValidationError):
+        return "unavailable", ()
+    if len(devices) > 16:
+        return "unavailable", ()
+    return ("detected", tuple(devices)) if devices else ("not_found", ())
+
+
+# Runs in the runtime's Python: a tiny CUDA computation and a sync. No model, no download, no training.
+_GPU_TEST_SOURCE = """\
+import json, sys
+def done(status, **extra):
+    sys.stdout.write(json.dumps(dict(extra, status=status)))
+    sys.stdout.flush()
+    raise SystemExit(0)
+try:
+    import torch
+except Exception:
+    done('torch_missing')
+try:
+    if not torch.cuda.is_available():
+        done('cuda_unavailable')
+    name = str(torch.cuda.get_device_name(0))
+    x = torch.arange(1024, device='cuda', dtype=torch.float32)
+    total = float((x * 2 + 1).sum().item())
+    torch.cuda.synchronize()
+except Exception:
+    done('compute_failed')
+done('passed' if total == 1048576.0 else 'wrong_result', device_name=name)
+"""
+_CHILD_STATUSES = {"passed", "cuda_unavailable", "torch_missing", "compute_failed", "wrong_result"}
+
+
+def _parse_test_answer(output: bytes) -> tuple[GpuTestStatus, str | None]:
+    try:
+        answer = json.loads(output)
+        status, name = answer["status"], answer.get("device_name")
+    except (ValueError, KeyError, TypeError):
+        return "could_not_run", None
+    if status not in _CHILD_STATUSES:
+        return "could_not_run", None
+    return status, (_printable(name) or None) if isinstance(name, str) else None
+
+
+def run_gpu_test(python: Path | None, *, timeout: float = GPU_TEST_SECONDS) -> tuple[GpuTestStatus, str | None]:
+    """Run the tiny CUDA check in the runtime's Python. Never takes the GPU from a process that holds it.
+
+    It takes the GPU lock that training and evaluation use. If another process holds it, the test doesn't start and
+    nothing is interrupted. The lock is kept until the child's whole group is gone, so a run can't start under a test.
+    """
+    if os.name != "posix":
+        return "unsupported_platform", None
+    if python is None or not python.is_file():
+        return "runtime_missing", None
+    with _gpu_test_slot.lock:
+        if _gpu_test_slot.stuck():
+            return "gpu_busy", None
+        try:
+            lock = try_lock(gpu_lock_path())
+        except OSError:
+            return "could_not_run", None
+        if lock is None:
+            return "gpu_busy", None
+        # -I keeps the runtime's own packages but ignores PYTHON* variables, the user's site folder and the current folder.
+        argv = [str(python), "-I", "-c", _GPU_TEST_SOURCE]
+        env = {"PATH": os.environ.get("PATH", ""), "LC_ALL": "C", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        try:
+            code, output = run_bounded(argv, timeout, _gpu_test_slot, env=env, hold=lock)
+        except TimeoutError:
+            return "timed_out", None
+        except ProbeFailedError:
+            return "could_not_run", None
+        finally:
+            if _gpu_test_slot.held != lock:  # Kept only if a killed child couldn't be collected yet.
+                os.close(lock)
+    if code != 0 or len(output) > _MAX_OUTPUT:
+        return "could_not_run", None
+    return _parse_test_answer(output)
+
+
 # ==================== The service ====================
 
 
@@ -425,14 +666,27 @@ class ComputeInventoryService:
 
     `training` is the controller's coordinator, or None. Only `available` and the recipe IDs are read.
     `probe` takes `compile_timeout` and returns the host's issues. The default is `probe_host`, which runs the
-    worker's own preflight in a child process. `recheck_interval` and `clock` exist so tests don't have to wait.
+    worker's own preflight in a child process. `gpu_detect` lists the GPUs and `gpu_test` runs the CUDA check in
+    the runtime's Python (`gpu_test_python`). Their defaults read `nvidia-smi` and run a child, and when `probe` is
+    given the default detection finds nothing, so tests never touch a real GPU. `recheck_interval` and `clock`
+    exist so tests don't have to wait.
     """
 
     def __init__(
         self, data_dir: Path, training: Any, *, probe: Callable[..., tuple[WorkerIssue, ...]] | None = None,
         recheck_interval: float = RECHECK_SECONDS, clock: Callable[[], float] = time.monotonic,
+        gpu_detect: Callable[[], tuple[GpuDetectionStatus, tuple[GpuDevice, ...]]] | None = None,
+        gpu_test: Callable[[Path | None], tuple[GpuTestStatus, str | None]] | None = None,
+        gpu_test_python: Path | None = None,
     ):
         self._data_dir, self._training, self._probe = data_dir, training, probe
+        self._gpu_detect = gpu_detect or (detect_gpus if probe is None else (lambda: ("not_found", ())))
+        self._gpu_test, self._gpu_test_python = gpu_test or run_gpu_test, gpu_test_python
+        self._gpus: tuple[GpuDevice, ...] = ()
+        self._gpu_status: GpuDetectionStatus = "not_found"
+        # The last test and the runtime and GPUs it covered. It is kept in memory only, so a restart forgets it.
+        self._tested: tuple[GpuTestResult, tuple[Any, ...]] | None = None
+        self._testing = _Flight(self._run_gpu_test)
         self._recheck_interval, self._clock = recheck_interval, clock
         self._issues: tuple[WorkerIssue, ...] | None = None
         self._checked_at = datetime.now(UTC)
@@ -441,13 +695,16 @@ class ComputeInventoryService:
         self._probing = _Flight(self._run_probe, self._probed)
         self._measuring = _Flight(self._measure_free_bytes)
 
-    def _run_probe(self) -> tuple[WorkerIssue, ...]:
-        return tuple((self._probe or probe_host)(compile_timeout=COMPILE_SECONDS))
+    def _run_probe(self) -> tuple[tuple[WorkerIssue, ...], tuple[GpuDetectionStatus, tuple[GpuDevice, ...]]]:
+        issues = tuple((self._probe or probe_host)(compile_timeout=COMPILE_SECONDS))
+        # A platform that can't train has nothing to list, and nvidia-smi there would only confuse.
+        unsupported = any(issue.code == "unsupported_platform" for issue in issues)
+        return issues, ("not_found", ()) if unsupported else self._gpu_detect()
 
-    def _probed(self, ok: bool, issues: Any) -> None:
+    def _probed(self, ok: bool, found: Any) -> None:
         # A failed probe keeps the last good result, so reading can't be used to get around the recheck limit.
         if ok:
-            self._issues, self._checked_at = issues, datetime.now(UTC)
+            (self._issues, (self._gpu_status, self._gpus)), self._checked_at = found, datetime.now(UTC)
         if self._started_by_recheck:
             self._last_recheck = self._clock()
 
@@ -474,7 +731,51 @@ class ComputeInventoryService:
         assert self._issues is not None
         issues, checked_at = self._issues, self._checked_at
         recipes = sorted(getattr(self._training, "recipes", None) or {}) if getattr(self._training, "available", False) else []
-        return _build(issues, tuple(recipes), await self._storage(bool(recipes)), checked_at)
+        return _build(
+            issues, tuple(recipes), await self._storage(bool(recipes)), checked_at,
+            self._gpu_status, self._gpus, self._current_test(),
+        )
+
+    def _scope(self) -> tuple[Any, ...]:
+        return (str(self._gpu_test_python), self._gpus)
+
+    def _current_test(self) -> GpuTestResult | None:
+        """Evidence counts only for the runtime and GPUs it was gathered on."""
+        return self._tested[0] if self._tested is not None and self._tested[1] == self._scope() else None
+
+    def _run_gpu_test(self) -> tuple[GpuTestResult, tuple[Any, ...]]:
+        scope, started = self._scope(), time.monotonic()
+        tested_at = datetime.now(UTC)
+        status, name = self._gpu_test(self._gpu_test_python)
+        result = GpuTestResult(
+            status=status, message=_GPU_TEST_TEXT[status], device_name=name, tested_at=tested_at,
+            duration_ms=max(0, round((time.monotonic() - started) * 1000)), scope=_GPU_SCOPE,
+        )
+        return result, scope
+
+    async def test_gpu_async(self) -> GpuTestResult:
+        """Run the GPU test once at a time. Raises `GpuTestRunningError` if one is already running.
+
+        The probe runs first if it hasn't, so the result is stored against the GPUs it was run on.
+        """
+        if not self._testing.idle:
+            raise GpuTestRunningError
+        if self._issues is None:
+            try:
+                await self.inventory_async()
+            except InventoryUnavailableError:
+                pass  # The test doesn't need the host probe. Without it, it just has no GPU list to be scoped to.
+        if not self._testing.idle:
+            raise GpuTestRunningError
+        ok, found = await self._testing.run()
+        if not ok:
+            return GpuTestResult(
+                status="could_not_run", message=_GPU_TEST_TEXT["could_not_run"], device_name=None,
+                tested_at=datetime.now(UTC), duration_ms=0, scope=_GPU_SCOPE,
+            )
+        result, scope = found
+        self._tested = (result, scope)
+        return result
 
     def inventory(self, *, recheck: bool = False) -> ComputeInventory:
         """The same, for scripts and tests that have no event loop running."""
@@ -511,6 +812,7 @@ class ComputeInventoryService:
 
 def _build(
     issues: tuple[WorkerIssue, ...], recipes: tuple[str, ...], storage: StorageStatus, checked_at: datetime,
+    gpu_status: GpuDetectionStatus = "not_found", gpus: tuple[GpuDevice, ...] = (), gpu_test: GpuTestResult | None = None,
 ) -> ComputeInventory:
     codes = {issue.code for issue in issues}
     known = {"unsupported_platform", "driver_unavailable", "compiler_missing", "python_headers_missing"}
@@ -575,6 +877,7 @@ def _build(
         cpu=CpuStatus(available=True, detail="CPU test runs need no GPU or training runtime."),
         training=TrainingStatus(state=state, headline=headline),  # type: ignore[arg-type]
         checks=tuple(checks), storage=storage, next_action=_ACTIONS[action],
+        gpu_detection=GpuDetection(status=gpu_status, detail=_GPU_DETECTION[gpu_status]), gpus=gpus, gpu_test=gpu_test,
     )
 
 
@@ -593,6 +896,7 @@ _UNAVAILABLE = ComputeApiError(
 )
 _ERRORS: dict[int | str, dict[str, Any]] = {503: {"model": ComputeApiError}}
 _RECHECK_ERRORS: dict[int | str, dict[str, Any]] = {**_ERRORS, 429: {"model": RecheckLimit}}
+_TEST_ERRORS: dict[int | str, dict[str, Any]] = {409: {"model": GpuTestRunning}}
 
 
 async def _respond(service: ComputeInventoryService, recheck: bool) -> Any:
@@ -622,3 +926,18 @@ async def recheck_compute_inventory(service: Service) -> ComputeInventory:
     work: the checks also refuse a state-changing request that a browser marks as cross-site, even without an Origin.
     """
     return await _respond(service, True)
+
+
+@compute_router.post("/gpu-test", responses=_TEST_ERRORS, operation_id="testComputeGpu")
+async def test_compute_gpu(service: Service) -> GpuTestResult:
+    """Run a tiny CUDA computation in the configured runtime's Python, once the user asks.
+
+    It downloads no model and trains nothing. It takes the GPU lock that training uses, so it never preempts a
+    run: if the lock is held the result is `gpu_busy`. Failures are results (`200`), not errors, so the page can
+    explain them. Only a second test while one is running is refused with `409`.
+    """
+    try:
+        return await service.test_gpu_async()
+    except GpuTestRunningError:
+        busy = GpuTestRunning(code="gpu_test_running", message="A GPU test is already running. Wait for it to finish.")
+        return JSONResponse(busy.model_dump(mode="json"), status_code=409)  # type: ignore[return-value]

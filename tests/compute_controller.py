@@ -4,16 +4,21 @@ MODELFORGE_TEST_CONTROL is a folder. `host.json` holds {"codes": [...]}, the iss
 and is read at each probe. Every probe appends a line to `probes.log`. Set MODELFORGE_TEST_TRAINING to
 `1` for a controller with the stand-in training stages, which counts as a configured runtime. Set
 MODELFORGE_TEST_RECHECK_SECONDS to turn on the recheck limit, which is off here by default.
+
+`gpus.json` holds {"status": "detected", "gpus": [{"name": ..., "memory_mib": ...}]} and is read at each probe. For
+the GPU test, `gputest.json` holds {"status": ..., "name": ..., "delay": seconds} and is read when the test runs.
+Each test appends a line to `gputests.log`. No real GPU, nvidia-smi or runtime Python is used.
 """
 
 import json
 import os
+import time
 from pathlib import Path
 
 from sft_controller import setup
 
 from modelforge.api import build_local_app
-from modelforge.compute_inventory import ComputeInventoryService
+from modelforge.compute_inventory import ComputeInventoryService, GpuDevice
 from modelforge.training_contracts import WorkerIssue
 
 MESSAGE = "Scripted by the test. /private/should-not-be-copied"
@@ -33,5 +38,23 @@ def create():
     data_dir = Path(os.environ["MODELFORGE_DATA_DIR"])
     # No limit unless a test asks for one, so tests that recheck back to back don't have to wait.
     interval = float(os.environ.get("MODELFORGE_TEST_RECHECK_SECONDS", "0"))
-    app.state.compute = ComputeInventoryService(data_dir, app.state.training, probe=probe, recheck_interval=interval)
+
+    def gpu_detect():
+        path = control / "gpus.json"
+        if not path.exists():
+            return "not_found", ()
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return found["status"], tuple(GpuDevice(**gpu) for gpu in found["gpus"])
+
+    def gpu_test(_python):
+        with (control / "gputests.log").open("a", encoding="utf-8") as log:
+            log.write("test\n")
+        script = json.loads((control / "gputest.json").read_text(encoding="utf-8"))
+        time.sleep(script.get("delay", 0))
+        return script["status"], script.get("name")
+
+    app.state.compute = ComputeInventoryService(
+        data_dir, app.state.training, probe=probe, recheck_interval=interval,
+        gpu_detect=gpu_detect, gpu_test=gpu_test, gpu_test_python=control / "runtime-python",
+    )
     return app

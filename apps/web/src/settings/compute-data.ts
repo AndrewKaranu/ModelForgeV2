@@ -1,5 +1,5 @@
-import { getComputeInventory, recheckComputeInventory } from '../api/generated/runs';
-import type { ComputeCheck, ComputeInventory } from '../api/generated/runs';
+import { getComputeInventory, recheckComputeInventory, testComputeGpu } from '../api/generated/runs';
+import type { ComputeCheck, ComputeInventory, GpuTestResult } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { errorCode, requestError } from '../requests';
 import type { Tone } from '../runs/run-ui';
@@ -65,6 +65,50 @@ export async function loadInventory(client: Client, recheck: boolean, signal?: A
   }
   if (!result.data || typeof result.data.training?.state !== 'string' || !Array.isArray(result.data.checks)) {
     throw new Error(requestError(result, 'The compute check could not be loaded.'));
+  }
+  return result.data;
+}
+
+/** What the badge says. A configured runtime is "Configured", never "OK", and what only a run can show is "Not verified". */
+export function checkBadge(check: ComputeCheck): { label: string; tone: Tone } {
+  const tone = checkTone(check);
+  if (check.status === 'problem') return { label: 'Problem', tone };
+  if (check.evidence === 'configured') return { label: 'Configured', tone };
+  if (check.evidence === 'not_checked' || check.status === 'unknown') return { label: 'Not verified', tone };
+  return { label: 'OK', tone };
+}
+
+export function formatVram(mib: number) {
+  return `${(mib / 1024).toFixed(1)} GiB`;
+}
+
+export function formatDuration(ms: number) {
+  return ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** Only a pass is good news. A busy GPU or a missing runtime means nothing was tried, so it isn't a failure of the GPU. */
+export function gpuTestBadge(status: GpuTestResult['status']): { label: string; tone: Tone } {
+  switch (status) {
+    case 'passed': return { label: 'Passed', tone: 'good' };
+    case 'gpu_busy': return { label: 'GPU busy, not run', tone: 'neutral' };
+    case 'runtime_missing': return { label: 'No runtime, not run', tone: 'neutral' };
+    case 'unsupported_platform': return { label: 'Unsupported, not run', tone: 'neutral' };
+    case 'timed_out': return { label: 'Timed out', tone: 'bad' };
+    default: return { label: 'Failed', tone: 'bad' };
+  }
+}
+
+/** A second test was refused because one is already running. */
+export class GpuTestRunning extends Error {}
+
+/** Run the small CUDA check. The controller never starts it on its own, only on this user-started request. */
+export async function runGpuTest(client: Client, signal?: AbortSignal): Promise<GpuTestResult> {
+  const result = await testComputeGpu({ client, signal });
+  if (result.response?.status === 409 && errorCode(result) === 'gpu_test_running') {
+    throw new GpuTestRunning('A GPU test is already running. Wait for it to finish.');
+  }
+  if (!result.data || typeof result.data.status !== 'string' || typeof result.data.message !== 'string') {
+    throw new Error(requestError(result, 'The GPU test could not be started.'));
   }
   return result.data;
 }

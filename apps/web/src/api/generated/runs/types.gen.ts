@@ -246,6 +246,17 @@ export type ComputeInventory = {
      */
     checks: Array<ComputeCheck>;
     cpu: CpuStatus;
+    gpu_detection: GpuDetection;
+    /**
+     * The last Test GPU result for the current runtime and GPUs, in this controller session. Null if there is none, or the runtime or GPUs changed since.
+     */
+    gpu_test: GpuTestResult | null;
+    /**
+     * Gpus
+     *
+     * NVIDIA GPUs the driver lists. Listed, not shown to work.
+     */
+    gpus: Array<GpuDevice>;
     host: HostInfo;
     next_action: NextAction;
     storage: StorageStatus;
@@ -1019,6 +1030,84 @@ export type ExperimentView = {
      * A newer revision exists. This one keeps its runs but takes only cancel.
      */
     superseded: boolean;
+};
+
+/**
+ * GpuDetection
+ */
+export type GpuDetection = {
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Status
+     */
+    status: 'detected' | 'not_found' | 'unavailable';
+};
+
+/**
+ * GpuDevice
+ */
+export type GpuDevice = {
+    /**
+     * Memory Mib
+     *
+     * Total VRAM in MiB, as the NVIDIA driver reports it.
+     */
+    memory_mib: number;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
+ * GpuTestResult
+ */
+export type GpuTestResult = {
+    /**
+     * Device Name
+     *
+     * The GPU the runtime's CUDA used. Null when the test didn't get that far.
+     */
+    device_name: string | null;
+    /**
+     * Duration Ms
+     */
+    duration_ms: number;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Scope
+     *
+     * What this result covers. It is kept in memory for this controller session only.
+     */
+    scope: string;
+    /**
+     * Status
+     */
+    status: 'passed' | 'cuda_unavailable' | 'torch_missing' | 'compute_failed' | 'wrong_result' | 'timed_out' | 'gpu_busy' | 'runtime_missing' | 'unsupported_platform' | 'could_not_run';
+    /**
+     * Tested At
+     */
+    tested_at: string;
+};
+
+/**
+ * GpuTestRunning
+ */
+export type GpuTestRunning = {
+    /**
+     * Code
+     */
+    code: 'gpu_test_running';
+    /**
+     * Message
+     */
+    message: string;
 };
 
 /**
@@ -2233,6 +2322,31 @@ export type WorkerIssue = {
      */
     message: string;
 };
+
+export type TestComputeGpuData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/gpu-test';
+};
+
+export type TestComputeGpuErrors = {
+    /**
+     * Conflict
+     */
+    409: GpuTestRunning;
+};
+
+export type TestComputeGpuError = TestComputeGpuErrors[keyof TestComputeGpuErrors];
+
+export type TestComputeGpuResponses = {
+    /**
+     * Successful Response
+     */
+    200: GpuTestResult;
+};
+
+export type TestComputeGpuResponse = TestComputeGpuResponses[keyof TestComputeGpuResponses];
 
 export type GetComputeInventoryData = {
     body?: never;

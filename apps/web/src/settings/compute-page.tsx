@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ComputeCheck, ComputeInventory } from '../api/generated/runs';
+import type { ComputeInventory, GpuTestResult } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
-import { RecheckLimited, checkTone, evidenceLabel, formatBytes, loadInventory, recheckLabel } from './compute-data';
-
-const statusLabels: Record<ComputeCheck['status'], string> = { ok: 'OK', problem: 'Problem', unknown: 'Not checked' };
+import {
+  RecheckLimited, checkBadge, evidenceLabel, formatBytes, formatDuration, formatVram, gpuTestBadge, loadInventory, recheckLabel, runGpuTest,
+} from './compute-data';
 
 /** Settings → Compute & Storage. It only reads. Commands are shown for the user to run, never run by the app. */
 export function ComputePage({ client }: { client: Client }) {
@@ -16,6 +16,10 @@ export function ComputePage({ client }: { client: Client }) {
   const [waiting, setWaiting] = useState(0);
   // Only the latest request may change the page, so a slow older answer can't replace a newer one.
   const latest = useRef<AbortController | null>(null);
+  // A GPU test starts only from a click, and only one runs at a time.
+  const [testing, setTesting] = useState(false);
+  const [testError, setTestError] = useState('');
+  const testRun = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (waiting <= 0) return;
@@ -47,8 +51,30 @@ export function ComputePage({ client }: { client: Client }) {
 
   useEffect(() => {
     void load(false);
-    return () => latest.current?.abort();
+    return () => {
+      latest.current?.abort();
+      testRun.current?.abort();
+    };
   }, [load]);
+
+  const testGpu = useCallback(async () => {
+    if (testRun.current) return;
+    const controller = new AbortController();
+    testRun.current = controller;
+    setTesting(true);
+    setTestError('');
+    try {
+      const result: GpuTestResult = await runGpuTest(client, controller.signal);
+      if (!controller.signal.aborted) setInventory(current => (current ? { ...current, gpu_test: result } : current));
+    } catch (problem) {
+      if (!controller.signal.aborted) setTestError(problem instanceof Error && problem.message ? problem.message : 'The GPU test could not be started.');
+    } finally {
+      if (testRun.current === controller) testRun.current = null;
+      if (!controller.signal.aborted) setTesting(false);
+    }
+  }, [client]);
+
+  const runtimeReady = inventory?.checks.some(check => check.id === 'runtime' && check.status === 'ok') ?? false;
 
   return (
     <>
@@ -57,7 +83,7 @@ export function ComputePage({ client }: { client: Client }) {
           <h1>Compute &amp; Storage</h1>
           <p>What this machine can do for training. This page only looks. It never installs or changes anything.</p>
         </div>
-        <button className="button button-primary" disabled={busy || waiting > 0} onClick={() => void load(true)}>{recheckLabel(busy && !!inventory, waiting)}</button>
+        <button className="button button-primary" disabled={busy || testing || waiting > 0} onClick={() => void load(true)}>{recheckLabel(busy && !!inventory, waiting)}</button>
       </div>
       {error && (
         <div className="panel inline-error" role="alert">
@@ -93,16 +119,54 @@ export function ComputePage({ client }: { client: Client }) {
           <section className="panel compute-checks" aria-labelledby="compute-checks">
             <h2 id="compute-checks">Training checks</h2>
             <ul className="compute-list">
-              {inventory.checks.map(check => (
-                <li key={check.id} data-check={check.id} data-status={check.status} data-evidence={check.evidence}>
-                  <div className="compute-row"><strong>{check.label}</strong><Badge label={statusLabels[check.status]} tone={checkTone(check)} /></div>
-                  <p>{check.detail}</p>
-                  <small className="muted">{evidenceLabel(check.evidence)}</small>
-                </li>
-              ))}
+              {inventory.checks.map(check => {
+                const badge = checkBadge(check);
+                return (
+                  <li key={check.id} data-check={check.id} data-status={check.status} data-evidence={check.evidence}>
+                    <div className="compute-row"><strong>{check.label}</strong><Badge label={badge.label} tone={badge.tone} /></div>
+                    <p>{check.detail}</p>
+                    <small className="muted">{evidenceLabel(check.evidence)}</small>
+                  </li>
+                );
+              })}
             </ul>
           </section>
-          <section className="panel compute-storage" aria-labelledby="compute-storage" data-status={inventory.storage.status}>
+          <section className="panel compute-gpu" aria-labelledby="compute-gpu" data-testid="gpu" data-detection={inventory.gpu_detection.status}>
+            <h2 id="compute-gpu">GPU</h2>
+            <p>{inventory.gpu_detection.detail}</p>
+            {inventory.gpus.length > 0 && (
+              <ul className="compute-list" data-testid="gpu-list">
+                {inventory.gpus.map((gpu, index) => (
+                  <li key={index}><div className="compute-row"><strong>{gpu.name}</strong><span>{formatVram(gpu.memory_mib)} VRAM</span></div></li>
+                ))}
+              </ul>
+            )}
+            <p>
+              <button className="button button-secondary" disabled={testing || !runtimeReady} onClick={() => void testGpu()}>
+                {testing ? 'Testing GPU…' : 'Test GPU'}
+              </button>
+              {!runtimeReady && <small className="muted"> Needs a configured training runtime.</small>}
+            </p>
+            <small className="muted">Runs one tiny CUDA computation in the configured runtime. It downloads no model and trains nothing. It won’t start while a run holds the GPU.</small>
+            {testing && <p role="status">Testing the GPU. The first test can take up to a minute.</p>}
+            {testError && <p role="alert" className="inline-error">{testError}</p>}
+            {inventory.gpu_test ? (
+              <div className="compute-test" data-testid="gpu-test" data-status={inventory.gpu_test.status}>
+                <div className="compute-row">
+                  <strong>Last GPU test</strong>
+                  <Badge label={gpuTestBadge(inventory.gpu_test.status).label} tone={gpuTestBadge(inventory.gpu_test.status).tone} />
+                </div>
+                <p>{inventory.gpu_test.message}</p>
+                <small className="muted">
+                  {inventory.gpu_test.device_name ? `${inventory.gpu_test.device_name}. ` : ''}
+                  Ran <Time at={inventory.gpu_test.tested_at} /> and took {formatDuration(inventory.gpu_test.duration_ms)}. {inventory.gpu_test.scope}
+                </small>
+              </div>
+            ) : (
+              <p className="muted" data-testid="gpu-test-none">No GPU test for this runtime and GPU in this session.</p>
+            )}
+          </section>
+          <section className="panel compute-storage"aria-labelledby="compute-storage" data-status={inventory.storage.status}>
             <h2 id="compute-storage">Storage</h2>
             <p>{inventory.storage.detail}</p>
             <dl className="facts">
