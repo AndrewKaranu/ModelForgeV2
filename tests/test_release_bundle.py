@@ -364,12 +364,11 @@ class BoundaryTests(TestCase):
         imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         self.assertFalse(imported & {"subprocess", "socket", "urllib", "http", "requests", "httpx", "shutil", "os", "asyncio"}, imported)
 
-    def test_nothing_else_uses_the_prototype(self):
-        users = [
-            p.name for p in (ROOT / "packages" / "modelforge").glob("*.py")
-            if p.name != "release_bundle.py" and "release_bundle" in p.read_text()
-        ]
-        self.assertEqual(users, [])
+    def test_only_the_unwired_orchestrator_uses_the_prototype(self):
+        modules = list((ROOT / "packages" / "modelforge").glob("*.py"))
+        users = [p.name for p in modules if p.name != "release_bundle.py" and "release_bundle" in p.read_text()]
+        self.assertEqual(users, ["install_runner.py"])
+        self.assertFalse([p.name for p in modules if p.name != "install_runner.py" and "install_runner" in p.read_text()])
 
     def test_cli_exit_codes(self):
         with Workspace() as w, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
