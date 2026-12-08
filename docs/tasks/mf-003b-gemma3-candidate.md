@@ -1,5 +1,9 @@
 # MF-003b Gemma 3 1B 4-bit candidate
 
+## Locked-tokenizer check on Linux
+
+A CPU-only WSL run with Transformers 5.17.0 loaded the pinned tokenizer assets without model weights. The loaded template SHA-256 was `7de1c58e208eda46e9c7f86397df37ec49883aeece39fb961e0a6b24088dd3c4`. The leading system text survived, both the generation and completed-turn prefixes matched in the two-turn sample, and the tokenizer returned 32 IDs and 32 offsets, with one BOS and distinct pad/EOS IDs (0/106). This is not GPU, training, or adapter-reload evidence.
+
 Status — Ready for parent review
 
 The working-tree diff is on `recipe-gemma3-validation`, based on `6edaf782ab36b4a505db6297be4b084ed009584b`. [Issue #28](https://github.com/AndrewKaranu/ModelForgeV2/issues/28)
