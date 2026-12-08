@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
+import type { SavedWorkers } from './compute-data';
 import {
-  RecheckLimited, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge, loadInstallPlan,
-  loadInventory, outcomeBadge, ownerLabel, recheckLabel, runGpuTest, stepBadge,
+  RecheckLimited, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
+  loadInstallPlan, loadInventory, loadSavedWorkers, outcomeBadge, ownerLabel, recheckLabel, runGpuTest, savedWorkersSummary, stepBadge,
 } from './compute-data';
 
 /** The install preview. It only shows what a later, reviewed step could do. There is deliberately no button that applies it. */
@@ -55,6 +56,79 @@ function InstallPlanPanel({ plan, error }: { plan: InstallPlan | null; error: st
         <>
           <pre className="compute-command"><code>{plan.manual_command}</code></pre>
           <small className="muted">Run this yourself in a terminal at the ModelForge folder. The app doesn’t run it, and there is no Apply button in this version.</small>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Saved SSH workers. Read-only: it has no buttons that act on a worker, shows only what enrollment saved, and loading it
+ * connects to nothing. A failure here never hides the rest of the page.
+ */
+function SavedWorkersPanel({ client }: { client: Client }) {
+  const [saved, setSaved] = useState<SavedWorkers | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const latest = useRef<AbortController | null>(null);
+
+  const load = useCallback(async () => {
+    latest.current?.abort();
+    const controller = new AbortController();
+    latest.current = controller;
+    setLoading(true);
+    setError('');
+    try {
+      const found = await loadSavedWorkers(client, controller.signal);
+      if (!controller.signal.aborted) setSaved(found);
+    } catch (problem) {
+      // An older list is dropped, so it isn't left beside a failure as if it were current.
+      if (!controller.signal.aborted) {
+        setSaved(null);
+        setError(problem instanceof Error && problem.message ? problem.message : 'The saved workers could not be loaded.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void load();
+    return () => latest.current?.abort();
+  }, [load]);
+
+  return (
+    <section className="panel compute-workers" aria-labelledby="compute-workers" data-testid="saved-workers" data-state={saved ? saved.state : error ? 'error' : 'loading'} aria-busy={loading}>
+      <h2 id="compute-workers">Saved SSH workers</h2>
+      {loading && !saved && !error && <p role="status">Reading saved workers…</p>}
+      {error && (
+        <p role="alert" className="inline-error" data-testid="saved-workers-error">
+          {error} <button className="button button-secondary" disabled={loading} onClick={() => void load()}>Retry</button>
+        </p>
+      )}
+      {saved && (
+        <>
+          <p data-testid="saved-workers-summary">{savedWorkersSummary(saved)}</p>
+          {saved.workers.length > 0 && (
+            <ul className="compute-list" data-testid="saved-workers-list">
+              {saved.workers.map(worker => (
+                <li key={worker.workerId} data-worker={worker.workerId}>
+                  <div className="compute-row"><strong>{worker.workerId}</strong><Badge label="Saved, not connected" tone="neutral" /></div>
+                  <small className="muted">Protocol {worker.protocolVersion}, agent {worker.agentVersion}. </small>
+                  <small className="muted">Offered when enrolled: {worker.capabilities.length ? worker.capabilities.map(capabilityLabel).join(', ') : 'nothing'}.</small>
+                </li>
+              ))}
+            </ul>
+          )}
+          {saved.invalidCount > 0 && (
+            <p className="muted" data-testid="saved-workers-invalid">
+              {saved.invalidCount} saved entr{saved.invalidCount === 1 ? 'y is' : 'ies are'} not a valid worker profile and {saved.invalidCount === 1 ? 'is' : 'are'} ignored.
+            </p>
+          )}
+          {saved.truncated && (
+            <p className="muted" role="note" data-testid="saved-workers-truncated">The folder has more entries than are read, so this list may be incomplete.</p>
+          )}
+          <small className="muted" data-testid="saved-workers-notice">{saved.notice}</small>
         </>
       )}
     </section>
@@ -186,6 +260,7 @@ export function ComputePage({ client }: { client: Client }) {
             {inventory.next_action.code === 'start_run' && <p><a className="button button-secondary" href="#/runs/new">Start a run</a></p>}
           </section>
           <InstallPlanPanel plan={plan} error={planError} />
+          <SavedWorkersPanel client={client} />
           <section className="panel compute-checks" aria-labelledby="compute-checks">
             <h2 id="compute-checks">Training checks</h2>
             <ul className="compute-list">

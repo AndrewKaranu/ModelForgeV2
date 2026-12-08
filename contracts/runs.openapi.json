@@ -4268,6 +4268,102 @@
         "title": "SftSettingsRequest",
         "type": "object"
       },
+      "SshWorkerList": {
+        "additionalProperties": false,
+        "properties": {
+          "invalid_count": {
+            "description": "Entries that were not valid version 1 profiles. They are ignored and not shown.",
+            "minimum": 0.0,
+            "title": "Invalid Count",
+            "type": "integer"
+          },
+          "notice": {
+            "description": "Fixed text: these are saved results from enrollment, not a current connection or a runtime check.",
+            "title": "Notice",
+            "type": "string"
+          },
+          "read_only": {
+            "const": true,
+            "description": "Reading connects to nothing and changes nothing.",
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "`empty`: no saved workers. `listed`: at least one saved entry was found, though every one can be invalid. `unavailable`: the profile folder couldn't be read safely.",
+            "enum": [
+              "empty",
+              "listed",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when there were more entries than the limit, so some weren't read.",
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/SshWorkerSummary"
+            },
+            "title": "Workers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "read_only",
+          "state",
+          "workers",
+          "invalid_count",
+          "truncated",
+          "notice"
+        ],
+        "title": "SshWorkerList",
+        "type": "object"
+      },
+      "SshWorkerSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Agent Version",
+            "type": "string"
+          },
+          "capabilities": {
+            "description": "What the agent said it can do for an attempt, when it enrolled.",
+            "items": {
+              "enum": [
+                "probe",
+                "request_stop"
+              ],
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "protocol_version": {
+            "const": 1,
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "worker_id": {
+            "description": "The ID the operator chose at enrollment.",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id",
+          "protocol_version",
+          "agent_version",
+          "capabilities"
+        ],
+        "title": "SshWorkerSummary",
+        "type": "object"
+      },
       "StateChanged": {
         "additionalProperties": false,
         "properties": {
@@ -4761,6 +4857,38 @@
           }
         },
         "summary": "Recheck Compute Inventory",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
+    "/api/compute/ssh-workers": {
+      "get": {
+        "description": "Saved SSH workers, redacted. It takes no parameters, connects to nothing and changes nothing.",
+        "operationId": "listSshWorkers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshWorkerList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Ssh Workers",
         "tags": [
           "compute"
         ]

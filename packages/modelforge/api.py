@@ -13,6 +13,7 @@ from starlette.types import Lifespan
 
 from .compute_install_plan import install_plan_router
 from .compute_inventory import ComputeInventoryService, compute_router
+from .compute_workers import ssh_worker_router
 from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
@@ -52,6 +53,7 @@ def create_app(
         app.state.compute = compute
         app.include_router(compute_router)
         app.include_router(install_plan_router)
+        app.include_router(ssh_worker_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
