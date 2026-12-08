@@ -106,7 +106,7 @@ class HostTests(TestCase):
     def test_compiler_and_driver_problems_are_reported_together(self):
         self.on_linux(driver=None, find_compiler=lambda: None)
         self.assertEqual(self.codes(), ["compiler_missing", "driver_unavailable"])
-        with patch_worker(find_compiler=lambda: "cc", _compiles=lambda compiler, source, include: "Python.h" not in source):
+        with patch_worker(find_compiler=lambda: "cc", _compiles=lambda compiler, source, include, timeout: "Python.h" not in source):
             self.assertEqual(self.codes(), ["python_headers_missing", "driver_unavailable"])
 
     def test_driver_version_is_read_from_the_driver(self):

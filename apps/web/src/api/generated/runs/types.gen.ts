@@ -192,6 +192,67 @@ export type ComparableEval = {
 };
 
 /**
+ * ComputeApiError
+ */
+export type ComputeApiError = {
+    /**
+     * Code
+     */
+    code: 'inventory_unavailable';
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
+ * ComputeCheck
+ */
+export type ComputeCheck = {
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Evidence
+     */
+    evidence: 'observed' | 'configured' | 'not_checked';
+    /**
+     * Id
+     */
+    id: 'platform' | 'gpu_driver' | 'build_tools' | 'host_other' | 'runtime' | 'gpu_runtime';
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Status
+     */
+    status: 'ok' | 'problem' | 'unknown';
+};
+
+/**
+ * ComputeInventory
+ */
+export type ComputeInventory = {
+    /**
+     * Checked At
+     *
+     * When the host was last probed. Reading again doesn't probe again.
+     */
+    checked_at: string;
+    /**
+     * Checks
+     */
+    checks: Array<ComputeCheck>;
+    cpu: CpuStatus;
+    host: HostInfo;
+    next_action: NextAction;
+    storage: StorageStatus;
+    training: TrainingStatus;
+};
+
+/**
  * ConfigIssue
  */
 export type ConfigIssue = {
@@ -248,6 +309,22 @@ export type CpuJobRequest = {
      * Steps
      */
     steps?: number;
+};
+
+/**
+ * CpuStatus
+ */
+export type CpuStatus = {
+    /**
+     * Available
+     *
+     * CPU test runs need no GPU, so this is true whenever the controller is running.
+     */
+    available: boolean;
+    /**
+     * Detail
+     */
+    detail: string;
 };
 
 /**
@@ -945,6 +1022,20 @@ export type ExperimentView = {
 };
 
 /**
+ * HostInfo
+ */
+export type HostInfo = {
+    /**
+     * Architecture
+     */
+    architecture: 'x86_64' | 'arm64' | 'other';
+    /**
+     * Os
+     */
+    os: 'linux' | 'macos' | 'windows' | 'other';
+};
+
+/**
  * IncomparableEval
  */
 export type IncomparableEval = {
@@ -1236,6 +1327,26 @@ export type ModelRecipe = {
 };
 
 /**
+ * NextAction
+ */
+export type NextAction = {
+    /**
+     * Code
+     */
+    code: 'use_supported_host' | 'install_driver' | 'install_compiler' | 'fix_python_headers' | 'install_runtime' | 'free_space' | 'start_run' | 'recheck';
+    /**
+     * Command
+     *
+     * A command for the user to run themselves, relative to the repository root. ModelForge never runs it.
+     */
+    command: string | null;
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
  * OutputPage
  *
  * Raw worker terminal output. It can include dataset text and local paths.
@@ -1353,6 +1464,26 @@ export type ProtocolDifference = {
      * Tuned
      */
     tuned: string;
+};
+
+/**
+ * RecheckLimit
+ */
+export type RecheckLimit = {
+    /**
+     * Code
+     */
+    code: 'recheck_too_soon';
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Retry After Seconds
+     *
+     * Whole seconds until a recheck is accepted. Also sent as `Retry-After`.
+     */
+    retry_after_seconds: number;
 };
 
 /**
@@ -1944,6 +2075,36 @@ export type StateChanged = {
 };
 
 /**
+ * StorageStatus
+ */
+export type StorageStatus = {
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Free Bytes
+     *
+     * Free space where the data folder is or would be. Null if it can't be measured.
+     */
+    free_bytes: number | null;
+    /**
+     * Recommended Training Bytes
+     */
+    recommended_training_bytes: number;
+    /**
+     * Required Bytes
+     */
+    required_bytes: number;
+    /**
+     * Status
+     *
+     * `low` means under the recommended space for training, and only appears once a runtime is configured.
+     */
+    status: 'ok' | 'low' | 'insufficient' | 'unknown';
+};
+
+/**
  * SuiteComparison
  *
  * Base model against the trained adapter on one suite, from their published reports.
@@ -2022,6 +2183,22 @@ export type TrainingOptions = {
 };
 
 /**
+ * TrainingStatus
+ */
+export type TrainingStatus = {
+    /**
+     * Headline
+     */
+    headline: string;
+    /**
+     * State
+     *
+     * The first thing in the way of training, in this order: platform, driver, build tools or another host check, runtime. `configured` means the runtime is set up and the host checks passed. It doesn't mean a GPU run works.
+     */
+    state: 'unsupported_platform' | 'hardware_unavailable' | 'host_incomplete' | 'runtime_missing' | 'configured';
+};
+
+/**
  * WorkerContact
  *
  * Worker connectivity, tracked separately from run state.
@@ -2056,6 +2233,60 @@ export type WorkerIssue = {
      */
     message: string;
 };
+
+export type GetComputeInventoryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/inventory';
+};
+
+export type GetComputeInventoryErrors = {
+    /**
+     * Service Unavailable
+     */
+    503: ComputeApiError;
+};
+
+export type GetComputeInventoryError = GetComputeInventoryErrors[keyof GetComputeInventoryErrors];
+
+export type GetComputeInventoryResponses = {
+    /**
+     * Successful Response
+     */
+    200: ComputeInventory;
+};
+
+export type GetComputeInventoryResponse = GetComputeInventoryResponses[keyof GetComputeInventoryResponses];
+
+export type RecheckComputeInventoryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/inventory/recheck';
+};
+
+export type RecheckComputeInventoryErrors = {
+    /**
+     * Too Many Requests
+     */
+    429: RecheckLimit;
+    /**
+     * Service Unavailable
+     */
+    503: ComputeApiError;
+};
+
+export type RecheckComputeInventoryError = RecheckComputeInventoryErrors[keyof RecheckComputeInventoryErrors];
+
+export type RecheckComputeInventoryResponses = {
+    /**
+     * Successful Response
+     */
+    200: ComputeInventory;
+};
+
+export type RecheckComputeInventoryResponse = RecheckComputeInventoryResponses[keyof RecheckComputeInventoryResponses];
 
 export type CompareEvaluationsData = {
     body?: never;

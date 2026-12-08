@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
+from .compute_inventory import ComputeInventoryService, compute_router
 from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
@@ -36,7 +37,7 @@ def create_app(
     web_dist: Path | None = None, *, dataset_imports: DatasetImportService | None = None,
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
-    lifespan: Lifespan[FastAPI] | None = None,
+    lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -45,6 +46,10 @@ def create_app(
     @app.get("/api/health")
     def health() -> HealthResponse:
         return HealthResponse()
+
+    if compute is not None:
+        app.state.compute = compute
+        app.include_router(compute_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
@@ -129,4 +134,5 @@ def build_local_app(
                     await service.finish_pending()
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
-                      experiment_runner=experiment_runner, lifespan=lifespan)
+                      experiment_runner=experiment_runner, lifespan=lifespan,
+                      compute=ComputeInventoryService(data_dir, training))

@@ -23,6 +23,7 @@ from typing import Any, Literal, TextIO
 from pydantic import ValidationError
 
 from .api import build_local_app
+from .compute_inventory import COMFORTABLE_TRAINING_BYTES, GIB, MIN_FREE_BYTES
 from .sft_jobs import load_training_setup
 from .training_contracts import ModelRecipe
 from .worker_preflight import STAGE_FILE, _runtime_id, check_host
@@ -32,11 +33,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 # Source checkouts keep the browser build and the training runtime next to the package.
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GIB = 2**30
-# Below this, imports and runs can't be stored. Training also needs room for checkpoints and model files.
-MIN_FREE_BYTES = GIB
-# The MF-008a plan: training checkpoints and model files need about 20 GiB. Below this, `check` warns.
-COMFORTABLE_TRAINING_BYTES = 20 * GIB
+# Shared with the Settings page's inventory, so `check` and the browser agree on the thresholds.
+# Below the minimum, imports and runs can't be stored. Training needs about 20 GiB for checkpoints and models.
 _CONTROLLER_ONLY = "The controller still starts, and CPU test runs work."
 
 Status = Literal["ok", "warn", "fail", "info"]

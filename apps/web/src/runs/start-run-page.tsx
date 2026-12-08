@@ -8,6 +8,7 @@ import type { ConfigIssue, DatasetVersionRef, ModelRecipe, TrainingOptions } fro
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { versionPath } from '../data/dataset-ui';
 import { requestError } from '../requests';
+import { computePath } from '../settings/compute-data';
 import { runPath, runsPath, startPath } from './run-ui';
 import {
   advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, forgetRun, newKey, offered,
@@ -244,6 +245,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
         <section className="panel empty-state">
           <h2>Training isn’t available</h2>
           <p>This controller can’t start training. It needs the GPU training runtime, which runs on Linux or in WSL2. Existing runs can still be viewed.</p>
+          <p><a href={computePath}>See what this machine can do and what to do next</a></p>
           <a className="button button-secondary" href={runsPath}>View runs</a>
         </section>
       </>

@@ -12,6 +12,8 @@ import { ExperimentPage } from './experiments/experiment-page';
 import { ExperimentNotFound, Experiments } from './experiments/experiments';
 import { StartExperiment } from './experiments/start-experiment';
 import { StartEvaluation } from './evaluation/start-evaluation';
+import { ComputePage } from './settings/compute-page';
+import { computePath, parseSettingsRoute } from './settings/compute-data';
 import { RunPage } from './runs/run-page';
 import { parseRunRoute, runsPath, startPath } from './runs/run-ui';
 import { StartRun } from './runs/start-run-page';
@@ -20,6 +22,7 @@ import './styles.css';
 import './runs/runs.css';
 import './evaluation/evaluation.css';
 import './experiments/experiments.css';
+import './settings/settings.css';
 
 const statusMessages = {
   checking: 'Checking local controller…',
@@ -43,6 +46,7 @@ function App() {
   const runRoute = parseRunRoute(route);
   const evaluationRoute = parseEvaluationRoute(route);
   const experimentRoute = parseExperimentRoute(route);
+  const settingsRoute = parseSettingsRoute(route);
   // Changing a run's tab keeps the page where it is. Opening another page or run starts at the top.
   const page = runRoute?.page === 'run' ? `run:${runRoute.runId}` : route;
   useEffect(() => {
@@ -91,7 +95,7 @@ function App() {
         <aside className="sidebar">
           <nav aria-label="Workbench">
             <p className="nav-group">Data</p>
-            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute && !experimentRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
             <p className="nav-group">Models</p>
             <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
@@ -100,6 +104,8 @@ function App() {
             <p className="nav-group">Experiments</p>
             <a href={experimentsPath} aria-current={experimentRoute && experimentRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Experiments</a>
             <a href={newExperimentPath} aria-current={experimentRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an experiment</a>
+            <p className="nav-group">Settings</p>
+            <a href={computePath} aria-current={settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Compute &amp; Storage</a>
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
@@ -114,6 +120,8 @@ function App() {
             : experimentRoute?.page === 'start' ? <StartExperiment key={route} client={client} runClient={runClient} revise={experimentRoute.revise} route={route} />
             : experimentRoute?.page === 'experiment' ? <ExperimentPage key={route} client={client} runClient={runClient} revisionId={experimentRoute.revisionId} />
             : experimentRoute ? <ExperimentNotFound />
+            : settingsRoute?.page === 'compute' ? <ComputePage client={runClient} />
+            : settingsRoute ? <RunNotFound message="This settings page doesn’t exist." />
             : importing ? <ImportDataset client={client} />
             : version ? <SavedVersion key={route} client={client} path={version} />
             : <Datasets client={client} />}
