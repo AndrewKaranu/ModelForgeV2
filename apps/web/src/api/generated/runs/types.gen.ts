@@ -2260,6 +2260,48 @@ export type SftSettingsRequest = {
 };
 
 /**
+ * SshEnrollmentOptions
+ */
+export type SshEnrollmentOptions = {
+    /**
+     * Confirmation Token
+     */
+    confirmation_token: string | null;
+    /**
+     * State
+     */
+    state: 'disabled' | 'unavailable' | 'available';
+    /**
+     * Worker Ids
+     */
+    worker_ids: Array<string>;
+};
+
+/**
+ * SshEnrollmentRefusal
+ */
+export type SshEnrollmentRefusal = {
+    /**
+     * Code
+     */
+    code: 'invalid_request' | 'enrollment_unavailable' | 'enrollment_busy' | 'enrollment_too_soon' | 'confirmation_expired' | 'fingerprint_mismatch' | 'profile_exists' | 'verification_failed' | 'timed_out';
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
+ * SshEnrollmentResult
+ */
+export type SshEnrollmentResult = {
+    /**
+     * Code
+     */
+    code?: 'enrolled';
+};
+
+/**
  * SshRecheckRefusal
  */
 export type SshRecheckRefusal = {
@@ -2686,6 +2728,83 @@ export type ListSshWorkersResponses = {
 };
 
 export type ListSshWorkersResponse = ListSshWorkersResponses[keyof ListSshWorkersResponses];
+
+export type GetSshEnrollmentOptionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/compute/ssh-workers/enrollment';
+};
+
+export type GetSshEnrollmentOptionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SshEnrollmentOptions;
+};
+
+export type GetSshEnrollmentOptionsResponse = GetSshEnrollmentOptionsResponses[keyof GetSshEnrollmentOptionsResponses];
+
+export type EnrollSshWorkerData = {
+    /**
+     * SshEnrollmentConfirmation
+     */
+    body: {
+        /**
+         * Confirmation Token
+         */
+        confirmation_token: string;
+        /**
+         * Confirmed
+         */
+        confirmed: true;
+        /**
+         * Fingerprint
+         */
+        fingerprint: string;
+        /**
+         * Worker Id
+         */
+        worker_id: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/compute/ssh-workers/enrollment';
+};
+
+export type EnrollSshWorkerErrors = {
+    /**
+     * Conflict
+     */
+    409: SshEnrollmentRefusal;
+    /**
+     * Unprocessable Entity
+     */
+    422: SshEnrollmentRefusal;
+    /**
+     * Too Many Requests
+     */
+    429: SshEnrollmentRefusal;
+    /**
+     * Service Unavailable
+     */
+    503: SshEnrollmentRefusal;
+    /**
+     * Gateway Timeout
+     */
+    504: SshEnrollmentRefusal;
+};
+
+export type EnrollSshWorkerError = EnrollSshWorkerErrors[keyof EnrollSshWorkerErrors];
+
+export type EnrollSshWorkerResponses = {
+    /**
+     * Successful Response
+     */
+    201: SshEnrollmentResult;
+};
+
+export type EnrollSshWorkerResponse = EnrollSshWorkerResponses[keyof EnrollSshWorkerResponses];
 
 export type RecheckSshWorkerData = {
     body?: never;

@@ -14,7 +14,6 @@ from starlette.types import Lifespan
 from .compute_install_plan import install_plan_router
 from .compute_inventory import ComputeInventoryService, compute_router
 from .compute_workers import ssh_worker_router
-from .ssh_recheck import ssh_recheck_router
 from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
@@ -27,6 +26,8 @@ from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
+from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
+from .ssh_recheck import ssh_recheck_router
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ def create_app(
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
+    ssh_enrollment_config: str | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -52,10 +54,12 @@ def create_app(
 
     if compute is not None:
         app.state.compute = compute
+        app.state.ssh_enrollment = BrowserSshEnrollment(compute.data_dir, ssh_enrollment_config)
         app.include_router(compute_router)
         app.include_router(install_plan_router)
         app.include_router(ssh_worker_router)
         app.include_router(ssh_recheck_router)
+        app.include_router(ssh_enrollment_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
@@ -141,5 +145,6 @@ def build_local_app(
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan,
+                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))

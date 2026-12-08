@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +10,11 @@ import { chromium } from 'playwright-core';
 import { controller, controllerPython, freePort, root, stop } from './support.mjs';
 
 /** A real controller with a scripted host probe, and a real browser. */
-async function start(t, { training = false, recheckSeconds = 0 } = {}) {
+async function start(t, { training = false, recheckSeconds = 0, enrollment = false } = {}) {
   const python = controllerPython();
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const folder = await mkdtemp(join(tmpdir(), 'modelforge-compute-browser-'));
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'modelforge-compute-browser-')));
   const control = join(folder, 'control');
   await mkdir(control);
   const host = codes => writeFile(join(control, 'host.json'), JSON.stringify({ codes }));
@@ -22,8 +23,19 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
     XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '',
     MODELFORGE_TEST_TRAINING: training ? '1' : '0', MODELFORGE_TEST_RECHECK_SECONDS: String(recheckSeconds),
     // A fixed amount of free space, so the real disk can't decide the install preview's outcome.
-    MODELFORGE_TEST_FREE_GIB: '100',
+    MODELFORGE_TEST_FREE_GIB: '100', MODELFORGE_SSH_ENROLLMENT: '',
   };
+  const hostKey = Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), Buffer.alloc(32, 7)]);
+  const fingerprint = `SHA256:${createHash('sha256').update(hostKey).digest('base64').replace(/=$/, '')}`;
+  if (enrollment) {
+    const identity = join(control, 'private-identity');
+    const knownHosts = join(control, 'trusted-known-hosts');
+    await writeFile(identity, 'fake-private-identity', { mode: 0o600 });
+    await writeFile(knownHosts, `worker.example ssh-ed25519 ${hostKey.toString('base64')}\n`);
+    env.MODELFORGE_SSH_ENROLLMENT = JSON.stringify({ 'Browser-Worker': {
+      host: 'worker.example', user: 'test-operator', identity_file: identity, known_hosts: knownHosts,
+    } });
+  }
   const app = ['--app-dir', join(root, 'tests'), 'compute_controller:create'];
   const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
   const browser = await chromium.launch();
@@ -51,8 +63,56 @@ async function start(t, { training = false, recheckSeconds = 0 } = {}) {
   // What a saved worker's Test connection ends as. The fake never reads a profile or contacts a host.
   const recheck = script => writeFile(join(control, 'recheck.json'), JSON.stringify(script));
   const rechecks = async () => (await readFile(join(control, 'rechecks.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
-  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests, facts, plans, recheck, rechecks };
+  const enrollments = async () => (await readFile(join(control, 'enrollments.log'), 'utf8').catch(() => ''))
+    .split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return { origin, folder, host, open, errors, probes, worker, context, gpus, gpuTest, gpuTests, facts, plans, recheck, rechecks, fingerprint, enrollments };
 }
+
+test('SSH enrollment requires explicit fingerprint confirmation and refreshes saved workers after verification', async t => {
+  const { open, fingerprint, enrollments, errors, folder } = await start(t, { enrollment: true });
+  const page = await open();
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/ssh-workers/enrollment')) posts.push(request.postDataJSON());
+  });
+  const form = page.locator('.compute-enrollment');
+  const worker = form.getByLabel('Worker ID');
+  const pin = form.getByLabel('SSH host fingerprint');
+  const confirm = form.getByRole('checkbox', { name: /independently verified/ });
+  const submit = form.getByRole('button', { name: 'Verify and enroll' });
+  await worker.selectOption('Browser-Worker');
+  assert.equal(await submit.isDisabled(), true);
+  await pin.fill(fingerprint);
+  assert.equal(await submit.isDisabled(), true);
+  assert.deepEqual(posts, []);
+  assert.deepEqual(await enrollments(), []);
+
+  // Editing a confirmed fingerprint requires another confirmation before the controller can compare it.
+  await confirm.check();
+  await pin.fill(`SHA256:${'a'.repeat(43)}`);
+  assert.equal(await confirm.isChecked(), false);
+  assert.equal(await submit.isDisabled(), true);
+  await confirm.check();
+  await submit.click();
+  await form.getByRole('alert').filter({ hasText: 'No connection was made' }).waitFor();
+  assert.deepEqual(await enrollments(), []);
+  assert.equal(await confirm.isChecked(), false);
+
+  await pin.fill(fingerprint);
+  await confirm.check();
+  await submit.click();
+  await form.getByRole('status').filter({ hasText: 'SSH worker verified and saved' }).waitFor();
+  await page.locator('[data-worker="Browser-Worker"]').waitFor();
+  assert.deepEqual(await enrollments(), [{ version: 1, operation: 'handshake', host_id: 'Browser-Worker' }]);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(Object.keys(posts[1]).sort(), ['confirmation_token', 'confirmed', 'fingerprint', 'worker_id']);
+  assert.equal(posts[1].confirmed, true);
+  assert.notEqual(posts[0].confirmation_token, posts[1].confirmation_token);
+  assert.equal(await pin.inputValue(), '');
+  const text = await page.locator('body').innerText();
+  for (const secret of [folder, 'worker.example', 'test-operator', fingerprint]) assert.ok(!text.includes(secret), secret);
+  assert.deepEqual(errors, []);
+});
 
 test('Settings shows what can be done next, and rechecking follows a changed machine', async t => {
   const { open, host, folder, errors } = await start(t);
@@ -541,7 +601,7 @@ test('Saved SSH workers: a listed worker shows only public facts, and loading co
   assert.ok(!/scratch-host|scratch-pin|private-key/.test(await page.content()));
   // The page asked for the list with a GET, and loading connected to nothing: no write went to any worker route.
   const listed = requests.filter(line => line.includes('/api/compute/ssh-workers'));
-  assert.deepEqual(listed, ['GET /api/compute/ssh-workers']);
+  assert.deepEqual(listed.sort(), ['GET /api/compute/ssh-workers', 'GET /api/compute/ssh-workers/enrollment']);
   assert.equal(await rechecks(), 0);
   assert.deepEqual(errors, []);
 });
