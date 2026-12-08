@@ -135,9 +135,20 @@ class LinuxBundleInstallProof(TestCase):
                                      "--project", plan.staged_bundle], env, cwd)
             self.assertEqual(frozen.returncode, 0, frozen.stderr)
             locked = {line.split(";")[0].strip() for line in frozen.stdout.splitlines() if "==" in line}
-            listed = self.run_child([UV, "pip", "freeze", "--no-config", "--python", str(venv_python)], env, cwd)
+            # uv represents the local wheel as a path, not a name==version pin.
+            # Verify its identity through installed metadata, not freeze's rendering.
+            wheel, wheel_findings = inspect_wheel(Path(WHEEL))
+            self.assertEqual(wheel_findings, [])
+            locked.add(f"{wheel.name}=={wheel.version}")
+            listed = self.run_child(
+                [str(venv_python), "-I", "-c",
+                 "import importlib.metadata as m,re; "
+                 "print('\\n'.join(re.sub(r'[-_.]+', '-', d.metadata['Name']).lower() + '==' + d.version "
+                 "for d in m.distributions()))"],
+                {"PATH": "/usr/bin:/bin"}, cwd,
+            )
             self.assertEqual(listed.returncode, 0, listed.stderr)
-            installed = {line.strip() for line in listed.stdout.splitlines() if "==" in line}
+            installed = set(listed.stdout.splitlines())
             self.assertEqual(sorted(locked - installed), [], "locked but not installed")
             self.assertEqual(sorted(installed - locked), [], "installed but not locked")
             probe = self.run_child(
