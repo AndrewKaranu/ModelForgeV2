@@ -701,6 +701,143 @@ requires-dist = [{ name = "modelforge", path = "wheels/WHEEL" }]
 """
 
 
+def render_synthetic_project(wheel):
+    fill = {"WHEEL": wheel.filename, "VERSION": wheel.version, "SHA": wheel.sha256, "SIZE": str(wheel.size)}
+    rendered = []
+    for template in (SYNTHETIC_PYPROJECT, SYNTHETIC_LOCK):
+        for key, value in fill.items():
+            template = template.replace(key, value)
+        rendered.append(template)
+    return tuple(rendered)
+
+
+class PrepareVerifiedBundleTests(TestCase):
+    def setUp(self):
+        workspace = self.enterContext(TemporaryDirectory())
+        self.root = Path(workspace).resolve()
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        self.uv = self.root / "tools" / "uv"
+        self.source = self.root / "source"
+        wheels = self.source / "wheels"
+        wheels.mkdir(parents=True)
+        wheel = make_wheel(wheels, requires=[])
+        facts, findings = inspect_wheel(wheel)
+        self.assertEqual(findings, [])
+        manifest, lock = render_synthetic_project(facts)
+        (self.source / "pyproject.toml").write_text(manifest)
+        (self.source / "uv.lock").write_text(lock)
+        (self.source / ".python-version").write_text("3.12\n")
+        wheel_rel = wheel.relative_to(self.source).as_posix()
+        record = {
+            "schema": 1, "project": "modelforge", "version": facts.version, "python": "3.12",
+            "platform": "linux-x86_64", "wheel": wheel_rel, "files": {},
+        }
+        for rel in ("pyproject.toml", "uv.lock", ".python-version", wheel_rel):
+            data = (self.source / rel).read_bytes()
+            record["files"][rel] = {"sha256": sha(data), "size": len(data)}
+        raw = json.dumps(record).encode()
+        (self.source / "release-bundle.json").write_bytes(raw)
+        self.digest = sha(raw)
+
+    def prepare(self, digest, scratch=None):
+        return release_bundle._prepare_verified_bundle(
+            self.source, scratch_root=self.scratch if scratch is None else scratch,
+            trusted_manifest_sha256=digest, uv=self.uv,
+        )
+
+    def test_prepares_a_verified_identity_and_confined_plan(self):
+        prepared = self.prepare(self.digest)
+        self.assertEqual(prepared.manifest_sha256, self.digest)
+        self.assertEqual(prepared.staged_bundle, self.scratch / "bundle")
+        self.assertEqual(verify_bundle(prepared.staged_bundle, prepared.manifest_sha256), [])
+        self.assertEqual(verify_bundle(self.source, self.digest), [])
+        plan = prepared.plan
+        self.assertEqual(plan, installer_plan(self.uv, self.scratch))
+        self.assertEqual(plan.argv[plan.argv.index("--project") + 1], str(prepared.staged_bundle))
+        self.assertEqual(plan.env["UV_PROJECT_ENVIRONMENT"], plan.venv)
+        self.assertEqual(plan.env["UV_CACHE_DIR"], plan.uv_cache)
+        self.assertEqual(plan.env["UV_PYTHON_INSTALL_DIR"], plan.python_dir)
+        for path in (plan.staged_bundle, plan.venv, plan.uv_cache, plan.python_dir, plan.env["HOME"]):
+            self.assertIn(self.scratch, Path(path).parents)
+        self.assertEqual(list(self.scratch.iterdir()), [prepared.staged_bundle])
+
+    def test_wrong_digest_reads_only_the_bundle_manifest_and_stages_nothing(self):
+        with patch.object(release_bundle, "_read_bytes", wraps=release_bundle._read_bytes) as read:
+            with self.assertRaisesRegex(BundleError, "bundle_untrusted"):
+                self.prepare("0" * 64)
+        read.assert_called_once_with(self.source / "release-bundle.json", release_bundle.MAX_TEXT)
+        with self.assertRaisesRegex(BundleError, "trust_digest"):
+            self.prepare("")
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_write_error_cleans_up_the_partial_copy(self):
+        write_file = release_bundle._write_file
+
+        def interrupted_write(path, data):
+            write_file(path, data)
+            raise OSError("disk full")
+
+        with patch.object(release_bundle, "_write_file", interrupted_write):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.prepare(self.digest)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertEqual(verify_bundle(self.prepare(self.digest).staged_bundle, self.digest), [])
+
+    def test_failed_verification_of_the_copy_cleans_up(self):
+        write_file = release_bundle._write_file
+
+        def corrupt_lock(path, data):
+            write_file(path, data + b"\n" if path.name == "uv.lock" else data)
+
+        with patch.object(release_bundle, "_write_file", corrupt_lock):
+            with self.assertRaisesRegex(BundleError, "bundle_hash"):
+                self.prepare(self.digest)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_occupied_root_is_rejected_without_touching_its_contents(self):
+        collision = self.scratch / "bundle"
+        collision.symlink_to(self.root / "missing", target_is_directory=True)
+        with self.assertRaises(FileExistsError):
+            self.prepare(self.digest)
+        self.assertEqual(collision.readlink(), self.root / "missing")
+        self.assertEqual(list(self.scratch.iterdir()), [collision])
+
+    def test_scratch_root_must_be_resolved_and_outside_the_source(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        nested = self.source / "scratch"
+        nested.mkdir()
+        for root in (Path("scratch"), self.root / "missing", alias, alias / "scratch", self.scratch / ".." / "scratch", nested):
+            with self.subTest(root=root), self.assertRaises(BundleError):
+                self.prepare(self.digest, root)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertEqual(list(nested.iterdir()), [])
+
+    def test_trusted_manifest_cannot_name_a_file_outside_the_bundle(self):
+        def escape(record):
+            record["files"]["../outside.whl"] = record["files"].pop(record["wheel"])
+            record["wheel"] = "../outside.whl"
+
+        digest = reseal(self.source, record_edit=escape)
+        with patch.object(release_bundle, "_read_bytes", wraps=release_bundle._read_bytes) as read:
+            with self.assertRaisesRegex(BundleError, "bundle_manifest"):
+                self.prepare(digest)
+        read.assert_called_once_with(self.source / "release-bundle.json", release_bundle.MAX_TEXT)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_linked_wheel_directory_is_rejected_without_reading_through_it(self):
+        wheels = self.source / "wheels"
+        outside = self.root / "outside"
+        wheels.rename(outside)
+        wheels.symlink_to(outside, target_is_directory=True)
+        with patch.object(release_bundle, "_read_bytes", wraps=release_bundle._read_bytes) as read:
+            with self.assertRaisesRegex(BundleError, "bundle_symlink"):
+                self.prepare(self.digest)
+        read.assert_called_once_with(self.source / "release-bundle.json", release_bundle.MAX_TEXT)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+
 @skipUnless(
     os.environ.get("MODELFORGE_TEST_UV") and os.environ.get("MODELFORGE_TEST_PYTHON312"),
     "set MODELFORGE_TEST_UV and MODELFORGE_TEST_PYTHON312 to run the offline uv proof",
@@ -718,14 +855,7 @@ class SyntheticUvProof(TestCase):
         wheel = make_wheel(self.project / "wheels", requires=[])
         self.facts, findings = inspect_wheel(wheel)
         self.assertEqual(findings, [])
-        fill = {"WHEEL": wheel.name, "VERSION": self.facts.version, "SHA": self.facts.sha256, "SIZE": str(self.facts.size)}
-
-        def render(template):
-            for key, value in fill.items():
-                template = template.replace(key, value)
-            return template
-
-        manifest, lock = render(SYNTHETIC_PYPROJECT), render(SYNTHETIC_LOCK)
+        manifest, lock = render_synthetic_project(self.facts)
         self.release_shape = sys.platform == "linux" and platform.machine() == "x86_64"
         if not self.release_shape:
             # uv refuses to sync a Linux-only lock on another host. Drop the platform restriction so the path-wheel and
