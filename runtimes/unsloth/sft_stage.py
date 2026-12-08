@@ -361,6 +361,27 @@ def _batches_fit(trainer: Any, limit: int) -> bool:
     return True
 
 
+def _observed_lora_targets(model: Any, configured: Any, requested: Sequence[str]) -> list[str]:
+    if not isinstance(configured, str):
+        return sorted(configured)
+    # Unsloth may turn an explicit list into a scoped PEFT regex. Check the
+    # actual default adapter attachments, not the regex's string representation.
+    matches = lambda path, target: path == target or path.endswith("." + target)
+    expected_paths = set()
+    attached_paths = set()
+    found_targets = set()
+    for path, module in model.named_modules():
+        for target in requested:
+            if matches(path, target):
+                expected_paths.add(path)
+                found_targets.add(target)
+        if "default" in getattr(module, "lora_A", ()):
+            attached_paths.add(path)
+    if found_targets == set(requested) and expected_paths == attached_paths:
+        return sorted(found_targets)
+    return []
+
+
 def changed_settings(
     config: ResolvedSftConfig, trainer: Any, rows: Mapping[DatasetSplit, Sequence[EncodedRow]],
 ) -> list[str]:
@@ -391,7 +412,7 @@ def changed_settings(
         "save_every_steps": arguments.save_steps if arguments.save_strategy == "steps" else None,
         "keep_checkpoints": arguments.save_total_limit,
         "precision": "bf16" if arguments.bf16 else "fp16" if arguments.fp16 else None,
-        "lora_target_modules": sorted(lora.target_modules),
+        "lora_target_modules": _observed_lora_targets(model, lora.target_modules, config.recipe.lora_target_modules),
         "effective_batch_size": (
             arguments.per_device_train_batch_size * arguments.gradient_accumulation_steps * max(1, arguments.n_gpu)
         ),

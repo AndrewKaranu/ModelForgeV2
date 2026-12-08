@@ -140,6 +140,11 @@ class BaseSnapshotTests(TestCase):
     def test_hugging_face_is_imported_only_when_needed(self):
         pinned, hub = self.add(PINNED), ModuleType("huggingface_hub")
         hub.snapshot_download = self.returns(pinned)
+        hub.constants = type("Constants", (), {"HF_HUB_OFFLINE": True})
         with patch.dict(sys.modules, {"huggingface_hub": hub}):
             self.assertEqual(find_base_snapshot(RECIPE), pinned)
+            self.assertEqual(download_base_snapshot(RECIPE), pinned)
+            hub.constants.HF_HUB_OFFLINE = False
+            self.assertEqual(download_base_snapshot(RECIPE), pinned)
+        self.assertEqual([call["local_files_only"] for call in self.calls], [True, True, False])
         self.assertEqual(self.calls[0]["revision"], PINNED)
