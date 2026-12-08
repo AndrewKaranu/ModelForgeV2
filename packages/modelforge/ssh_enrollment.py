@@ -112,6 +112,16 @@ def _read_pin(config: SshWorkerConfig) -> str:
 
 
 @contextmanager
+def _pin_snapshot(pin: str) -> Iterator[Path]:
+    """Give OpenSSH a private copy of the validated pin for one call."""
+    temp = Path(gettempdir()).resolve(strict=True)
+    with _directory(temp), TemporaryDirectory(dir=temp, prefix="modelforge-ssh-") as scratch:
+        snapshot = Path(scratch) / "known_hosts"
+        write_new(snapshot, pin.encode("ascii"))
+        yield snapshot
+
+
+@contextmanager
 def _store_directory(parent: int, name: str, *, private: bool, create: bool) -> Iterator[int]:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
@@ -166,10 +176,7 @@ def enroll_ssh_worker(config: SshWorkerConfig, data_dir: Path) -> None:
             _profile(parent, data_dir.name, name)
             _check_identity(config.identity_file)
             pin = _read_pin(config)
-            temp = Path(gettempdir()).resolve(strict=True)
-            with _directory(temp), TemporaryDirectory(dir=temp, prefix="modelforge-ssh-") as scratch:
-                snapshot = Path(scratch) / "known_hosts"
-                write_new(snapshot, pin.encode("ascii"))
+            with _pin_snapshot(pin) as snapshot:
                 verified = SshWorkerTransport(replace(config, known_hosts=snapshot)).verify_profile()
             record = {
                 "schema_version": 1,
