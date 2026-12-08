@@ -8,16 +8,25 @@ MODELFORGE_TEST_RECHECK_SECONDS to turn on the recheck limit, which is off here 
 `gpus.json` holds {"status": "detected", "gpus": [{"name": ..., "memory_mib": ...}]} and is read at each probe. For
 the GPU test, `gputest.json` holds {"status": ..., "name": ..., "delay": seconds} and is read when the test runs.
 Each test appends a line to `gputests.log`. No real GPU, nvidia-smi or runtime Python is used.
+
+MODELFORGE_TEST_FREE_GIB fixes the free space the page sees.
+
+`facts.json` holds the install preview's runtime facts (any of `definition_present`, `package_estimate`,
+`env_python_present`, `env_python_version`, `uv_found`; `"fail": true` makes the read fail) and is read at each preview, which appends to `plans.log`.
+No real runtime folder, uv or network is used.
 """
 
 import json
 import os
 import time
+from collections import namedtuple
 from pathlib import Path
 
 from sft_controller import setup
 
+from modelforge import compute_inventory
 from modelforge.api import build_local_app
+from modelforge.compute_install_plan import RuntimeFacts
 from modelforge.compute_inventory import ComputeInventoryService, GpuDevice
 from modelforge.training_contracts import WorkerIssue
 
@@ -36,6 +45,11 @@ def create():
         return tuple(WorkerIssue(code=code, message=MESSAGE) for code in codes)
 
     data_dir = Path(os.environ["MODELFORGE_DATA_DIR"])
+    free_gib = os.environ.get("MODELFORGE_TEST_FREE_GIB")
+    if free_gib:
+        # This process only exists for one browser test, so the real disk doesn't decide what the page shows.
+        usage = namedtuple("Usage", "total used free")
+        compute_inventory.shutil.disk_usage = lambda _path: usage(0, 0, int(float(free_gib) * compute_inventory.GIB))
     # No limit unless a test asks for one, so tests that recheck back to back don't have to wait.
     interval = float(os.environ.get("MODELFORGE_TEST_RECHECK_SECONDS", "0"))
 
@@ -53,8 +67,22 @@ def create():
         time.sleep(script.get("delay", 0))
         return script["status"], script.get("name")
 
+    def runtime_facts():
+        # Read at each preview. The defaults describe a runtime that isn't installed, with uv present.
+        with (control / "plans.log").open("a", encoding="utf-8") as log:
+            log.write("plan\n")
+        path = control / "facts.json"
+        found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if found.pop("fail", False):
+            raise OSError("scripted failure of the runtime read")
+        return RuntimeFacts(**{
+            "definition_present": True, "package_estimate": 5 * 2**30, "env_python_present": False,
+            "env_python_version": None, "uv_found": True, **found,
+        })
+
     app.state.compute = ComputeInventoryService(
         data_dir, app.state.training, probe=probe, recheck_interval=interval,
         gpu_detect=gpu_detect, gpu_test=gpu_test, gpu_test_python=control / "runtime-python",
+        runtime_facts=runtime_facts,
     )
     return app

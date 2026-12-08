@@ -1,14 +1,71 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ComputeInventory, GpuTestResult } from '../api/generated/runs';
+import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
 import {
-  RecheckLimited, checkBadge, evidenceLabel, formatBytes, formatDuration, formatVram, gpuTestBadge, loadInventory, recheckLabel, runGpuTest,
+  RecheckLimited, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge, loadInstallPlan,
+  loadInventory, outcomeBadge, ownerLabel, recheckLabel, runGpuTest, stepBadge,
 } from './compute-data';
+
+/** The install preview. It only shows what a later, reviewed step could do. There is deliberately no button that applies it. */
+function InstallPlanPanel({ plan, error }: { plan: InstallPlan | null; error: string }) {
+  if (!plan) return error ? <section className="panel inline-error" role="alert" data-testid="install-plan-error">{error}</section> : null;
+  const badge = outcomeBadge(plan.outcome);
+  const mine = plan.steps.filter(step => step.owner === 'user');
+  const app = plan.steps.filter(step => step.owner === 'app');
+  const list = (title: string, steps: InstallPlan['steps']) => (
+    <>
+      <h3>{title}</h3>
+      <ul className="compute-list">
+        {steps.map(step => {
+          const stepState = stepBadge(step);
+          return (
+            <li key={step.id} data-step={step.id} data-state={step.state} data-owner={step.owner}>
+              <div className="compute-row"><strong>{step.title}</strong><Badge label={stepState.label} tone={stepState.tone} /></div>
+              <p>{step.detail}</p>
+              <small className="muted">{ownerLabel(step.owner)}. </small>
+              {step.location && <small className="muted">Where: <code>{step.location}</code>. </small>}
+              {step.owner === 'app' && <small className="muted" data-testid="step-download">Download: {formatDownload(step.download)}. </small>}
+              {step.requires.length > 0 && <small className="muted">Needs: {step.requires.join(', ')}.</small>}
+              {step.command && <pre className="compute-command"><code>{step.command}</code></pre>}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+  return (
+    <section className="panel compute-plan" aria-labelledby="compute-plan" data-testid="install-plan" data-outcome={plan.outcome}>
+      <div className="compute-row"><h2 id="compute-plan">Install plan (preview)</h2><Badge label={badge.label} tone={badge.tone} /></div>
+      <p data-testid="plan-readonly"><strong>Read-only.</strong> {plan.notice}</p>
+      <p data-testid="plan-headline">{plan.headline}</p>
+      <dl className="facts">
+        <div><dt>Likely download</dt><dd data-testid="plan-download">{formatDownload(plan.download)}</dd></div>
+        <div><dt>The app would write</dt><dd data-testid="plan-writes">{plan.scope.writes.map(path => <code key={path}>{path}</code>)}</dd></div>
+      </dl>
+      <small className="muted">{plan.download.detail}</small>
+      {list('Steps you do on your own', mine)}
+      {list('Steps the app would manage', app)}
+      <h3>Scope</h3>
+      <ul className="compute-scope" data-testid="plan-scope">
+        {plan.scope.shared_by_uv.map(item => <li key={item}>Shared, owned by uv: {item}</li>)}
+        {plan.scope.untouched.map(item => <li key={item}>Not touched: {item}</li>)}
+      </ul>
+      {plan.manual_command && (
+        <>
+          <pre className="compute-command"><code>{plan.manual_command}</code></pre>
+          <small className="muted">Run this yourself in a terminal at the ModelForge folder. The app doesn’t run it, and there is no Apply button in this version.</small>
+        </>
+      )}
+    </section>
+  );
+}
 
 /** Settings → Compute & Storage. It only reads. Commands are shown for the user to run, never run by the app. */
 export function ComputePage({ client }: { client: Client }) {
   const [inventory, setInventory] = useState<ComputeInventory | null>(null);
+  const [plan, setPlan] = useState<InstallPlan | null>(null);
+  const [planError, setPlanError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [rechecked, setRechecked] = useState(false);
@@ -39,6 +96,18 @@ export function ComputePage({ client }: { client: Client }) {
       setInventory(found);
       setRechecked(recheck);
       setWaiting(0);
+      // The preview is separate: if it fails, the inventory above is still good. It reads and installs nothing.
+      // An older plan describes an older machine state, so it is cleared first and never shown beside a newer check
+      // or after a failed refresh.
+      setPlan(null);
+      setPlanError('');
+      try {
+        const preview = await loadInstallPlan(client, controller.signal);
+        if (controller.signal.aborted) return;
+        setPlan(preview);
+      } catch (problem) {
+        if (!controller.signal.aborted) setPlanError(problem instanceof Error && problem.message ? problem.message : 'The install preview could not be loaded.');
+      }
     } catch (problem) {
       // Too soon isn't an error. What's shown is still the latest result, so say so and wait.
       if (problem instanceof RecheckLimited) {
@@ -116,6 +185,7 @@ export function ComputePage({ client }: { client: Client }) {
             )}
             {inventory.next_action.code === 'start_run' && <p><a className="button button-secondary" href="#/runs/new">Start a run</a></p>}
           </section>
+          <InstallPlanPanel plan={plan} error={planError} />
           <section className="panel compute-checks" aria-labelledby="compute-checks">
             <h2 id="compute-checks">Training checks</h2>
             <ul className="compute-list">

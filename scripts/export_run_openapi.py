@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from modelforge.compute_install_plan import install_plan_router
 from modelforge.compute_inventory import compute_router
 from modelforge.experiment_api import experiment_router
 from modelforge.job_api import evaluation_router, job_router, training_router
@@ -20,6 +21,7 @@ def build_schema() -> str:
     app.include_router(evaluation_router)
     app.include_router(experiment_router)
     app.include_router(compute_router)
+    app.include_router(install_plan_router)
     return json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
 
 
