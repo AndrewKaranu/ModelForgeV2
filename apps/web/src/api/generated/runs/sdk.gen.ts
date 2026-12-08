@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
+import type { ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -59,6 +59,27 @@ export const recheckComputeInventory = <ThrowOnError extends boolean = false>(op
  * Saved SSH workers, redacted. It takes no parameters, connects to nothing and changes nothing.
  */
 export const listSshWorkers = <ThrowOnError extends boolean = false>(options?: Options<ListSshWorkersData, ThrowOnError>): RequestResult<ListSshWorkersResponses, ListSshWorkersErrors, ThrowOnError> => (options?.client ?? client).get<ListSshWorkersResponses, ListSshWorkersErrors, ThrowOnError>({ url: '/api/compute/ssh-workers', ...options });
+
+/**
+ * Get Ssh Enrollment Options
+ *
+ * Read available worker IDs and the current one-time confirmation token without contacting a worker.
+ */
+export const getSshEnrollmentOptions = <ThrowOnError extends boolean = false>(options?: Options<GetSshEnrollmentOptionsData, ThrowOnError>): RequestResult<GetSshEnrollmentOptionsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetSshEnrollmentOptionsResponses, unknown, ThrowOnError>({ url: '/api/compute/ssh-workers/enrollment', ...options });
+
+/**
+ * Confirm Ssh Enrollment
+ *
+ * Confirm an independent host fingerprint and save the worker after one pinned, read-only handshake.
+ */
+export const enrollSshWorker = <ThrowOnError extends boolean = false>(options: Options<EnrollSshWorkerData, ThrowOnError>): RequestResult<EnrollSshWorkerResponses, EnrollSshWorkerErrors, ThrowOnError> => (options.client ?? client).post<EnrollSshWorkerResponses, EnrollSshWorkerErrors, ThrowOnError>({
+    url: '/api/compute/ssh-workers/enrollment',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Recheck Saved Ssh Worker

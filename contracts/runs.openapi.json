@@ -4268,6 +4268,91 @@
         "title": "SftSettingsRequest",
         "type": "object"
       },
+      "SshEnrollmentOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmation_token": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation Token"
+          },
+          "state": {
+            "enum": [
+              "disabled",
+              "unavailable",
+              "available"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "worker_ids": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Worker Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "worker_ids",
+          "confirmation_token"
+        ],
+        "title": "SshEnrollmentOptions",
+        "type": "object"
+      },
+      "SshEnrollmentRefusal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "enrollment_unavailable",
+              "enrollment_busy",
+              "enrollment_too_soon",
+              "confirmation_expired",
+              "fingerprint_mismatch",
+              "profile_exists",
+              "verification_failed",
+              "timed_out"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SshEnrollmentRefusal",
+        "type": "object"
+      },
+      "SshEnrollmentResult": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "enrolled",
+            "default": "enrolled",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "title": "SshEnrollmentResult",
+        "type": "object"
+      },
       "SshRecheckRefusal": {
         "additionalProperties": false,
         "properties": {
@@ -4978,6 +5063,138 @@
           }
         },
         "summary": "List Ssh Workers",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
+    "/api/compute/ssh-workers/enrollment": {
+      "get": {
+        "description": "Read available worker IDs and the current one-time confirmation token without contacting a worker.",
+        "operationId": "getSshEnrollmentOptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Ssh Enrollment Options",
+        "tags": [
+          "compute"
+        ]
+      },
+      "post": {
+        "description": "Confirm an independent host fingerprint and save the worker after one pinned, read-only handshake.",
+        "operationId": "enrollSshWorker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "confirmation_token": {
+                    "pattern": "^[0-9a-f]{32}$",
+                    "title": "Confirmation Token",
+                    "type": "string"
+                  },
+                  "confirmed": {
+                    "const": true,
+                    "title": "Confirmed",
+                    "type": "boolean"
+                  },
+                  "fingerprint": {
+                    "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+                    "title": "Fingerprint",
+                    "type": "string"
+                  },
+                  "worker_id": {
+                    "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                    "title": "Worker Id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "worker_id",
+                  "fingerprint",
+                  "confirmed",
+                  "confirmation_token"
+                ],
+                "title": "SshEnrollmentConfirmation",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentRefusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentRefusal"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentRefusal"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentRefusal"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshEnrollmentRefusal"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "summary": "Confirm Ssh Enrollment",
         "tags": [
           "compute"
         ]

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
+import { SshEnrollmentForm } from './ssh-enrollment-form';
 import type { SavedWorkers, WorkerCheck } from './compute-data';
 import {
   RecheckLimited, checkingMessage, testConnectionNote, testSavedWorker, workerCheckBadge, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
@@ -62,11 +63,7 @@ function InstallPlanPanel({ plan, error }: { plan: InstallPlan | null; error: st
   );
 }
 
-/**
- * Saved SSH workers. Loading the list connects to nothing. The only action is each worker's own Test connection button:
- * one click is one request for that worker's saved ID, never repeated by the page, and it changes nothing saved. A
- * failure here never hides the rest of the page.
- */
+/** Loading the panels reads local state. Connecting requires a click to test or an explicit enrollment confirmation. */
 function SavedWorkersPanel({ client }: { client: Client }) {
   const [saved, setSaved] = useState<SavedWorkers | null>(null);
   const [error, setError] = useState('');
@@ -178,11 +175,12 @@ function SavedWorkersPanel({ client }: { client: Client }) {
           <small className="muted" data-testid="saved-workers-notice">{saved.notice}</small>
         </>
       )}
+      <SshEnrollmentForm client={client} refreshSaved={load} />
     </section>
   );
 }
 
-/** Settings → Compute & Storage. It only reads. Commands are shown for the user to run, never run by the app. */
+/** Settings → Compute & Storage. */
 export function ComputePage({ client }: { client: Client }) {
   const [inventory, setInventory] = useState<ComputeInventory | null>(null);
   const [plan, setPlan] = useState<InstallPlan | null>(null);
@@ -271,7 +269,7 @@ export function ComputePage({ client }: { client: Client }) {
       <div className="page-heading">
         <div>
           <h1>Compute &amp; Storage</h1>
-          <p>What this machine can do for training. This page only looks. It never installs or changes anything.</p>
+          <p>Check training readiness and manage SSH worker connections.</p>
         </div>
         <button className="button button-primary" disabled={busy || testing || waiting > 0} onClick={() => void load(true)}>{recheckLabel(busy && !!inventory, waiting)}</button>
       </div>

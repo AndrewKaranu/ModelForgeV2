@@ -5,6 +5,11 @@
 .compute-test p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .compute-summary, .compute-next, .compute-checks, .compute-gpu, .compute-storage, .compute-plan, .compute-workers { padding: 17px; min-width: 0; }
 .compute-workers p { margin-top: 8px; font-size: 14px; }
+.compute-enrollment { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.compute-enrollment h3 { margin: 0 0 8px; font-size: 14px; }
+.compute-enrollment fieldset { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; justify-items: start; }
+.compute-enrollment .field { width: min(100%, 26rem); }
+.compute-enrollment-confirm { display: flex; gap: 8px; align-items: start; font-size: 14px; }
 .compute-plan p { margin-top: 8px; font-size: 14px; }
 .compute-plan h3 { margin: 16px 0 0; font-size: 14px; }
 .compute-scope { margin: 8px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }

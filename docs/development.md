@@ -67,6 +67,8 @@ To train, install the runtime as in the next section, then run `uv run --locked 
 
 **Settings → Compute & Storage** (`#/settings/compute`) answers the same question as `check`'s training section, in the app. It shows whether CPU test runs work (they always do), where training stands, the first thing in the way, and one concrete next step. **Recheck** probes the machine again.
 
+To enroll SSH workers from Settings, configure the controller's worker allowlist and confirm each worker's independently obtained host fingerprint. [Browser enrollment setup](tasks/remote-runner-design.md#browser-enrollment-71)
+
 The training state is the first of these that applies: `unsupported_platform`, `hardware_unavailable` (no NVIDIA driver), `host_incomplete` (no C compiler or Python headers, or a host check this version has no wording for), `runtime_missing` (no `--runtime`), then `configured`. Each check says where its fact comes from. Low free space is the next step only when none of those earlier problems applies. Otherwise the Storage section still reports it, but it doesn't hide the platform or hardware problem.
 
 - **Checked on this machine just now:** the platform, whether the NVIDIA driver loads, and whether a C compiler builds a test file. These reuse `worker_preflight.check_host`. The build-tools check uses the Python that runs the controller, not the runtime's Python in `runtimes/unsloth`. The worker repeats the check with the runtime's Python when a run starts. A check this version can't explain gets its own "Other host checks" row, so it isn't blamed on the compiler.

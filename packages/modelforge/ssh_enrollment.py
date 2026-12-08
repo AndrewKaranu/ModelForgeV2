@@ -8,6 +8,8 @@ import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
+from hmac import compare_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
@@ -23,6 +25,14 @@ _PIN_LINE = re.compile(rb"[ \t]*([^ \t\r\n]+)[ \t]+([^ \t\r\n]+)[ \t]+([A-Za-z0-
 
 class EnrollmentError(Exception):
     """An enrollment refusal with a message safe to show to the operator."""
+
+
+class ExistingProfile(EnrollmentError):
+    """The worker ID already has an entry in the profile store."""
+
+
+class FingerprintMismatch(EnrollmentError):
+    """The independently confirmed fingerprint differs from the configured pin."""
 
 
 def _absolute_path(path: Path) -> None:
@@ -157,13 +167,13 @@ def _profile(parent: int, data_dir: str, name: Path, *, content: bytes | None = 
                     os.stat(name, dir_fd=store, follow_symlinks=False)
                     raise FileExistsError
     except FileExistsError:
-        raise EnrollmentError("An SSH worker profile already exists for this worker ID") from None
+        raise ExistingProfile("An SSH worker profile already exists for this worker ID") from None
     except FileNotFoundError:
         if create:
             raise
 
 
-def enroll_ssh_worker(config: SshWorkerConfig, data_dir: Path) -> None:
+def enroll_ssh_worker(config: SshWorkerConfig, data_dir: Path, *, confirmed_fingerprint: str | None = None) -> None:
     """Check one worker over SSH and store the pin and a local credential reference."""
     if os.name != "posix":
         raise EnrollmentError("SSH worker enrollment requires a POSIX controller")
@@ -176,6 +186,11 @@ def enroll_ssh_worker(config: SshWorkerConfig, data_dir: Path) -> None:
             _profile(parent, data_dir.name, name)
             _check_identity(config.identity_file)
             pin = _read_pin(config)
+            if confirmed_fingerprint is not None:
+                digest = sha256(base64.b64decode(pin.split()[2], validate=True)).digest()
+                fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+                if not compare_digest(fingerprint, confirmed_fingerprint):
+                    raise FingerprintMismatch("The confirmed fingerprint does not match the configured host key")
             with _pin_snapshot(pin) as snapshot:
                 verified = SshWorkerTransport(replace(config, known_hosts=snapshot)).verify_profile()
             record = {

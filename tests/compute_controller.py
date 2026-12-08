@@ -13,6 +13,8 @@ Each test appends a line to `gputests.log`. No real GPU, nvidia-smi or runtime P
 Test connection runs. It replaces the real recheck, so no profile is read and no host is contacted. Each run appends
 the worker ID to `rechecks.log`.
 
+SSH enrollment uses a fake exchange and writes the fixed handshake envelope to `enrollments.log`.
+
 MODELFORGE_TEST_FREE_GIB fixes the free space the page sees.
 
 `facts.json` holds the install preview's runtime facts (any of `definition_present`, `package_estimate`,
@@ -24,11 +26,12 @@ import json
 import os
 import time
 from collections import namedtuple
+from importlib.metadata import version
 from pathlib import Path
 
 from sft_controller import setup
 
-from modelforge import compute_inventory
+from modelforge import compute_inventory, ssh_enrollment_api, ssh_worker
 from modelforge.api import build_local_app
 from modelforge.compute_install_plan import RuntimeFacts
 from modelforge.compute_inventory import ComputeInventoryService, GpuDevice
@@ -98,6 +101,17 @@ def create():
         return SshWorkerRecheck(script["state"], summary if script["state"] == "verified" else None)
 
     app.state.ssh_recheck = ssh_recheck
+
+    def ssh_exchange(_argv, frame, _timeout):
+        fields = ssh_worker._decode(frame)
+        if fields != {"version": 1, "operation": "handshake", "host_id": "Browser-Worker"}:
+            raise AssertionError("Unexpected browser test handshake")
+        with (control / "enrollments.log").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(fields) + "\n")
+        return ssh_worker._encode(fields | {"agent_version": version("modelforge"), "capabilities": ["probe", "request_stop"]})
+
+    ssh_worker._exchange = ssh_exchange
+    ssh_enrollment_api._RETRY_SECONDS = 0
     app.state.compute = ComputeInventoryService(
         data_dir, app.state.training, probe=probe, recheck_interval=interval,
         gpu_detect=gpu_detect, gpu_test=gpu_test, gpu_test_python=control / "runtime-python",

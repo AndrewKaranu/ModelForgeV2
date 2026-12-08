@@ -295,5 +295,29 @@ The next UI seam is a controller-side profile reader that presents the worker ID
 - **Input.** Only the worker ID in the path, matching `[A-Za-z0-9_-]{1,128}`. A body, a query, `Transfer-Encoding` or another ID shape gets `422` with `code: invalid_request` before anything runs. The controller reads the saved profile itself, so the browser never sends a host, user, key path or pin. The local request checks apply, and `Sec-Fetch-Site: cross-site` is refused as for any other write.
 - **Limits.** One recheck runs at a time for the whole controller, in its own short-lived thread. A second request gets `409` with `code: ssh_recheck_running` and is not queued. After a check finishes, the controller refuses another for the same interval as the inventory recheck (5 seconds): `429` with `Retry-After`, `code: ssh_recheck_too_soon` and `retry_after_seconds`. Failed and timed-out checks count, and refused requests don't. A page that gives up doesn't stop the check, so the controller stays busy until it ends.
 - **Answer.** `200` with `state` (`verified`, `verification_changed`, `profile_unavailable`, `verification_failed`, `timed_out`), the worker ID that was asked about, fixed text, and the saved summary only when `verified`. It never holds the host, user, key path, pin, the worker's own words or an error message. An unexpected failure is `503` with the usual fixed text.
-- **Page.** Checking, **Matches enrollment**, **Unavailable** (not found, not verified or timed out), **Changed**, and the not-tried cases (busy, too soon) or a lost request. The button then reads **Test again**. The page never retries by itself, and a changed worker isn't updated or re-enrolled. Re-enrolling stays a command-line step.
+- **Page.** Checking, **Matches enrollment**, **Unavailable** (not found, not verified or timed out), **Changed**, and the not-tried cases (busy, too soon) or a lost request. The button then reads **Test again**. The page never retries by itself, and the check never updates a changed worker.
 - **Tests.** `tests/test_ssh_recheck_route.py` and the Chromium tests in `apps/web/e2e/compute-settings.mjs` use a fake recheck (`app.state.ssh_recheck`, scripted by `recheck.json` in `tests/compute_controller.py`). No test here reads a real profile, contacts a host or uses a GPU.
+
+#### Browser enrollment (#71)
+
+On a POSIX controller, set `MODELFORGE_SSH_ENROLLMENT` before starting ModelForge to make workers available in **Settings → Compute & Storage → Saved SSH workers**. The value is a JSON object keyed by the exact agent IDs. Each entry binds one SSH endpoint and login to its dedicated client identity and preverified `known_hosts` file. The CLI rules above apply to these files and to the controller data directory. For example:
+
+```json
+{
+  "worker-1": {
+    "host": "worker.example",
+    "port": 2222,
+    "user": "trainer",
+    "known_hosts": "/absolute/path/to/preverified-known-hosts",
+    "identity_file": "/absolute/path/to/client-key"
+  }
+}
+```
+
+The allowlist is loaded at startup, accepts up to 16 entries, and defaults to disabled. Omit `port` for port 22. Malformed configuration, case-insensitive ID duplicates, and the reserved ID `local` disable the whole allowlist. The browser reads only the eligible IDs and a confirmation token.
+
+In Settings, choose the exact worker ID and paste the OpenSSH `SHA256:` fingerprint obtained independently from the worker operator or a trusted console. Check the confirmation box and click **Verify and enroll**. The controller compares the submitted fingerprint with the one public key in the configured pin file. It uses the same validated key for the private pin snapshot and the saved profile. Only a match permits one fixed `handshake` with a five-second SSH deadline. A successful handshake creates a new profile using the CLI's atomic publication. A fingerprint mismatch or refused handshake leaves the profile store untouched, and an existing ID cannot be overwritten.
+
+`GET /api/compute/ssh-workers/enrollment` is a local, non-cacheable read. The POST at that path accepts only the worker ID, fingerprint, explicit `confirmed: true`, and the token in a JSON body up to 1 KiB, received within three seconds. The local request checks cover both methods. The controller allows one POST at a time and a five-second gap after an attempt finishes. An accepted confirmation consumes the token even when verification fails. Responses include fixed outcomes and exclude connection details, paths, key material, fingerprints, and transport diagnostics.
+
+The API tests in `tests/test_ssh_enrollment_route.py` and the Chromium test in `apps/web/e2e/compute-settings.mjs` use temporary files and fake SSH exchanges. The browser test exercises explicit confirmation, mismatch, and the saved-list refresh after success.
