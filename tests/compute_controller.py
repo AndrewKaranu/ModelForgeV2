@@ -9,6 +9,10 @@ MODELFORGE_TEST_RECHECK_SECONDS to turn on the recheck limit, which is off here 
 the GPU test, `gputest.json` holds {"status": ..., "name": ..., "delay": seconds} and is read when the test runs.
 Each test appends a line to `gputests.log`. No real GPU, nvidia-smi or runtime Python is used.
 
+`recheck.json` holds {"state": <a saved-worker recheck state>, "delay": seconds} and is read when a saved worker's
+Test connection runs. It replaces the real recheck, so no profile is read and no host is contacted. Each run appends
+the worker ID to `rechecks.log`.
+
 MODELFORGE_TEST_FREE_GIB fixes the free space the page sees.
 
 `facts.json` holds the install preview's runtime facts (any of `definition_present`, `package_estimate`,
@@ -28,6 +32,8 @@ from modelforge import compute_inventory
 from modelforge.api import build_local_app
 from modelforge.compute_install_plan import RuntimeFacts
 from modelforge.compute_inventory import ComputeInventoryService, GpuDevice
+from modelforge.compute_workers import SshWorkerSummary
+from modelforge.ssh_recheck import SshWorkerRecheck
 from modelforge.training_contracts import WorkerIssue
 
 MESSAGE = "Scripted by the test. /private/should-not-be-copied"
@@ -80,6 +86,18 @@ def create():
             "env_python_version": None, "uv_found": True, **found,
         })
 
+    def ssh_recheck(_data_dir, worker_id):
+        # Stands in for the saved-worker recheck, so no profile is read and no host is ever contacted.
+        script = json.loads((control / "recheck.json").read_text(encoding="utf-8"))
+        with (control / "rechecks.log").open("a", encoding="utf-8") as log:
+            log.write(f"{worker_id}\n")
+        time.sleep(script.get("delay", 0))
+        summary = SshWorkerSummary(
+            worker_id=worker_id, protocol_version=1, agent_version="1.2.3", capabilities=("probe", "request_stop"),
+        )
+        return SshWorkerRecheck(script["state"], summary if script["state"] == "verified" else None)
+
+    app.state.ssh_recheck = ssh_recheck
     app.state.compute = ComputeInventoryService(
         data_dir, app.state.training, probe=probe, recheck_interval=interval,
         gpu_detect=gpu_detect, gpu_test=gpu_test, gpu_test_python=control / "runtime-python",

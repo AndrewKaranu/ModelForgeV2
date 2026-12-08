@@ -287,3 +287,13 @@ MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s te
 ```
 
 The next UI seam is a controller-side profile reader that presents the worker ID, endpoint, and saved handshake evidence in Compute & Storage. Keep the client-key reference in the controller. A future operator-initiated recheck can use the saved pin to refresh connection status. Runtime and GPU readiness need their own evidence.
+
+#### Test connection for a saved worker (#71)
+
+**Settings → Compute & Storage → Saved SSH workers** has a **Test connection** button on each listed worker. Loading the page never connects. A click sends `POST /api/compute/ssh-workers/{worker_id}/recheck` once, with no body and no query, and the controller runs `recheck_ssh_worker` for that ID. The page says that this starts no training and does not change the saved profile.
+
+- **Input.** Only the worker ID in the path, matching `[A-Za-z0-9_-]{1,128}`. A body, a query, `Transfer-Encoding` or another ID shape gets `422` with `code: invalid_request` before anything runs. The controller reads the saved profile itself, so the browser never sends a host, user, key path or pin. The local request checks apply, and `Sec-Fetch-Site: cross-site` is refused as for any other write.
+- **Limits.** One recheck runs at a time for the whole controller, in its own short-lived thread. A second request gets `409` with `code: ssh_recheck_running` and is not queued. After a check finishes, the controller refuses another for the same interval as the inventory recheck (5 seconds): `429` with `Retry-After`, `code: ssh_recheck_too_soon` and `retry_after_seconds`. Failed and timed-out checks count, and refused requests don't. A page that gives up doesn't stop the check, so the controller stays busy until it ends.
+- **Answer.** `200` with `state` (`verified`, `verification_changed`, `profile_unavailable`, `verification_failed`, `timed_out`), the worker ID that was asked about, fixed text, and the saved summary only when `verified`. It never holds the host, user, key path, pin, the worker's own words or an error message. An unexpected failure is `503` with the usual fixed text.
+- **Page.** Checking, **Matches enrollment**, **Unavailable** (not found, not verified or timed out), **Changed**, and the not-tried cases (busy, too soon) or a lost request. The button then reads **Test again**. The page never retries by itself, and a changed worker isn't updated or re-enrolled. Re-enrolling stays a command-line step.
+- **Tests.** `tests/test_ssh_recheck_route.py` and the Chromium tests in `apps/web/e2e/compute-settings.mjs` use a fake recheck (`app.state.ssh_recheck`, scripted by `recheck.json` in `tests/compute_controller.py`). No test here reads a real profile, contacts a host or uses a GPU.

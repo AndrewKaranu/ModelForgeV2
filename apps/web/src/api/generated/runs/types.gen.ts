@@ -2260,6 +2260,26 @@ export type SftSettingsRequest = {
 };
 
 /**
+ * SshRecheckRefusal
+ */
+export type SshRecheckRefusal = {
+    /**
+     * Code
+     */
+    code: 'invalid_request' | 'ssh_recheck_running' | 'ssh_recheck_too_soon';
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Retry After Seconds
+     *
+     * Only for `ssh_recheck_too_soon`. Also sent as `Retry-After`.
+     */
+    retry_after_seconds?: number | null;
+};
+
+/**
  * SshWorkerList
  */
 export type SshWorkerList = {
@@ -2297,6 +2317,40 @@ export type SshWorkerList = {
      * Workers
      */
     workers: Array<SshWorkerSummary>;
+};
+
+/**
+ * SshWorkerRecheckResult
+ */
+export type SshWorkerRecheckResult = {
+    /**
+     * Message
+     *
+     * Fixed text for the state. It never contains text from the worker or the profile.
+     */
+    message: string;
+    /**
+     * Notice
+     *
+     * Fixed text: this starts no training and doesn't change the saved profile.
+     */
+    notice: string;
+    /**
+     * State
+     *
+     * `verified`: the worker answered with the saved pin and the same identity as at enrollment. `verification_changed`: it answered, but its agent version or capabilities differ from enrollment. `profile_unavailable`: no usable saved profile has this ID. `verification_failed`: the worker didn't answer as the saved profile requires. `timed_out`: it didn't answer in time.
+     */
+    state: 'verified' | 'profile_unavailable' | 'verification_failed' | 'verification_changed' | 'timed_out';
+    /**
+     * The saved evidence, only when `verified`. A changed worker's new answer is not shown or saved.
+     */
+    worker?: SshWorkerSummary | null;
+    /**
+     * Worker Id
+     *
+     * The ID that was asked about.
+     */
+    worker_id: string;
 };
 
 /**
@@ -2632,6 +2686,48 @@ export type ListSshWorkersResponses = {
 };
 
 export type ListSshWorkersResponse = ListSshWorkersResponses[keyof ListSshWorkersResponses];
+
+export type RecheckSshWorkerData = {
+    body?: never;
+    path: {
+        /**
+         * Worker Id
+         */
+        worker_id: string;
+    };
+    query?: never;
+    url: '/api/compute/ssh-workers/{worker_id}/recheck';
+};
+
+export type RecheckSshWorkerErrors = {
+    /**
+     * Conflict
+     */
+    409: SshRecheckRefusal;
+    /**
+     * Unprocessable Entity
+     */
+    422: SshRecheckRefusal;
+    /**
+     * Too Many Requests
+     */
+    429: SshRecheckRefusal;
+    /**
+     * Service Unavailable
+     */
+    503: ComputeApiError;
+};
+
+export type RecheckSshWorkerError = RecheckSshWorkerErrors[keyof RecheckSshWorkerErrors];
+
+export type RecheckSshWorkerResponses = {
+    /**
+     * Successful Response
+     */
+    200: SshWorkerRecheckResult;
+};
+
+export type RecheckSshWorkerResponse = RecheckSshWorkerResponses[keyof RecheckSshWorkerResponses];
 
 export type CompareEvaluationsData = {
     body?: never;

@@ -4268,6 +4268,43 @@
         "title": "SftSettingsRequest",
         "type": "object"
       },
+      "SshRecheckRefusal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "ssh_recheck_running",
+              "ssh_recheck_too_soon"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for `ssh_recheck_too_soon`. Also sent as `Retry-After`.",
+            "title": "Retry After Seconds"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SshRecheckRefusal",
+        "type": "object"
+      },
       "SshWorkerList": {
         "additionalProperties": false,
         "properties": {
@@ -4320,6 +4357,58 @@
           "notice"
         ],
         "title": "SshWorkerList",
+        "type": "object"
+      },
+      "SshWorkerRecheckResult": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "description": "Fixed text for the state. It never contains text from the worker or the profile.",
+            "title": "Message",
+            "type": "string"
+          },
+          "notice": {
+            "description": "Fixed text: this starts no training and doesn't change the saved profile.",
+            "title": "Notice",
+            "type": "string"
+          },
+          "state": {
+            "description": "`verified`: the worker answered with the saved pin and the same identity as at enrollment. `verification_changed`: it answered, but its agent version or capabilities differ from enrollment. `profile_unavailable`: no usable saved profile has this ID. `verification_failed`: the worker didn't answer as the saved profile requires. `timed_out`: it didn't answer in time.",
+            "enum": [
+              "verified",
+              "profile_unavailable",
+              "verification_failed",
+              "verification_changed",
+              "timed_out"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SshWorkerSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The saved evidence, only when `verified`. A changed worker's new answer is not shown or saved."
+          },
+          "worker_id": {
+            "description": "The ID that was asked about.",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "worker_id",
+          "message",
+          "notice"
+        ],
+        "title": "SshWorkerRecheckResult",
         "type": "object"
       },
       "SshWorkerSummary": {
@@ -4889,6 +4978,79 @@
           }
         },
         "summary": "List Ssh Workers",
+        "tags": [
+          "compute"
+        ]
+      }
+    },
+    "/api/compute/ssh-workers/{worker_id}/recheck": {
+      "post": {
+        "description": "Connect once to one saved worker with its saved host key, and compare its handshake with enrollment.\n\nThe only input is the worker ID in the path: no body, no query, and no host, user, key or pin. It starts no\ntraining and writes nothing, even when the worker has changed. Only one check runs at a time on this controller,\nand checks are limited to one every few seconds. A busy or early request is refused and nothing retries by itself.",
+        "operationId": "recheckSshWorker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "title": "Worker Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshWorkerRecheckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshRecheckRefusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshRecheckRefusal"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshRecheckRefusal"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Recheck Saved Ssh Worker",
         "tags": [
           "compute"
         ]
