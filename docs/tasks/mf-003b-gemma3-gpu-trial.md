@@ -7,13 +7,13 @@ Opt-in scratch harness: `runtimes/unsloth/gemma3_trial.py --help`. The candidate
 WSL RTX 3070 Ti, BF16, pinned Gemma 4-bit, 72 synthetic text-only training rows and 12 validation rows. Batch size 1, accumulation 4, sequence limit 256, 12 optimizer steps. No production catalog or runtime was changed.
 
 - Offline preflight passed in 6.8 s. Hub 1.33.0 requires an explicit local-only lookup even when offline mode is set.
-- Training passed in 192.9 s. Loss was finite, final train loss 0.0273001, final held-out validation loss 0.0181050, and 2,317 supervised tokens were reported. Checkpoint manifests were verified at steps 10 and 12; resume was not exercised.
+- Training passed in 192.9 s. Loss was finite, final train loss 0.0273001, final held-out validation loss 0.0181050, and 2,317 supervised tokens were reported. Checkpoint manifests were verified at steps 10 and 12. The opt-in resume path below was added later; this evidence did not exercise it.
 - Peak Torch reserved memory was 1,156 MiB and GPU-wide usage rose 1,375 MiB over the sampled baseline. These figures cover this small fixture, not the candidate's maximum sequence length.
 - Fresh-process adapter reload and generation passed in 46.4 s. Adapter files were unchanged. Prompt hash `7858449b61409233d716dafb95e682779ed2c011d668874bf834a1fd2fe2ebc5`; output hash `745b205cb1e959adab172e116e940f4e31761b85555b3a24a4fa7cd3575f317b`.
 
 Unsloth represented the requested LoRA targets as a scoped expression, but all seven projections were attached in each of 26 layers. The trainer now compares actual default adapter attachment paths for this form and rejects missing or extra targets.
 
-This is a smoke test, not a model-quality result. The scored comparison below verified the evaluation path, but did not show an improvement. Checkpoint resume and longer-sequence memory measurements remain open before catalog promotion.
+This is a smoke test, not a model-quality result. The scored comparison below verified the evaluation path, but did not show an improvement. The checkpoint resume passed; longer-sequence memory measurements remain open before catalog promotion.
 
 ## Scored held-out comparison
 
@@ -32,3 +32,19 @@ The command refuses to start if the adapter files, saved config/runtime, and man
 Observed on WSL / RTX 3070 Ti: the pinned base scored **5/8** and the reloaded adapter **4/8** under the same greedy 64-token protocol. All eight cases were scored for both targets, with no failures or truncation. One case regressed (`gemma-heldout:6`), none improved, and the adapter files were unchanged. Protocol SHA-256: `e1508f2c3a1b076dc1a47c588288351a77881ac4294d032e55895d475af59774`.
 
 This verifies the scoring path and that the pinned template rendered this suite, including its two system-turn cases. It does not establish general model quality or longer-sequence behavior. The GPU lock is acquired per stage, so keep the GPU otherwise idle for comparable runs.
+
+## Checkpoint resume (opt-in)
+
+The `resume` command is a separate opt-in path for the existing 12-step run. It reads the passed `reports/train.json` and the verified `outbox/checkpoints/10.manifest.json`, requires the saved config and runtime to match, and checks every checkpoint file against the manifest. It copies that checkpoint and the same train/validation inputs into a fresh attempt folder, `attempts/gemma3-trial-2`, then runs preflight and training once. It writes `reports/resume-preflight.json`, `reports/resume-train.json`, and `reports/resume.json`. The checkpoint keeps its original attempt ID and checkpoint ID, while the resumed attempt has its own. The source attempt is digested before and after, and the report says so. The path refuses a missing, changed, or incompatible checkpoint before creating any output, and never writes to the original attempt.
+
+It records the resumed steps only. It does not compare losses with the uninterrupted run and does not claim numerical equivalence.
+
+From `runtimes/unsloth`, after a 12-step run (`prepare --max-steps 12 --batch-size 1 --max-seq-length 256`) has passed `train` with a checkpoint at step 10, on the same offline WSL / RTX 3070 Ti runtime:
+
+```sh
+uv run --locked --offline python gemma3_trial.py resume \
+  --scratch "$SCRATCH" --python .venv/bin/python --checkpoint-step 10
+uv run --locked --offline python gemma3_trial.py report --scratch "$SCRATCH"
+```
+
+The CPU stand-in checks in `tests/test_gemma3_trial_harness.py` cover copying and provenance, source-attempt immutability, refusal of a changed checkpoint, refusal of a non-resumable step, refusal of a changed worker runtime before training, fresh report names, and the CLI option. On WSL / RTX 3070 Ti, `checkpoint_gemma3-trial-1_10` resumed in `gemma3-trial-2`, ran steps 11 and 12, and left the source attempt unchanged. This verifies resume, not numerical equivalence.
