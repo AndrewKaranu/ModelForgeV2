@@ -1,14 +1,21 @@
 """CPU checks for the opt-in Gemma 3 trial harness. They need no GPU, network, model, or real data."""
 
+import hashlib
 import importlib.util
+import io
 import json
 import os
+import sys
 import tempfile
+from contextlib import redirect_stdout
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from modelforge.dataset_contracts import ConversationRow
+from modelforge.eval_scoring import case_from_row
 from modelforge.process_lock import gpu_lock_path, try_lock
 from modelforge.training_contracts import ModelRecipe
 from modelforge.worker_protocol import STAGE_MESSAGE, AttemptSpec, StageFailed
@@ -88,6 +95,211 @@ class PinTests(TestCase):
             for row in rows:
                 self.assertEqual(row.tools, ())
                 self.assertTrue(all(m.role in ("system", "user", "assistant") and not getattr(m, "tool_calls", ()) for m in row.messages))
+
+
+class HeldOutTextTests(TestCase):
+    def test_held_out_text_selection_reports_the_tool_only_test_fixture(self):
+        test_rows = [ConversationRow.model_validate_json(line) for line in
+                     (trial.FIXTURES / "spike-test.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+        text_cases = [case_from_row(row) for row in test_rows if case_from_row(row).kind == "text"]
+        self.assertEqual(len(text_cases), 10)
+        self.assertTrue(all(case.tools for case in text_cases))
+        self.assertEqual([row for row in trial.text_only_rows("test") if case_from_row(row).kind == "text"], [])
+        rows = trial.held_out_text_rows()
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows, trial.held_out_text_rows())
+        self.assertTrue(all(case_from_row(row).kind == "text" and not row.tools for row in rows))
+        self.assertTrue(all(row.row_id.startswith("gemma-heldout:") for row in rows))
+
+    def test_held_out_suite_pins_the_eight_rows_and_reuses_the_same_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            layout = trial.Layout(Path(temporary) / "scratch")
+            layout.scratch.mkdir()
+            ref, shard, raw = trial.held_out_suite(layout)
+            self.assertEqual(trial.held_out_suite(layout), (ref, shard, raw))
+            manifest = trial.DatasetManifest.model_validate_json(raw)
+            self.assertEqual((manifest.dataset_id, manifest.version_id),
+                             (trial.EVAL_SUITE_ID, trial.EVAL_SUITE_VERSION))
+            self.assertEqual((manifest.validation.total_rows, manifest.validation.accepted_rows), (8, 8))
+            self.assertEqual(manifest.shards[0].artifact, trial.ArtifactRef.from_bytes(shard))
+            self.assertEqual(ref.manifest, trial.ArtifactRef.from_bytes(raw))
+
+
+class CompareTests(Scratch):
+    def attempt(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        trial.prepare(self.layout, None, None, None)
+
+    def prepared(self):
+        self.attempt()
+        spec = trial.load_spec(self.layout)
+        config = trial.finalize_precision(spec.config, "bf16")
+        runtime = trial.RuntimeFingerprint(runtime_id=config.recipe.runtime_id, packages={"torch": "test"})
+        trial.write_new(self.layout.folder / trial.CONFIG, config.model_dump_json().encode("utf-8"))
+        trial.write_new(self.layout.folder / trial.RUNTIME, runtime.model_dump_json().encode("utf-8"))
+        model = self.layout.folder / trial.OUTBOX / trial.MODEL
+        model.mkdir(mode=0o700, parents=True)
+        (model / "adapter_config.json").write_bytes(b'{"base": "pinned"}\n')
+        (model / "adapter_model.safetensors").write_bytes(b"adapter weights")
+        files = trial.measure_files(self.layout.folder, f"{trial.OUTBOX}/{trial.MODEL}")
+        manifest = trial.ModelArtifactManifest(
+            schema_version=1, artifact_id=f"model_{trial.ATTEMPT_ID}", kind="lora_adapter",
+            run_id=trial.RUN_ID, attempt_id=trial.ATTEMPT_ID, created_at=datetime.now(UTC),
+            resolved_config=config, runtime=runtime,
+            metrics={"global_steps": 1, "supervised_tokens": 2, "final_train_loss": 0.5,
+                     "final_eval_loss": 0.4, "peak_vram_mib": 1},
+            verification={"verified_at": datetime.now(UTC), "method": "clean_reload_generate", "passed": True,
+                          "prompt_sha256": "a" * 64, "output_sha256": "b" * 64},
+            files=files,
+        )
+        manifest_raw = manifest.model_dump_json().encode("utf-8")
+        trial.write_new(self.layout.folder / trial.OUTBOX / trial.MODEL_MANIFEST, manifest_raw)
+        trial.write_json_new(self.layout.report("train"), {
+            "passed": True, "model_files": {file.path: file.artifact.sha256 for file in files},
+        })
+        trial.write_json_new(self.layout.report("verify"), {
+            "passed": True, "manifest": f"{trial.OUTBOX}/{trial.MODEL_MANIFEST}",
+        })
+        return config, runtime, manifest, manifest_raw
+
+    def fake_evaluation(self, layout, python, name, timeout, *, folder=None, stage_file=None):
+        self.assertEqual(name, "evaluate")
+        self.assertEqual(stage_file, trial.EVAL_STAGE_FILE)
+        spec = trial.EvalAttemptSpec.model_validate_json((folder / trial.SPEC).read_bytes())
+        protocol = trial.EvalProtocol.model_validate_json((folder / trial.CONFIG).read_bytes())
+        self.assertEqual(protocol, spec.config.protocol(protocol.precision))
+        rows = trial.held_out_text_rows()
+        wrong = spec.config.model.kind == "base"
+        lines = []
+        for row in rows:
+            expected = row.messages[-1].content
+            raw = trial.EvalRawCase(
+                row_id=row.row_id, prompt_sha256=hashlib.sha256(row.row_id.encode("utf-8")).hexdigest(),
+                prompt_tokens=5, output_tokens=3, output="wrong" if wrong else expected, finish="stop",
+            )
+            lines.append(raw.model_dump_json())
+        data = ("\n".join(lines) + "\n").encode("utf-8")
+        self.assertTrue((folder / trial.OUTBOX).is_dir())
+        (folder / trial.OUTBOX / trial.EVAL_OUTPUT).write_bytes(data)
+        return {
+            "messages": [trial.EvaluationDone(output=trial.ArtifactFile(
+                path=trial.EVAL_OUTPUT, artifact=trial.ArtifactRef.from_bytes(data)))],
+            "returncode": 0, "timed_out": False, "elapsed_seconds": 0.1, "vram_nvidia_smi": {},
+        }
+
+    def test_compare_uses_one_protocol_for_the_base_and_independently_reloaded_adapter(self):
+        config, runtime, manifest, manifest_raw = self.prepared()
+        specs = []
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            specs.append((folder.name, trial.EvalAttemptSpec.model_validate_json(
+                (folder / trial.SPEC).read_bytes())))
+            return self.fake_evaluation(layout, python, name, timeout, folder=folder, stage_file=stage_file)
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            summary = trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+
+        self.assertEqual([name for name, _ in specs], ["base", "adapter"])
+        base_spec, adapter_spec = specs[0][1], specs[1][1]
+        self.assertEqual(base_spec.config.model.kind, "base")
+        self.assertEqual(adapter_spec.config.model.kind, "adapter")
+        self.assertFalse(base_spec.adapter_files)
+        self.assertEqual(len(adapter_spec.adapter_files), len(manifest.files))
+        self.assertEqual(base_spec.config.protocol(config.precision).fingerprint(),
+                         adapter_spec.config.protocol(config.precision).fingerprint())
+        self.assertEqual((base_spec.config.case_count, adapter_spec.config.case_count), (8, 8))
+        self.assertEqual(adapter_spec.config.overlap, 0)
+
+        base = json.loads(self.layout.report("eval-base").read_bytes())
+        adapter = json.loads(self.layout.report("eval-adapter").read_bytes())
+        self.assertEqual((base["model"]["kind"], adapter["model"]["kind"]), ("base", "adapter"))
+        self.assertEqual(base["protocol_sha256"], adapter["protocol_sha256"])
+        self.assertEqual(base["request"]["suite"], adapter["request"]["suite"])
+        self.assertEqual(len(base["results"]), 8)
+        self.assertEqual((base["metrics"]["overall"]["correct"], adapter["metrics"]["overall"]["correct"]), (0, 8))
+        self.assertEqual(adapter["model"]["manifest"], trial.ArtifactRef.from_bytes(manifest_raw).model_dump(mode="json"))
+        self.assertTrue(summary["passed"])
+        self.assertEqual(summary["protocol_sha256"], base["protocol_sha256"])
+        self.assertEqual(summary["suite"]["version_id"], trial.EVAL_SUITE_VERSION)
+        self.assertEqual({row["change"] for row in summary["comparison"]["rows"]}, {"fixed"})
+        self.assertTrue(summary["adapter_files_unchanged"])
+        self.assertEqual(summary["adapter"]["files"], {file.path: file.artifact.sha256 for file in manifest.files})
+
+    def test_compare_scores_a_reply_limited_case_as_incorrect(self):
+        self.prepared()
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            result = self.fake_evaluation(layout, python, name, timeout, folder=folder, stage_file=stage_file)
+            spec = trial.EvalAttemptSpec.model_validate_json((folder / trial.SPEC).read_bytes())
+            if spec.config.model.kind == "base":
+                rows = trial.held_out_text_rows()
+                raw = (folder / trial.OUTBOX / trial.EVAL_OUTPUT).read_text(encoding="utf-8").splitlines()
+                for index, row in enumerate(rows):
+                    item = json.loads(raw[index])
+                    item["output"] = row.messages[-1].content
+                    raw[index] = json.dumps(item)
+                first = json.loads(raw[0])
+                first.update(output_tokens=16, finish="length")
+                raw[0] = json.dumps(first)
+                data = ("\n".join(raw) + "\n").encode("utf-8")
+                (folder / trial.OUTBOX / trial.EVAL_OUTPUT).write_bytes(data)
+                result["messages"] = [trial.EvaluationDone(output=trial.ArtifactFile(
+                    path=trial.EVAL_OUTPUT, artifact=trial.ArtifactRef.from_bytes(data)))]
+            return result
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+        base = json.loads(self.layout.report("eval-base").read_bytes())
+        overall = base["metrics"]["overall"]
+        self.assertEqual((overall["correct"], overall["incorrect"], overall["truncated"]), (7, 1, 1))
+        self.assertEqual(base["results"][0]["finish"], "length")
+        self.assertFalse(base["results"][0]["correct"])
+
+    def test_compare_requires_a_passed_verification_before_launching_anything(self):
+        self.attempt()
+        with patch.object(trial, "run_stage") as run:
+            with self.assertRaisesRegex(SystemExit, "Run the earlier phase first"):
+                trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+        run.assert_not_called()
+
+    def test_compare_refuses_an_adapter_that_no_longer_matches_the_manifest(self):
+        self.prepared()
+        (self.layout.folder / trial.OUTBOX / trial.MODEL / "adapter_model.safetensors").write_bytes(b"changed")
+        with patch.object(trial, "run_stage") as run:
+            with self.assertRaisesRegex(SystemExit, "verified manifest"):
+                trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+        run.assert_not_called()
+
+    def test_compare_reports_are_never_overwritten(self):
+        self.prepared()
+        trial.write_json_new(self.layout.report("compare"), {"passed": True})
+        with patch.object(trial, "run_stage") as run:
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+        run.assert_not_called()
+
+
+class CompareInvocationTests(TestCase):
+    def test_compare_is_an_opt_in_cli_command_with_a_deterministic_reply_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary) / "scratch"
+            scratch.mkdir()
+            seen = {}
+
+            def compare(layout, python, timeout, max_new_tokens):
+                seen.update(scratch=layout.scratch, python=python, timeout=timeout, max_new_tokens=max_new_tokens)
+                return {"passed": True}
+
+            with patch.object(trial, "phase_compare", side_effect=compare):
+                with redirect_stdout(io.StringIO()):
+                    status = trial.main([
+                        "compare", "--scratch", str(scratch), "--python", sys.executable,
+                        "--timeout", "12", "--max-new-tokens", "32",
+                    ])
+            self.assertEqual(status, 0)
+            self.assertEqual(seen, {
+                "scratch": scratch, "python": Path(sys.executable), "timeout": 12.0, "max_new_tokens": 32,
+            })
 
 
 def load_training_setup_recipes():

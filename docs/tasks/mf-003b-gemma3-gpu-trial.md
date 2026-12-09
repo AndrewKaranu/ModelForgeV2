@@ -13,4 +13,22 @@ WSL RTX 3070 Ti, BF16, pinned Gemma 4-bit, 72 synthetic text-only training rows 
 
 Unsloth represented the requested LoRA targets as a scoped expression, but all seven projections were attached in each of 26 layers. The trainer now compares actual default adapter attachment paths for this form and rejects missing or extra targets.
 
-This is a smoke test, not a model-quality result. Scored evaluation against the exact base, checkpoint resume, and longer-sequence memory measurements remain open before catalog promotion.
+This is a smoke test, not a model-quality result. The scored comparison below verified the evaluation path, but did not show an improvement. Checkpoint resume and longer-sequence memory measurements remain open before catalog promotion.
+
+## Scored held-out comparison
+
+The opt-in `compare` command runs after `verify`. It pins the eight tool-free synthetic rows in `fixtures/gemma3-held-out-text.rows.jsonl` into the scratch folder, then runs the unchanged `eval_stage.py` twice: once against the exact pinned base with no adapter, and once independently reloading the adapter named by the published manifest. Both use the same greedy decode, 64-token reply limit, evaluation protocol hash, and strict `SCORER_VERSION` scoring contract. It writes `reports/eval-base.json`, `reports/eval-adapter.json`, and `reports/compare.json`, and never replaces them.
+
+From `runtimes/unsloth`, after `verify` passed in the same scratch folder:
+
+```sh
+uv run --locked --offline python gemma3_trial.py compare \
+  --scratch "$SCRATCH" --python .venv/bin/python --max-new-tokens 64
+uv run --locked --offline python gemma3_trial.py report --scratch "$SCRATCH"
+```
+
+The command refuses to start if the adapter files, saved config/runtime, and manifest disagree; if any held-out row overlaps training or validation; or if an evaluation completes out of pinned order or with inconsistent token counts. A report that stops at the reply limit is scored incorrect, by the shared scorer.
+
+Observed on WSL / RTX 3070 Ti: the pinned base scored **5/8** and the reloaded adapter **4/8** under the same greedy 64-token protocol. All eight cases were scored for both targets, with no failures or truncation. One case regressed (`gemma-heldout:6`), none improved, and the adapter files were unchanged. Protocol SHA-256: `e1508f2c3a1b076dc1a47c588288351a77881ac4294d032e55895d475af59774`.
+
+This verifies the scoring path and that the pinned template rendered this suite, including its two system-turn cases. It does not establish general model quality or longer-sequence behavior. The GPU lock is acquired per stage, so keep the GPU otherwise idle for comparable runs.
