@@ -792,6 +792,19 @@ def run_context_probe(layout: Layout, python: Path, recipe: ModelRecipe, timeout
     return read_json(layout.report("context-tokenize"), "The tokenizer report")
 
 
+def context_training_failure(trained: Mapping, expected_supervised: int) -> dict | None:
+    """A training success alone is insufficient for a long-context evidence pass."""
+    if trained.get("passed") is not True:
+        return trained.get("failure") or {"code": "training_failed", "retryable": False}
+    metrics = trained.get("train") or {}
+    memory = (trained.get("vram") or {}).get("torch_peak_reserved_mib")
+    if (metrics.get("global_steps") != CONTEXT_STEPS or metrics.get("all_finite") is not True
+            or metrics.get("supervised_tokens") != expected_supervised
+            or type(memory) is not int or memory <= 0):
+        return {"code": "incomplete_context_evidence", "retryable": False}
+    return None
+
+
 def phase_context(layout: Layout, python: Path, timeout: float) -> dict:
     """Prepare, measure, preflight, and train only the separate long-context attempt."""
     if os.path.lexists(layout.folder) or layout.plan.exists():
@@ -832,8 +845,9 @@ def phase_context(layout: Layout, python: Path, timeout: float) -> dict:
         report_name="context-train", preflight_report="context-preflight",
     )
     train_summary = trained.get("train", {})
+    failure = context_training_failure(trained, sum(row["supervised_tokens"] for row in probe["rows"]))
     summary = {
-        "phase": "context", "passed": trained["passed"], "failure": trained.get("failure"),
+        "phase": "context", "passed": failure is None, "failure": failure,
         "plan": plan,
         "tokenize": {key: probe[key] for key in (
             "passed", "no_truncation", "min_input_tokens", "max_input_tokens",
