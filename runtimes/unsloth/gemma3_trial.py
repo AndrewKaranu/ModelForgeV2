@@ -20,11 +20,17 @@ Python and a GPU:
     python gemma3_trial.py resume       --scratch S --python .venv/bin/python --checkpoint-step 10
     python gemma3_trial.py verify       --scratch S --python .venv/bin/python   # fresh-process reload
     python gemma3_trial.py compare      --scratch S --python .venv/bin/python   # scored held-out base vs adapter
+    python gemma3_trial.py context      --scratch S --python .venv/bin/python   # long-sequence VRAM evidence
     python gemma3_trial.py report       --scratch S
 
 Every output is written to a new file. A phase never overwrites an earlier report. `resume`
 copies a verified checkpoint into a fresh attempt folder in the same scratch; it never writes to
 the attempt that produced the checkpoint.
+
+`context` is a separate, opt-in long-sequence evidence path. It needs its own fresh scratch folder
+and never changes the ordinary smoke attempt. It generates deterministic synthetic text that is
+independent of the fixtures, measures it with the pinned tokenizer, then trains three batch-1 steps
+at the recipe's 1024-token ceiling. See `context_probe.py` for the CPU-only tokenizer measurement.
 """
 
 import argparse
@@ -34,6 +40,7 @@ import json
 import math
 import os
 import queue
+import random
 import stat
 import subprocess
 import sys
@@ -43,6 +50,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from modelforge.chat_rendering import render_chat
 from modelforge.checkpoint_store import checkpoint_id, matches
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
@@ -60,6 +68,7 @@ from modelforge.evaluation_contracts import (
 )
 from modelforge.local_attempt_host import input_files, worker_environment
 from modelforge.process_lock import gpu_lock_path, try_lock
+from modelforge.sft_preflight import prepare_split
 from modelforge.training_contracts import (
     ArtifactFile,
     CheckpointManifest,
@@ -153,6 +162,27 @@ EVAL_MAX_NEW_TOKENS = 64
 EVAL_BASE_RUN_ID = "gemma3-trial-eval-base"
 EVAL_ADAPTER_RUN_ID = "gemma3-trial-eval-adapter"
 
+# Long-sequence evidence is deliberately separate from the ordinary smoke attempt. It uses its own
+# attempt, reports, datasets, and fresh scratch folder. The text is calibrated with the pinned
+# tokenizer to land near the recipe's 1024-token ceiling, then trained for only a few batch-1 steps.
+CONTEXT_PROBE_FILE = HERE / "context_probe.py"
+CONTEXT_ATTEMPT_ID = "gemma3-context-1"
+CONTEXT_RUN_ID = "gemma3-context"
+CONTEXT_MAX_SEQ_LENGTH = 1024
+CONTEXT_MIN_TOKENS = 960
+CONTEXT_STEPS = 3
+CONTEXT_BATCH_SIZE = 1
+CONTEXT_TRAIN_ROWS = 3
+CONTEXT_SEED = 20261208
+CONTEXT_WORDS = (
+    "amber", "basalt", "cinder", "dahlia", "ember", "fathom", "garnet", "harbor", "indigo",
+    "juniper", "kelp", "lantern", "meadow", "nectar", "obsidian", "prairie", "quartz", "ripple",
+    "saffron", "tundra", "umber", "vellum", "willow", "xenon", "yarrow", "zephyr", "alder",
+    "birch", "cedar", "dune", "elm", "fern", "granite", "hazel", "ivory", "jasper", "kestrel",
+    "lichen", "moss", "nickel", "onyx", "pebble", "quill", "raven", "slate", "thistle", "violet",
+    "walnut", "yonder", "zircon",
+)
+
 
 class TrialError(SystemExit):
     """A refusal with a message for the person running the trial."""
@@ -184,6 +214,14 @@ class Layout:
         self.resume_folder = self.scratch / "attempts" / RESUME_ATTEMPT_ID
         self.evals = self.scratch / "evals"
         self.cache = self.scratch / "cache"
+        # Long-sequence evidence never shares the ordinary attempt, plan, or reports.
+        self.context = self.scratch / "context"
+        self.context_recipe = self.context / "recipe.json"
+        self.context_plan = self.context / "plan.json"
+        self.context_request = self.context / "request.json"
+        self.context_datasets = self.context / "datasets"
+        self.context_shard = self.context / "train.rows.jsonl"
+        self.context_folder = self.scratch / "attempts" / CONTEXT_ATTEMPT_ID
 
     def report(self, phase: str) -> Path:
         return self.reports / f"{phase}.json"
@@ -450,6 +488,373 @@ def prepare(layout: Layout, max_steps: int | None, batch_size: int | None, max_s
     }
     write_json_new(layout.plan, plan)
     return plan
+
+
+# ==================== Long-sequence evidence: deterministic text, real tokenizer, batch 1 ====================
+
+
+def _context_fixture_rows() -> list[ConversationRow]:
+    """Every fixture row the generated text must not overlap, including the held-out suite."""
+    rows = []
+    for name in ("train", "validation", "test"):
+        rows.extend(ConversationRow.model_validate_json(line) for line in
+                    (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines())
+    rows.extend(held_out_text_rows())
+    return rows
+
+
+def _context_row(row_id: str, index: int, word_count: int, seed: int) -> ConversationRow:
+    """One deterministic synthetic row. The same seed, index, and word count produce the same text."""
+    rng = random.Random(seed + index)
+    words = [rng.choice(CONTEXT_WORDS) for _ in range(word_count)]
+    split = max(1, (word_count * 3) // 5)
+    user_text = f"Synthetic long note {index + 1}: {' '.join(words[:split])}."
+    assistant_text = f"Summary: {' '.join(words[split:])}."
+    return ConversationRow.model_validate({
+        "row_id": row_id,
+        "source": {"source_id": "gemma-context-synthetic", "line_number": index + 1},
+        "messages": (
+            {"role": "user", "content": user_text},
+            {"role": "assistant", "content": assistant_text},
+        ),
+    })
+
+
+def _rendered_token_count(tokenizer, recipe: ModelRecipe, row: ConversationRow) -> int:
+    """Count the tokens a row really renders to. This is calibration, not the evidence record."""
+    try:
+        rendered = render_chat(tokenizer, recipe, row.messages, row.tools)
+        return len(tokenizer(rendered, add_special_tokens=False)["input_ids"])
+    except Exception:
+        raise TrialError("The pinned tokenizer couldn't render or count a long-context row.") from None
+
+
+def _context_independence(rows: tuple[ConversationRow, ...]) -> dict:
+    """Show that the generated rows are new text, not a copy of any fixture or held-out case."""
+    prior = _context_fixture_rows()
+    prior_ids = {row.row_id for row in prior}
+    repeated = [row.row_id for row in rows if row.row_id in prior_ids]
+    if repeated:
+        raise TrialError("The long-context row IDs overlap an existing fixture. No training was started.")
+    overlap = count_overlap([case_from_row(row) for row in rows], prior)
+    if overlap:
+        raise TrialError(
+            f"{overlap} long-context row(s) overlap the fixtures or held-out text. No training was started.")
+    return {"overlap": 0, "compared_fixture_rows": len(prior), "row_ids_unique": True}
+
+
+def build_context_rows(
+    tokenizer, recipe: ModelRecipe, *, max_seq_length: int = CONTEXT_MAX_SEQ_LENGTH,
+    min_tokens: int = CONTEXT_MIN_TOKENS, row_count: int = CONTEXT_TRAIN_ROWS,
+    seed: int = CONTEXT_SEED,
+) -> tuple[tuple[ConversationRow, ...], dict]:
+    """Build long synthetic rows near the limit and prove their rendered and supervised lengths.
+
+    The text is deterministic. The pinned tokenizer picks the largest word prefix that still fits,
+    so the evidence is a real near-limit row rather than a short row with a larger declared limit.
+    """
+    if not 0 < min_tokens <= max_seq_length:
+        raise TrialError("The long-context token target must be positive and no larger than the sequence limit.")
+    if row_count < 1:
+        raise TrialError("At least one long-context training row is required.")
+
+    rows: list[ConversationRow] = []
+    for index in range(row_count):
+        row_id = f"gemma-context-train-{index + 1}"
+        low, high, best = 2, 4000, None
+        while low <= high:
+            middle = (low + high) // 2
+            candidate = _context_row(row_id, index, middle, seed)
+            tokens = _rendered_token_count(tokenizer, recipe, candidate)
+            if tokens <= max_seq_length:
+                best = (candidate, tokens)
+                low = middle + 1
+            else:
+                high = middle - 1
+        if best is None or best[1] < min_tokens:
+            actual = "none" if best is None else f"{best[1]:,}"
+            raise TrialError(
+                f"Long-context row {row_id} fits only {actual} tokens, below the {min_tokens:,}-token target. "
+                "No training was started.")
+        rows.append(best[0])
+
+    prepared = prepare_split(tokenizer, recipe, max_seq_length, "train", rows)
+    if prepared.issues:
+        reasons = ", ".join(sorted({issue.row.reason for issue in prepared.issues if issue.row}))
+        raise TrialError(f"The long-context rows failed preflight ({reasons}). No training was started.")
+    if len(prepared.rows) != len(rows):
+        raise TrialError("The tokenizer didn't encode every long-context row. No training was started.")
+
+    records = []
+    for row, encoded in zip(rows, prepared.rows, strict=True):
+        rendered = render_chat(tokenizer, recipe, row.messages, row.tools)
+        try:
+            direct_ids = tuple(tokenizer(rendered, add_special_tokens=False)["input_ids"])
+        except Exception:
+            raise TrialError("The pinned tokenizer couldn't re-check a long-context render.") from None
+        if tuple(encoded.input_ids) != direct_ids:
+            raise TrialError(f"Long-context row {row.row_id} encoded differently from its rendered text.")
+        if len(encoded.input_ids) > max_seq_length:
+            raise TrialError(f"Long-context row {row.row_id} exceeds the sequence limit and would be cut.")
+        if len(encoded.labels) != len(encoded.input_ids):
+            raise TrialError(f"Long-context row {row.row_id} has a different label count than token count.")
+        if encoded.supervised_tokens < 1:
+            raise TrialError(f"Long-context row {row.row_id} has no supervised tokens.")
+        records.append({
+            "row_id": row.row_id,
+            "rendered_chars": len(rendered),
+            "rendered_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+            "input_tokens": len(encoded.input_ids),
+            "supervised_tokens": encoded.supervised_tokens,
+            "max_seq_length": max_seq_length,
+            "within_limit": True,
+            "truncated": False,
+            "labels_match_inputs": True,
+            "direct_tokenization_matches": True,
+        })
+
+    independence = _context_independence(tuple(rows))
+    report = {
+        "phase": "context-tokenize",
+        "passed": True,
+        "max_seq_length": max_seq_length,
+        "min_tokens": min_tokens,
+        "row_count": len(rows),
+        "rows": records,
+        "min_input_tokens": min(record["input_tokens"] for record in records),
+        "max_input_tokens": max(record["input_tokens"] for record in records),
+        "min_supervised_tokens": min(record["supervised_tokens"] for record in records),
+        "max_supervised_tokens": max(record["supervised_tokens"] for record in records),
+        "all_within_limit": True,
+        "no_truncation": True,
+        "labels_match_inputs": True,
+        "independence": independence,
+        "generator": {
+            "seed": seed,
+            "row_count": row_count,
+            "vocabulary_sha256": hashlib.sha256(json.dumps(CONTEXT_WORDS).encode("utf-8")).hexdigest(),
+        },
+        "note": (
+            "Rendered and supervised lengths come from the pinned tokenizer and the shared encode_row/prepare_split "
+            "path. The rows fit the limit, so training receives them without cutting tokens."
+        ),
+    }
+    return tuple(rows), report
+
+
+def check_context_probe(report: Mapping, shard: bytes) -> tuple[ConversationRow, ...]:
+    """Reject a tokenizer report that is incomplete, truncated, below target, or not the pinned model."""
+    if not report.get("passed") or not report.get("no_truncation") or not report.get("all_within_limit"):
+        raise TrialError("The tokenizer report didn't prove an untruncated long-context row. No training was started.")
+    if report.get("phase") != "context-tokenize":
+        raise TrialError("The tokenizer report is for a different phase. No training was started.")
+    if (report.get("max_seq_length"), report.get("min_tokens")) != (CONTEXT_MAX_SEQ_LENGTH, CONTEXT_MIN_TOKENS):
+        raise TrialError("The tokenizer report used different long-context settings. No training was started.")
+    if report.get("dataset_sha256") != ArtifactRef.from_bytes(shard).sha256:
+        raise TrialError("The long-context rows changed after they were measured. No training was started.")
+    tokenizer = report.get("tokenizer")
+    if not isinstance(tokenizer, Mapping) or tokenizer.get("pins_match") is not True:
+        raise TrialError("The tokenizer report doesn't prove the pinned tokenizer files. No training was started.")
+    try:
+        rows = tuple(ConversationRow.model_validate_json(line) for line in shard.decode("utf-8").splitlines())
+    except (UnicodeDecodeError, ValueError):
+        raise TrialError("The long-context rows are unreadable. No training was started.") from None
+    records = report.get("rows")
+    if report.get("row_count") != len(rows) or not isinstance(records, list) or len(records) != len(rows):
+        raise TrialError("The tokenizer report and long-context rows disagree. No training was started.")
+    if (report.get("max_input_tokens"), report.get("min_input_tokens")) != (
+        max(record.get("input_tokens", -1) for record in records),
+        min(record.get("input_tokens", -1) for record in records),
+    ):
+        raise TrialError("The tokenizer report's token totals don't match its rows. No training was started.")
+    for row, record in zip(rows, records, strict=True):
+        if record.get("row_id") != row.row_id:
+            raise TrialError("The tokenizer report's row order doesn't match the long-context rows.")
+        tokens, supervised = record.get("input_tokens"), record.get("supervised_tokens")
+        if not isinstance(tokens, int) or not CONTEXT_MIN_TOKENS <= tokens <= CONTEXT_MAX_SEQ_LENGTH:
+            raise TrialError(f"Long-context row {row.row_id} isn't near the sequence limit.")
+        if not isinstance(supervised, int) or supervised < 1:
+            raise TrialError(f"Long-context row {row.row_id} has no supervised tokens.")
+        if record.get("within_limit") is not True or record.get("truncated") is not False:
+            raise TrialError(f"Long-context row {row.row_id} would be truncated.")
+    return rows
+
+
+def _context_manifest(
+    shard: bytes, rows: tuple[ConversationRow, ...], *, dataset_id: str, version_id: str,
+    name: str, source_id: str, filename: str,
+) -> tuple[bytes, DatasetManifest]:
+    manifest = DatasetManifest.model_validate_json(json.dumps({
+        "schema_version": 1, "dataset_id": dataset_id, "version_id": version_id,
+        "version_number": 1, "name": name, "created_at": CREATED_AT,
+        "sources": [{"source_id": source_id, "filename": filename, "format": "messages_jsonl",
+                     "artifact": ArtifactRef.from_bytes(shard).model_dump()}],
+        "shards": [{"artifact": ArtifactRef.from_bytes(shard).model_dump(), "row_count": len(rows)}],
+        "validation": {"total_rows": len(rows), "accepted_rows": len(rows), "rejected_rows": 0},
+    }))
+    return (manifest.model_dump_json(indent=2) + "\n").encode("utf-8"), manifest
+
+
+def context_request_settings() -> dict:
+    """The few, short settings this evidence path uses. The ordinary smoke request is untouched."""
+    return {
+        "max_steps": CONTEXT_STEPS,
+        "per_device_batch_size": CONTEXT_BATCH_SIZE,
+        "gradient_accumulation_steps": 1,
+        "max_seq_length": CONTEXT_MAX_SEQ_LENGTH,
+    }
+
+
+def prepare_context(
+    layout: Layout, recipe: ModelRecipe, rows: tuple[ConversationRow, ...], shard: bytes,
+    tokenize_report: Mapping,
+) -> dict:
+    """Create a separate long-context attempt from the measured rows, without a validation split."""
+    if os.path.lexists(layout.context_folder) or layout.context_plan.exists():
+        raise TrialError("This scratch folder already has a long-context attempt. Choose a new scratch folder.")
+    dataset_id, version_id = "ds_gemma3_context_train", "dsv_gemma3_context_train_1"
+    raw, manifest = _context_manifest(
+        shard, rows, dataset_id=dataset_id, version_id=version_id,
+        name="Gemma 3 long-context train (synthetic, text only)", source_id="gemma-context",
+        filename="gemma3-context-train.rows.jsonl",
+    )
+    dataset_folder = layout.context_datasets / "train"
+    dataset_folder.mkdir(mode=0o700, parents=True)
+    write_new(dataset_folder / "shard.jsonl", shard)
+    write_new(dataset_folder / "manifest.json", raw)
+    train_ref = DatasetVersionRef(dataset_id=manifest.dataset_id, version_id=manifest.version_id,
+                                  manifest=ArtifactRef.from_bytes(raw))
+    request = SftRequest.model_validate({
+        "schema_version": 1, "method": "sft_lora",
+        "recipe": {"recipe_id": recipe.recipe_id, "recipe_version": recipe.recipe_version},
+        "train_dataset": train_ref.model_dump(mode="json"),
+        "settings": context_request_settings(),
+        "output_label": "gemma3 long-context evidence", "acknowledge_unverified_recipe": True,
+    })
+    config = resolve_sft_request(request, {recipe.recipe_id: recipe})
+    spec = AttemptSpec(
+        schema_version=1, run_id=CONTEXT_RUN_ID, attempt_id=CONTEXT_ATTEMPT_ID, fence="gemma3-context",
+        config=config, train=input_files("train", [ArtifactRef.from_bytes(shard)]),
+    )
+    layout.context_folder.mkdir(mode=0o700, parents=True)
+    with (dataset_folder / "shard.jsonl").open("rb") as stream:
+        copy_new(stream, layout.context_folder / spec.train[0].path)
+    (layout.context_folder / OUTBOX / CHECKPOINTS).mkdir(mode=0o700, parents=True)
+    measure_files(layout.context_folder, INPUTS)
+    write_new(layout.context_folder / SPEC, spec.encode())
+    sync_directory(layout.context_folder)
+    write_json_new(layout.context_request, json.loads(request.model_dump_json()))
+    plan = {
+        "mode": "long-context-vram",
+        "recipe_id": recipe.recipe_id, "recipe_status": recipe.status, "runtime_id": recipe.runtime_id,
+        "config_sha256": config.config_sha256, "settings": json.loads(config.settings.model_dump_json()),
+        "resolutions": [json.loads(r.model_dump_json()) for r in config.resolutions],
+        "train_rows": len(rows), "validation_rows": 0,
+        "dataset_sha256": ArtifactRef.from_bytes(shard).sha256,
+        "dataset_manifest_sha256": ArtifactRef.from_bytes(raw).sha256,
+        "tokenize_report": "reports/context-tokenize.json",
+        "max_seq_length": CONTEXT_MAX_SEQ_LENGTH, "min_tokens": CONTEXT_MIN_TOKENS,
+        "batch_size": CONTEXT_BATCH_SIZE, "max_steps": CONTEXT_STEPS,
+        "min_input_tokens": tokenize_report["min_input_tokens"],
+        "max_input_tokens": tokenize_report["max_input_tokens"],
+        "attempt_folder": str(layout.context_folder), "hf_hub_cache": str(layout.hub),
+        "in_catalog": False, "ordinary_smoke_unchanged": True,
+    }
+    write_json_new(layout.context_plan, plan)
+    return plan
+
+
+def run_context_probe(layout: Layout, python: Path, recipe: ModelRecipe, timeout: float) -> dict:
+    """Run the CPU-only pinned-tokenizer probe in the locked runtime, with no GPU visible."""
+    if not CONTEXT_PROBE_FILE.is_file():
+        raise TrialError("context_probe.py is missing from the runtime folder.")
+    if os.path.lexists(layout.context_shard) or os.path.lexists(layout.report("context-tokenize")):
+        raise TrialError("The long-context tokenizer output already exists. Choose a new scratch folder.")
+    write_json_new(layout.context_recipe, json.loads(recipe.model_dump_json()))
+    environment = stage_environment(layout)
+    environment["CUDA_VISIBLE_DEVICES"] = ""
+    environment["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(HERE), environment.get("PYTHONPATH", "")) if part)
+    command = [
+        str(python), "-P", str(CONTEXT_PROBE_FILE),
+        "--snapshot", str(layout.snapshot), "--recipe", str(layout.context_recipe),
+        "--shard", str(layout.context_shard), "--report", str(layout.report("context-tokenize")),
+        "--max-seq-length", str(CONTEXT_MAX_SEQ_LENGTH), "--min-tokens", str(CONTEXT_MIN_TOKENS),
+        "--rows", str(CONTEXT_TRAIN_ROWS), "--seed", str(CONTEXT_SEED),
+    ]
+    try:
+        result = subprocess.run(command, env=environment, cwd=layout.scratch,
+                                capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        raise TrialError("The pinned-tokenizer probe couldn't run. Check --python and use a new scratch folder.")
+    if result.returncode != 0:
+        raise TrialError("The pinned-tokenizer probe failed. No training was started; run it alone for its message.")
+    return read_json(layout.report("context-tokenize"), "The tokenizer report")
+
+
+def phase_context(layout: Layout, python: Path, timeout: float) -> dict:
+    """Prepare, measure, preflight, and train only the separate long-context attempt."""
+    if os.path.lexists(layout.folder) or layout.plan.exists():
+        raise TrialError(
+            "This scratch folder already holds the ordinary Gemma smoke attempt. "
+            "Use a separate fresh scratch folder for long-context evidence.")
+    for name in ("context", "context-tokenize", "context-preflight", "context-train"):
+        if os.path.lexists(layout.report(name)):
+            raise TrialError("Long-context reports already exist. Choose a new scratch folder.")
+    if os.path.lexists(layout.context_folder) or layout.context_plan.exists():
+        raise TrialError("This scratch folder already has a long-context attempt. Choose a new scratch folder.")
+    if not layout.assets.exists():
+        raise TrialError("Run stage-assets first. The pinned files must be in the scratch cache.")
+    recipe = trial_recipe(LOCK_FILE.read_bytes())
+    probe = run_context_probe(layout, python, recipe, timeout)
+    try:
+        shard = layout.context_shard.read_bytes()
+    except OSError:
+        raise TrialError("The long-context rows are missing after measurement. Choose a new scratch folder.") from None
+    rows = check_context_probe(probe, shard)
+    plan = prepare_context(layout, recipe, rows, shard, probe)
+    preflight = phase_preflight(
+        layout, python, timeout, folder=layout.context_folder, report_name="context-preflight")
+    if not preflight["passed"]:
+        summary = {
+            "phase": "context", "passed": False, "failure": preflight["failure"], "plan": plan,
+            "tokenize": {key: probe[key] for key in (
+                "passed", "no_truncation", "min_input_tokens", "max_input_tokens",
+                "min_supervised_tokens", "max_supervised_tokens", "max_seq_length", "min_tokens")},
+            "preflight": {key: preflight[key] for key in ("passed", "failure", "precision")},
+            "train": "not run",
+            "scope": "Long-sequence VRAM evidence only. No catalog or ordinary smoke change.",
+        }
+        write_json_new(layout.report("context"), summary)
+        return summary
+    trained = phase_train(
+        layout, python, timeout, folder=layout.context_folder,
+        report_name="context-train", preflight_report="context-preflight",
+    )
+    train_summary = trained.get("train", {})
+    summary = {
+        "phase": "context", "passed": trained["passed"], "failure": trained.get("failure"),
+        "plan": plan,
+        "tokenize": {key: probe[key] for key in (
+            "passed", "no_truncation", "min_input_tokens", "max_input_tokens",
+            "min_supervised_tokens", "max_supervised_tokens", "max_seq_length", "min_tokens")},
+        "preflight": {key: preflight[key] for key in ("passed", "failure", "precision")},
+        "train": {
+            "passed": trained["passed"], "failure": trained.get("failure"),
+            "config_sha256": trained.get("config_sha256"), "precision": trained.get("precision"),
+            "elapsed_seconds": trained.get("elapsed_seconds"),
+            "global_steps": train_summary.get("global_steps"),
+            "supervised_tokens": train_summary.get("supervised_tokens"),
+            "final_train_loss": train_summary.get("final_train_loss"),
+            "all_finite": train_summary.get("all_finite"),
+            "vram": trained.get("vram"),
+        },
+        "scope": (
+            "Long-sequence VRAM evidence only. It exercises three batch-1 training steps on measured "
+            "rows near the 1024-token limit. It doesn't verify model quality or promote the recipe."),
+    }
+    write_json_new(layout.report("context"), summary)
+    return summary
 
 
 # ==================== Running one real stage ====================
@@ -1190,7 +1595,7 @@ def phase_report(layout: Layout) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=(
-        "stage-assets", "prepare", "preflight", "train", "resume", "verify", "compare", "report"))
+        "stage-assets", "prepare", "preflight", "train", "resume", "verify", "compare", "context", "report"))
     parser.add_argument("--scratch", type=Path, required=True, help="absolute path of a new, private scratch folder")
     parser.add_argument("--assets", type=Path, help="stage-assets: local folder with the pinned model files")
     parser.add_argument("--weights-sha256", help="stage-assets: expected SHA-256 of model.safetensors")
@@ -1222,6 +1627,8 @@ def main(argv: list[str] | None = None) -> int:
             result = phase_compare(layout, args.python, args.timeout, args.max_new_tokens)
         elif args.command == "resume":
             result = phase_resume(layout, args.python, args.timeout, args.checkpoint_step)
+        elif args.command == "context":
+            result = phase_context(layout, args.python, args.timeout)
         else:
             result = {"preflight": phase_preflight, "train": phase_train, "verify": phase_verify}[args.command](
                 layout, args.python, args.timeout)
