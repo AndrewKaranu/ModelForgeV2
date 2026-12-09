@@ -37,12 +37,59 @@ def load_harness():
 trial = load_harness()
 FILES = {"config.json": b"c", "tokenizer_config.json": b"t", "tokenizer.json": b"j", "model.safetensors": b"weights",
          "tokenizer.model": b"m"}
+CONTEXT_TEMPLATE = "<gemma-context-test-template>"
 
 
 def digest(data: bytes) -> str:
     import hashlib
 
     return hashlib.sha256(data).hexdigest()
+
+
+def context_recipe():
+    """The trial recipe with a stand-in template digest so the fake tokenizer can render it."""
+    recipe = trial.trial_recipe((RUNTIME / "uv.lock").read_bytes())
+    return recipe.model_copy(update={"chat_template_sha256": digest(CONTEXT_TEMPLATE.encode("utf-8"))})
+
+
+class ContextTokenizer:
+    """A deterministic stand-in with the renderer and per-character offsets the probe needs."""
+
+    chat_template = CONTEXT_TEMPLATE
+    bos_token_id, pad_token_id, eos_token_id = 2, 0, 106
+
+    def apply_chat_template(self, messages, *, tools=None, tokenize=False, add_generation_prompt=False):
+        assert not tokenize
+        parts = ["<bos>"]
+        for message in messages:
+            content = message.get("content") or ""
+            parts.append(f"<{message['role']}>\n{content}<end>\n")
+        if add_generation_prompt:
+            parts.append("<assistant>\n")
+        return "".join(parts)
+
+    def __call__(self, text, *, add_special_tokens=False, return_offsets_mapping=False):
+        result = {"input_ids": [ord(character) for character in text]}
+        if return_offsets_mapping:
+            result["offset_mapping"] = [(index, index + 1) for index in range(len(text))]
+        return result
+
+    def decode(self, ids):
+        return "".join(chr(token) for token in ids)
+
+
+def synthetic_context(*, seed: int = 7):
+    """Rows, shard bytes, and a complete probe report for CPU-only prepare/guard tests."""
+    rows, report = trial.build_context_rows(
+        ContextTokenizer(), context_recipe(), max_seq_length=1024, min_tokens=960, row_count=3, seed=seed)
+    shard = ("\n".join(row.model_dump_json() for row in rows) + "\n").encode("utf-8")
+    report.update({
+        "dataset_sha256": trial.ArtifactRef.from_bytes(shard).sha256,
+        "dataset_bytes": len(shard),
+        "row_count": len(rows),
+        "tokenizer": {"pins_match": True},
+    })
+    return rows, shard, report
 
 
 class Scratch(TestCase):
@@ -616,6 +663,215 @@ class VramTests(TestCase):
         self.assertEqual(report["gpu_total_mib"], 8192)
         self.assertIsNone(report["process_peak_mib"])
         self.assertIn("WSL2", report["process_peak_note"])
+
+
+class ContextRowsTests(TestCase):
+    def test_rows_are_deterministic_near_the_limit_and_independent_of_every_fixture(self):
+        rows, report = trial.build_context_rows(ContextTokenizer(), context_recipe(), seed=11)
+        self.assertEqual(len(rows), trial.CONTEXT_TRAIN_ROWS)
+        self.assertEqual([row.row_id for row in rows],
+                         [f"gemma-context-train-{index}" for index in range(1, len(rows) + 1)])
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["no_truncation"])
+        self.assertTrue(report["all_within_limit"])
+        self.assertGreaterEqual(report["min_input_tokens"], trial.CONTEXT_MIN_TOKENS)
+        self.assertLessEqual(report["max_input_tokens"], trial.CONTEXT_MAX_SEQ_LENGTH)
+        self.assertGreater(report["min_supervised_tokens"], 0)
+        self.assertTrue(all(record["within_limit"] and record["truncated"] is False for record in report["rows"]))
+        self.assertTrue(all(record["labels_match_inputs"] for record in report["rows"]))
+        self.assertTrue(all(record["direct_tokenization_matches"] for record in report["rows"]))
+        self.assertEqual(report["independence"], {
+            "overlap": 0, "compared_fixture_rows": len(trial._context_fixture_rows()), "row_ids_unique": True,
+        })
+        self.assertEqual(trial.count_overlap([trial.case_from_row(row) for row in rows],
+                                             trial._context_fixture_rows()), 0)
+
+        again, again_report = trial.build_context_rows(ContextTokenizer(), context_recipe(), seed=11)
+        self.assertEqual(again, rows)
+        self.assertEqual(again_report, report)
+        self.assertTrue(all(not row.tools and case_from_row(row).kind == "text" for row in rows))
+
+    def test_generation_refuses_an_impossible_token_target(self):
+        with self.assertRaisesRegex(SystemExit, "token target"):
+            trial.build_context_rows(ContextTokenizer(), context_recipe(), max_seq_length=200, min_tokens=960)
+
+    def test_a_report_that_admits_truncation_or_changed_bytes_is_refused(self):
+        rows, shard, report = synthetic_context()
+        self.assertEqual(trial.check_context_probe(report, shard), rows)
+        truncated = json.loads(json.dumps(report))
+        truncated["rows"][0]["truncated"] = True
+        with self.assertRaisesRegex(SystemExit, "truncated"):
+            trial.check_context_probe(truncated, shard)
+        changed = json.loads(json.dumps(report))
+        changed["dataset_sha256"] = "0" * 64
+        with self.assertRaisesRegex(SystemExit, "changed after they were measured"):
+            trial.check_context_probe(changed, shard)
+
+
+class ContextPrepareTests(Scratch):
+    def prepared(self):
+        rows, shard, report = synthetic_context()
+        recipe = trial.trial_recipe((RUNTIME / "uv.lock").read_bytes())
+        return rows, shard, recipe, trial.prepare_context(self.layout, recipe, rows, shard, report)
+
+    def test_prepare_context_uses_a_separate_batch_one_three_step_attempt(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        rows, shard, recipe, plan = self.prepared()
+        self.assertEqual(plan["settings"]["max_steps"], 3)
+        self.assertEqual(plan["settings"]["per_device_batch_size"], 1)
+        self.assertEqual(plan["settings"]["gradient_accumulation_steps"], 1)
+        self.assertEqual(plan["settings"]["max_seq_length"], 1024)
+        self.assertEqual(plan["train_rows"], len(rows))
+        self.assertEqual(plan["validation_rows"], 0)
+        self.assertTrue(plan["ordinary_smoke_unchanged"])
+        self.assertFalse(os.path.lexists(self.layout.folder))
+        self.assertFalse(os.path.lexists(self.layout.plan))
+        self.assertTrue(self.layout.context_folder.is_dir())
+        spec = trial.load_spec(self.layout, self.layout.context_folder)
+        self.assertEqual((spec.run_id, spec.attempt_id), (trial.CONTEXT_RUN_ID, trial.CONTEXT_ATTEMPT_ID))
+        self.assertEqual(spec.validation, ())
+        self.assertIsNone(spec.config.validation_dataset)
+        self.assertEqual(spec.config.effective_batch_size, 1)
+        self.assertEqual((self.layout.context_folder / spec.train[0].path).read_bytes(), shard)
+        manifest = json.loads((self.layout.context_datasets / "train" / "manifest.json").read_bytes())
+        self.assertEqual((manifest["validation"]["total_rows"], manifest["shards"][0]["row_count"]),
+                         (len(rows), len(rows)))
+        self.assertEqual(manifest["sources"][0]["artifact"]["sha256"], trial.ArtifactRef.from_bytes(shard).sha256)
+        self.assertEqual(json.loads(self.layout.context_plan.read_bytes()), plan)
+        with self.assertRaisesRegex(SystemExit, "already has a long-context attempt"):
+            trial.prepare_context(self.layout, recipe, rows, shard, {"min_input_tokens": 960,
+                                                                     "max_input_tokens": 1024})
+
+    def test_context_reports_and_outputs_are_never_overwritten(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        _, _, recipe, _ = self.prepared()
+        with self.assertRaisesRegex(SystemExit, "already has a long-context attempt"):
+            trial.prepare_context(self.layout, recipe, (), b"", {"min_input_tokens": 1, "max_input_tokens": 1})
+
+
+class ContextGuardTests(Scratch):
+    def test_context_refuses_a_scratch_that_already_holds_the_ordinary_smoke(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        trial.prepare(self.layout, None, None, None)
+        with patch.object(trial, "run_context_probe") as probe:
+            with self.assertRaisesRegex(SystemExit, "separate fresh scratch"):
+                trial.phase_context(self.layout, Path("/usr/bin/python3"), 1)
+        probe.assert_not_called()
+
+    def test_context_requires_staged_assets_before_the_probe(self):
+        with patch.object(trial, "run_context_probe") as probe:
+            with self.assertRaisesRegex(SystemExit, "Run stage-assets first"):
+                trial.phase_context(self.layout, Path("/usr/bin/python3"), 1)
+        probe.assert_not_called()
+
+    def test_context_runs_preflight_and_train_only_in_the_separate_attempt(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        rows, shard, report = synthetic_context()
+        seen = []
+
+        def probe(layout, python, recipe, timeout):
+            layout.context_shard.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            trial.write_new(layout.context_shard, shard)
+            trial.write_json_new(layout.report("context-tokenize"), report)
+            return report
+
+        def preflight(layout, python, timeout, *, folder=None, report_name="preflight"):
+            seen.append(("preflight", folder, report_name))
+            return {"passed": True, "failure": None, "precision": "bf16"}
+
+        def train(layout, python, timeout, *, folder=None, report_name="train", preflight_report="preflight"):
+            seen.append(("train", folder, report_name, preflight_report))
+            return {
+                "passed": True, "failure": None, "config_sha256": "c" * 64, "precision": "bf16",
+                "elapsed_seconds": 1.0,
+                "train": {"global_steps": 3, "supervised_tokens": 1234, "final_train_loss": 0.1,
+                          "all_finite": True},
+                "vram": {"torch_peak_reserved_mib": 3000, "gpu_peak_growth_mib": 3200},
+            }
+
+        with patch.object(trial, "run_context_probe", side_effect=probe), \
+                patch.object(trial, "phase_preflight", side_effect=preflight), \
+                patch.object(trial, "phase_train", side_effect=train):
+            summary = trial.phase_context(self.layout, Path("/usr/bin/python3"), 1)
+
+        self.assertTrue(summary["passed"])
+        self.assertEqual([(name, folder) for name, folder, *_ in seen],
+                         [("preflight", self.layout.context_folder), ("train", self.layout.context_folder)])
+        self.assertEqual(seen[0][2], "context-preflight")
+        self.assertEqual(seen[1][2:], ("context-train", "context-preflight"))
+        self.assertEqual(summary["plan"]["settings"]["max_steps"], 3)
+        self.assertEqual(summary["plan"]["settings"]["per_device_batch_size"], 1)
+        self.assertEqual(summary["tokenize"]["max_input_tokens"], report["max_input_tokens"])
+        self.assertEqual(summary["train"]["global_steps"], 3)
+        self.assertTrue(self.layout.report("context").exists())
+        self.assertFalse(self.layout.report("train").exists())
+        self.assertFalse(os.path.lexists(self.layout.folder))
+
+    def test_context_refuses_a_probe_that_did_not_prove_untruncated_rows(self):
+        trial.stage_assets(self.layout, self.assets, None)
+        rows, shard, report = synthetic_context()
+        bad = json.loads(json.dumps(report))
+        bad["no_truncation"] = False
+
+        def probe(layout, python, recipe, timeout):
+            layout.context_shard.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            trial.write_new(layout.context_shard, shard)
+            trial.write_json_new(layout.report("context-tokenize"), bad)
+            return bad
+
+        with patch.object(trial, "run_context_probe", side_effect=probe), \
+                patch.object(trial, "phase_preflight") as preflight:
+            with self.assertRaisesRegex(SystemExit, "didn't prove an untruncated"):
+                trial.phase_context(self.layout, Path("/usr/bin/python3"), 1)
+        preflight.assert_not_called()
+        self.assertFalse(self.layout.report("context").exists())
+
+
+class ContextProbeInvocationTests(TestCase):
+    def test_probe_uses_the_locked_python_offline_and_with_no_cuda(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            layout = trial.Layout(Path(temporary) / "scratch")
+            layout.scratch.mkdir()
+            recipe = trial.trial_recipe((RUNTIME / "uv.lock").read_bytes())
+            seen = {}
+
+            def run(command, **kwargs):
+                seen.update(command=command, **kwargs)
+                trial.write_json_new(layout.report("context-tokenize"), {"passed": True})
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.object(trial.subprocess, "run", side_effect=run):
+                report = trial.run_context_probe(layout, Path("/usr/bin/python3"), recipe, 12)
+
+            self.assertEqual(report, {"passed": True})
+            self.assertEqual(seen["command"][:3], ["/usr/bin/python3", "-P", str(trial.CONTEXT_PROBE_FILE)])
+            self.assertIn("--snapshot", seen["command"])
+            self.assertEqual(seen["env"]["CUDA_VISIBLE_DEVICES"], "")
+            self.assertEqual(seen["env"]["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(seen["env"]["HF_HUB_CACHE"], str(layout.hub))
+            self.assertTrue(seen["env"]["PYTHONPATH"].startswith(str(trial.HERE)))
+            self.assertEqual(seen["cwd"], layout.scratch)
+            self.assertEqual(seen["timeout"], 12)
+
+
+class ContextInvocationTests(TestCase):
+    def test_context_is_an_opt_in_cli_command(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary) / "scratch"
+            scratch.mkdir()
+            seen = {}
+
+            def context(layout, python, timeout):
+                seen.update(scratch=layout.scratch, python=python, timeout=timeout)
+                return {"passed": True}
+
+            with patch.object(trial, "phase_context", side_effect=context):
+                with redirect_stdout(io.StringIO()):
+                    status = trial.main([
+                        "context", "--scratch", str(scratch), "--python", sys.executable, "--timeout", "12",
+                    ])
+            self.assertEqual(status, 0)
+            self.assertEqual(seen, {"scratch": scratch, "python": Path(sys.executable), "timeout": 12.0})
 
 
 class PhaseGuardTests(Scratch):

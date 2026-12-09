@@ -13,7 +13,7 @@ WSL RTX 3070 Ti, BF16, pinned Gemma 4-bit, 72 synthetic text-only training rows 
 
 Unsloth represented the requested LoRA targets as a scoped expression, but all seven projections were attached in each of 26 layers. The trainer now compares actual default adapter attachment paths for this form and rejects missing or extra targets.
 
-This is a smoke test, not a model-quality result. The scored comparison below verified the evaluation path, but did not show an improvement. The checkpoint resume passed; longer-sequence memory measurements remain open before catalog promotion.
+This is a smoke test, not a model-quality result. The scored comparison below verified evaluation but did not show an improvement. Checkpoint resume and the long-sequence memory test both passed on WSL. This harness does not change the selectable catalog.
 
 ## Scored held-out comparison
 
@@ -48,3 +48,33 @@ uv run --locked --offline python gemma3_trial.py report --scratch "$SCRATCH"
 ```
 
 The CPU stand-in checks in `tests/test_gemma3_trial_harness.py` cover copying and provenance, source-attempt immutability, refusal of a changed checkpoint, refusal of a non-resumable step, refusal of a changed worker runtime before training, fresh report names, and the CLI option. On WSL / RTX 3070 Ti, `checkpoint_gemma3-trial-1_10` resumed in `gemma3-trial-2`, ran steps 11 and 12, and left the source attempt unchanged. This verifies resume, not numerical equivalence.
+
+## Long-sequence VRAM evidence (opt-in)
+
+WSL / RTX 3070 Ti result: three batch-1 BF16 training steps completed in 87.6 seconds with finite loss. The pinned tokenizer measured 1,023–1,024 input tokens and 395–401 supervised tokens per row, with no truncation. PyTorch peak reserved memory was 1,276 MiB. GPU-wide sampling peaked at 2,341 MiB of 8,192 MiB, up from an 836 MiB baseline; one-second sampling may miss shorter spikes. The candidate remains outside the catalog.
+
+`context` is a separate path for the remaining longer-sequence memory question. Use a fresh private scratch folder of its own, not the one used for `prepare`, `train`, `compare` or `resume`; the command refuses a scratch that already holds the ordinary smoke attempt. It writes only `context/`, `attempts/gemma3-context-1/`, and `reports/context-*.json` plus `reports/context.json`.
+
+What it does:
+
+- Generates deterministic synthetic text from a fixed word list and seed. The rows are checked against every fixture and the held-out suite and must have zero overlap.
+- Runs `context_probe.py` in the locked runtime with `CUDA_VISIBLE_DEVICES` empty. The probe loads the pinned tokenizer from the staged snapshot, chooses the largest word prefix that fits, and records each row's rendered SHA-256, rendered characters, input tokens, supervised tokens, label count, `truncated: false`, and the tokenizer file pins.
+- Refuses to continue unless every row is between 960 and 1,024 tokens and the shared `prepare_split` path reports no issues. Training therefore receives genuinely long rows, not short rows with a larger declared limit.
+- Resolves a separate request with `max_steps=3`, `per_device_batch_size=1`, `gradient_accumulation_steps=1`, `max_seq_length=1024`, and no validation split.
+- Runs the real preflight and train stages in `attempts/gemma3-context-1`, writing `reports/context-preflight.json`, `reports/context-train.json`, and a compact `reports/context.json`.
+
+From `runtimes/unsloth`, with the already-installed locked runtime and the archived files, use a fresh scratch folder:
+
+```sh
+SCRATCH="$HOME/gemma3-context-$(date +%Y%m%dT%H%M%S)"
+mkdir -m 700 "$SCRATCH"
+uv run --locked --offline python gemma3_trial.py stage-assets \
+  --scratch "$SCRATCH" --assets /absolute/path/to/pinned-assets \
+  --weights-sha256 e942612b4e35a71cea0de3e252f875bedec94670915a65522f64ee327cd7e263
+uv run --locked --offline python gemma3_trial.py context \
+  --scratch "$SCRATCH" --python .venv/bin/python
+```
+
+Read `$SCRATCH/reports/context.json` for the compact result, `context-tokenize.json` for the per-row token evidence, and `context-train.json` for the stage's losses and VRAM samples. A passing run should show three training rows, a rendered token count in the 960–1,024 band, positive supervised tokens for every row, and no `too_long`, masking, or truncation issue.
+
+This measures memory and sequence handling on one pinned 4-bit model and one seed. It does not show model quality, generalize to other sequence lengths, or promote the recipe. The GPU lock is still taken per preflight and train stage, so keep the GPU otherwise idle for comparable samples.
