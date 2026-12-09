@@ -1,9 +1,11 @@
-"""Exercise bounded worker-side preparation framing and dispatch with synthetic streams."""
+"""Exercise bounded worker-side preparation framing with synthetic streams and local pipes."""
 
 import io
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from types import SimpleNamespace
@@ -30,6 +32,29 @@ VALIDATION = "inputs/validation/0.jsonl"
 PAYLOADS = {TRAIN: b"train fixture\n", VALIDATION: b""}
 RECIPE = Path(__file__).resolve().parents[1] / "runtimes/unsloth/recipes/llama-3.2-1b-instruct-qlora.json"
 MIB = 1024**2
+PIPE_TIMEOUT = 5.0
+
+# Test-only wire agent: one fresh local process serves exactly one frame over a pipe.
+# The authorizer is independent of scratch and only vouches for the exact attempt, fence,
+# and digest supplied by this test. It never enables preparation in the production agent.
+PIPE_CHILD = """\
+import sys
+from pathlib import Path
+
+from modelforge.ssh_agent import serve_request
+
+host_id, scratch_root, attempt_id, fence, digest = sys.argv[1:6]
+
+def authorize(candidate_attempt, candidate_fence):
+    if (candidate_attempt, candidate_fence) == (attempt_id, fence):
+        return digest
+    return None
+
+raise SystemExit(serve_request(
+    sys.stdin.fileno(), sys.stdout.buffer, host_id=host_id,
+    scratch_root=Path(scratch_root), authorize=authorize,
+))
+"""
 
 
 class SshInputTransferTests(TestCase):
@@ -115,6 +140,66 @@ class SshInputTransferTests(TestCase):
             path.relative_to(directory): (path.stat().st_ino, path.stat().st_mtime_ns)
             for path in [directory, *directory.rglob("*")]
         }
+
+    def pipe_request(self, packet, *, discard_ack=False):
+        """Serve one frame in a fresh child over local pipes and return its single bounded ack."""
+        environment = {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "packages"), "LC_ALL": "C",
+        }
+        command = [
+            sys.executable, "-c", PIPE_CHILD, HOST_ID, str(self.scratch),
+            ATTEMPT_ID, FENCE, self.spec_sha256,
+        ]
+        completed = subprocess.run(
+            command, input=packet, stderr=subprocess.PIPE, env=environment,
+            stdout=subprocess.DEVNULL if discard_ack else subprocess.PIPE, timeout=PIPE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", "replace"))
+        self.assertEqual(completed.stderr, b"")
+        if discard_ack:
+            return None
+        self.assertLessEqual(len(completed.stdout) - 4, _MAX_PAYLOAD)
+        return _decode(completed.stdout)
+
+    def test_local_pipe_child_roundtrip_retries_a_discarded_ack_and_replays_idempotently(self):
+        spec_json = self.spec.encode()
+        spec_request = self.spec_request(spec_json)
+        spec_ack = spec_request | {"stored": True}
+        self.assertEqual(self.pipe_request(self.packet(spec_request, spec_json)), spec_ack)
+
+        # The first acknowledgment is discarded by the OS; the same request then succeeds.
+        self.assertIsNone(self.pipe_request(self.packet(spec_request, spec_json), discard_ack=True))
+        self.assertEqual(self.pipe_request(self.packet(spec_request, spec_json)), spec_ack)
+
+        input_acks = {}
+        for name, payload in PAYLOADS.items():
+            request = self.input_request(name)
+            expected = {key: value for key, value in request.items() if key != "path"} | {"stored": True}
+            self.assertEqual(self.pipe_request(self.packet(request, payload)), expected)
+            input_acks[name] = (request, payload, expected)
+
+        publish_request = self.request("publish")
+        publish_ack = publish_request | {"published": True}
+        self.assertIsNone(self.pipe_request(self.packet(publish_request), discard_ack=True))
+        self.assertEqual(self.pipe_request(self.packet(publish_request)), publish_ack)
+
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(
+            {
+                path.relative_to(self.final).as_posix(): path.read_bytes()
+                for path in self.final.rglob("*") if path.is_file()
+            },
+            {SPEC: spec_json, TRAIN: PAYLOADS[TRAIN], VALIDATION: PAYLOADS[VALIDATION]},
+        )
+        before = self.snapshot(self.final)
+
+        # Every request is replayed through its own new child and leaves the tree untouched.
+        self.assertEqual(self.pipe_request(self.packet(spec_request, spec_json)), spec_ack)
+        for request, payload, expected in input_acks.values():
+            self.assertEqual(self.pipe_request(self.packet(request, payload)), expected)
+        self.assertEqual(self.pipe_request(self.packet(publish_request)), publish_ack)
+        self.assertEqual(self.snapshot(self.final), before)
+        self.assertFalse(self.draft.exists())
 
     def test_put_spec_inputs_and_publish_produce_the_declared_tree(self):
         calls = []
