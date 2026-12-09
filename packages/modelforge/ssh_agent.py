@@ -1,16 +1,21 @@
 """Serve one handshake, probe, or stop frame from an OpenSSH forced command."""
 
 import argparse
+import io
 import json
 import os
+import re
 import selectors
 import stat
 import sys
 import time
+from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
+from .attempt_host import SpecChangedError
+from .attempt_input_receiver import _MAX_FILE_BYTES as _MAX_INPUT_BYTES, AttemptInputReceiver
 from .local_attempt_host import LocalAttemptHost
 from .ssh_worker import (
     _AGENT, _CAPABILITIES, _FRAME_LENGTH, _MAX_PAYLOAD, _TOKEN, _VERSION, SshProtocolError,
@@ -25,45 +30,56 @@ _REQUEST_FIELDS = {"version", "operation", "host_id"}
 _ATTEMPT_FIELDS = {"attempt_id", "fence"}
 _STDIN_TIMEOUT = 5.0
 _MAX_SPEC_BYTES = 1024 * 1024
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_PAYLOAD_IDLE_TIMEOUT = 30.0
+_PAYLOAD_TOTAL_TIMEOUT = 6 * 60 * 60
+# Internal preparation operations. They are deliberately not advertised in the handshake:
+# authentication alone does not authorize an attempt, so a production agent denies them.
+_PREPARE_FIELDS = {
+    "put_spec": _REQUEST_FIELDS | _ATTEMPT_FIELDS | {"size_bytes", "sha256"},
+    "put_input": _REQUEST_FIELDS | _ATTEMPT_FIELDS | {"path", "size_bytes", "sha256"},
+    "publish": _REQUEST_FIELDS | _ATTEMPT_FIELDS,
+}
+
+Authorization = Callable[[str, str], str | None]
 
 
-def _read_frame(source: int) -> bytes:
-    deadline = time.monotonic() + _STDIN_TIMEOUT
-    with selectors.PollSelector() as selector:
-        selector.register(source, selectors.EVENT_READ)
-
-        def read_at_most(size: int) -> bytes:
-            data = bytearray()
-            while len(data) < size:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise TimeoutError("Request stdin did not finish before its deadline")
-                # The agent is the sole reader of SSH stdin. Each ready read consumes only what we need.
-                chunk = os.read(source, size - len(data))
-                if not chunk:
-                    break
-                data.extend(chunk)
-            return bytes(data)
-
-        header = read_at_most(_FRAME_LENGTH.size)
-        if len(header) != _FRAME_LENGTH.size:
-            raise ValueError("Missing request length")
-        (length,) = _FRAME_LENGTH.unpack(header)
-        if not 0 < length <= _MAX_PAYLOAD:
-            raise ValueError("Invalid request length")
-        payload = read_at_most(length)
-        if len(payload) != length or read_at_most(1):
-            raise ValueError("Expected exactly one request")
-        return header + payload
+def _read_at_most(source: int, selector: selectors.PollSelector, size: int, deadline: float) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not selector.select(remaining):
+            raise TimeoutError("Request stdin did not finish before its deadline")
+        # The agent is the sole reader of SSH stdin. Each ready read consumes only what we need.
+        chunk = os.read(source, size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
 
 
-def _read_request(source: int, host_id: str) -> dict[str, object]:
-    request = _decode(_read_frame(source))
+def _read_frame(source: int, selector: selectors.PollSelector, deadline: float) -> bytes:
+    header = _read_at_most(source, selector, _FRAME_LENGTH.size, deadline)
+    if len(header) != _FRAME_LENGTH.size:
+        raise ValueError("Missing request length")
+    (length,) = _FRAME_LENGTH.unpack(header)
+    if not 0 < length <= _MAX_PAYLOAD:
+        raise ValueError("Invalid request length")
+    payload = _read_at_most(source, selector, length, deadline)
+    if len(payload) != length:
+        raise ValueError("Expected exactly one request")
+    return header + payload
+
+
+def _read_request(frame: bytes, host_id: str) -> dict[str, object]:
+    request = _decode(frame)
     operation = request.get("operation")
     if operation == "handshake":
         fields = _REQUEST_FIELDS
     elif operation in _CAPABILITIES:
         fields = _REQUEST_FIELDS | _ATTEMPT_FIELDS
+    elif isinstance(operation, str) and operation in _PREPARE_FIELDS:
+        fields = _PREPARE_FIELDS[operation]
     else:
         raise ValueError("Unsupported operation")
     if request.keys() != fields or type(request["version"]) is not int or request["version"] != _VERSION:
@@ -75,6 +91,82 @@ def _read_request(source: int, host_id: str) -> dict[str, object]:
         if not isinstance(token, str) or not _TOKEN.fullmatch(token):
             raise ValueError("Invalid request token")
     return request
+
+
+class _PayloadReader(io.RawIOBase):
+    """Read one bounded payload from stdin without ever waiting past its deadlines."""
+
+    def __init__(self, source: int, selector: selectors.PollSelector, deadline: float):
+        super().__init__()
+        self._source = source
+        self._selector = selector
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        remaining = min(self._deadline - time.monotonic(), _PAYLOAD_IDLE_TIMEOUT)
+        if remaining <= 0 or not self._selector.select(remaining):
+            raise TimeoutError("Request payload exceeded its deadline")
+        chunk = os.read(self._source, len(buffer))
+        buffer[:len(chunk)] = chunk
+        return len(chunk)
+
+
+def _payload_fields(request: dict[str, object]) -> tuple[int, str]:
+    size_bytes, digest = request.get("size_bytes"), request.get("sha256")
+    if type(size_bytes) is not int:
+        raise ValueError("Invalid payload size")
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ValueError("Invalid payload digest")
+    if request["operation"] == "put_spec":
+        if not 0 < size_bytes <= _MAX_SPEC_BYTES:
+            raise ValueError("Attempt spec exceeds the receive size limit")
+    elif not 0 <= size_bytes <= _MAX_INPUT_BYTES:
+        raise ValueError("Attempt input exceeds the receive size limit")
+    return size_bytes, digest
+
+
+def _receive_preparation(
+    source: int, selector: selectors.PollSelector, *, request: dict[str, object],
+    scratch_root: Path, started: float, authorize: Authorization | None,
+) -> dict[str, object] | None:
+    if authorize is None:
+        return None
+    attempt_id = cast(str, request["attempt_id"])
+    fence = cast(str, request["fence"])
+    try:
+        spec_sha256 = authorize(attempt_id, fence)
+    except Exception:
+        return None
+    if spec_sha256 is None:
+        return None
+
+    operation = request["operation"]
+    try:
+        receiver = AttemptInputReceiver(
+            scratch_root, attempt_id=attempt_id, fence=fence, spec_sha256=spec_sha256,
+        )
+        if operation == "publish":
+            if _read_at_most(source, selector, 1, started + _STDIN_TIMEOUT):
+                raise ValueError("Expected no payload after publish")
+            receiver.publish()
+            return {"published": True}
+
+        size_bytes, digest = _payload_fields(request)
+        # The frame and authorization lookup count toward the upload's total stdin budget.
+        payload = _PayloadReader(source, selector, started + _PAYLOAD_TOTAL_TIMEOUT)
+        if operation == "put_spec":
+            receiver.put_spec(payload, size_bytes=size_bytes, sha256=digest)
+        else:
+            path = request["path"]
+            if not isinstance(path, str):
+                raise ValueError("Expected a declared input path")
+            receiver.put_input(path, payload, size_bytes=size_bytes, sha256=digest)
+        return {"stored": True, "size_bytes": size_bytes, "sha256": digest}
+    except (OSError, RecursionError, SpecChangedError, UnsafeFileError, ValueError):
+        return None
 
 
 def _check_file(info: os.stat_result) -> None:
@@ -138,14 +230,38 @@ def _record_stop(folder: Path) -> None:
     sync_directory(folder)
 
 
-def serve_request(source: int, destination: BinaryIO, *, host_id: str, scratch_root: Path) -> int:
-    """Return a nonzero status and no response on refusal."""
+def serve_request(
+    source: int, destination: BinaryIO, *, host_id: str, scratch_root: Path,
+    authorize: Authorization | None = None,
+) -> int:
+    """Return a nonzero status and no response on refusal.
+
+    The authorizer returns the trusted spec SHA-256 for the exact attempt ID and fence,
+    or None to refuse. The digest comes from independent authorization state. Without an
+    authorizer, preparation is refused before payload reads or scratch access.
+    """
     try:
         if not _TOKEN.fullmatch(host_id):
             raise ValueError("Invalid configured agent ID")
-        request = _read_request(source, host_id)
-        operation = request["operation"]
-        if operation == "handshake":
+        started = time.monotonic()
+        deadline = started + _STDIN_TIMEOUT
+        preparation = None
+        with selectors.PollSelector() as selector:
+            selector.register(source, selectors.EVENT_READ)
+            request = _read_request(_read_frame(source, selector, deadline), host_id)
+            operation = request["operation"]
+            if operation in _PREPARE_FIELDS:
+                preparation = _receive_preparation(
+                    source, selector, request=request, scratch_root=scratch_root, started=started,
+                    authorize=authorize,
+                )
+                if preparation is None:
+                    return 2
+            elif _read_at_most(source, selector, 1, deadline):
+                raise ValueError("Expected exactly one request")
+        if preparation is not None:
+            result = preparation
+        elif operation == "handshake":
             result = {"agent_version": _installed_version(), "capabilities": list(_CAPABILITIES)}
         else:
             attempt_id, fence = request["attempt_id"], request["fence"]
@@ -160,7 +276,14 @@ def serve_request(source: int, destination: BinaryIO, *, host_id: str, scratch_r
                 result = {"acknowledged": True}
             else:
                 raise ValueError("Unsupported attempt operation")
-        response = _encode(request | {"host_id": host_id} | result)
+        if preparation is not None:
+            # Preparation acknowledgments carry only the fixed envelope and a compact result
+            # that binds the payload by size and digest. Echoing the declared path could push
+            # a legal request at the frame boundary past the 4,096-byte response limit.
+            result = {name: request[name] for name in _REQUEST_FIELDS | _ATTEMPT_FIELDS} | preparation
+            response = _encode(result)
+        else:
+            response = _encode(request | {"host_id": host_id} | result)
     except (OSError, PackageNotFoundError, RecursionError, SshProtocolError, UnsafeFileError, ValueError):
         return 1
     try:
