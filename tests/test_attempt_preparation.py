@@ -15,6 +15,7 @@ from unittest.mock import patch
 from modelforge import attempt_preparation as staging
 from modelforge.artifact_store import ArtifactIntegrityError
 from modelforge.attempt_host import SpecChangedError
+from modelforge.attempt_input_receiver import AttemptInputReceiver
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.training_contracts import (
     ArtifactFile, DatasetVersionRef, ModelRecipe, SftRequest, resolve_sft_request,
@@ -181,7 +182,8 @@ class AttemptPreparationTests(TestCase):
         with self.assertRaises(UnsafeFileError):
             self.prepare(root=link)
         broad = self.root / "broad"
-        broad.mkdir(mode=0o755)
+        broad.mkdir()
+        broad.chmod(0o755)  # Exercise the same permissions regardless of the caller's umask.
         with self.assertRaises(UnsafeFileError):
             self.prepare(root=broad)
         self.attempts.symlink_to(broad, target_is_directory=True)
@@ -258,6 +260,45 @@ class AttemptPreparationTests(TestCase):
                 conflict.result(timeout=2)
         self.assertEqual((self.folder / SPEC).read_bytes(), self.spec.encode())
         self.assertFalse(self.draft.exists())
+
+    def test_conflicting_receive_spec_is_refused_after_waiting_for_the_shared_lock(self):
+        spec_json = self.spec.encode()
+        ref = ArtifactRef.from_bytes(spec_json)
+        receiver = AttemptInputReceiver(
+            self.root, attempt_id="attempt-1", fence="fence-1", spec_sha256=ref.sha256)
+        receiver.put_spec(io.BytesIO(spec_json), size_bytes=ref.size_bytes, sha256=ref.sha256)
+
+        reading, resume = Event(), Event()
+        contention = Queue()
+        flock = staging.fcntl.flock
+
+        def observe_lock(fd, operation):
+            if reading.is_set():
+                try:
+                    flock(fd, operation | staging.fcntl.LOCK_NB)
+                except BlockingIOError:
+                    contention.put(True)
+                else:
+                    contention.put(False)
+                    return
+            flock(fd, operation)
+
+        train = self.spec.train[0].artifact
+        with patch.object(staging.fcntl, "flock", side_effect=observe_lock), ThreadPoolExecutor(2) as pool:
+            holder = pool.submit(receiver.put_input, TRAIN, PausedInput(reading, resume),
+                                 size_bytes=train.size_bytes, sha256=train.sha256)
+            try:
+                self.assertTrue(reading.wait(2))
+                conflict = pool.submit(self.prepare, b" " + spec_json)
+                self.assertTrue(contention.get(timeout=1))
+                self.assertFalse(conflict.done())
+            finally:
+                resume.set()
+            holder.result(timeout=2)
+            with self.assertRaises(SpecChangedError):
+                conflict.result(timeout=2)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual((self.attempts / ".attempt-1.receive" / SPEC).read_bytes(), spec_json)
 
     def test_different_attempt_can_publish_while_first_copy_is_paused(self):
         reading, resume = Event(), Event()

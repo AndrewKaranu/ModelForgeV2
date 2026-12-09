@@ -97,6 +97,18 @@ def _attempt_lock(path: Path) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _locked_attempts(scratch_root: Path, attempt_id: str) -> Iterator[Path]:
+    if not scratch_root.is_absolute() or scratch_root.resolve(strict=True) != scratch_root:
+        raise UnsafeFileError("Scratch path must be absolute and free of links")
+    _private_directory(scratch_root)
+    attempts = scratch_root / "attempts"
+    attempts.mkdir(mode=0o700, exist_ok=True)
+    _private_directory(attempts)
+    with _attempt_lock(attempts / f".{attempt_id}.prepare.lock"):
+        yield attempts
+
+
 def _verify_input(source: BinaryIO, ref: ArtifactRef, target: BinaryIO | None = None) -> None:
     digest = sha256()
     remaining = ref.size_bytes
@@ -113,6 +125,12 @@ def _verify_input(source: BinaryIO, ref: ArtifactRef, target: BinaryIO | None = 
         raise ArtifactIntegrityError("Attempt input does not match its declared size or digest")
 
 
+def _verify_stored_input(folder: Path, name: str, ref: ArtifactRef) -> None:
+    with open_worker_file(folder, name) as stream:
+        _private_file(stream)
+        _verify_input(stream, ref)
+
+
 def _check_tree(folder: Path, children: dict[str, set[str]]) -> None:
     for relative, expected in children.items():
         directory = folder / relative
@@ -125,6 +143,36 @@ def _check_tree(folder: Path, children: dict[str, set[str]]) -> None:
                 unseen.remove(entry.name)
         if unseen:
             raise ArtifactIntegrityError("Prepared attempt is missing input paths")
+
+
+def _publish_draft(draft: Path, folder: Path, children: dict[str, set[str]]) -> None:
+    """Publish a verified tree whose files have been synced under the lock."""
+    for relative in reversed(children):
+        sync_directory(draft / relative)
+    # spec.json and the inputs directory are both entries of the draft root.
+    sync_directory(draft)
+    draft.rename(folder)
+
+
+def _sync_attempts(attempts: Path) -> None:
+    # A prior caller may have failed after the rename and before syncing it.
+    sync_directory(attempts)
+    sync_directory(attempts.parent)
+
+
+def _refuse_conflicting_receive_spec(attempts: Path, attempt_id: str, spec_json: bytes) -> None:
+    """Refuse to publish a different spec after the receiver accepted one under this lock."""
+    receive = attempts / f".{attempt_id}.receive"
+    if not os.path.lexists(receive):
+        return
+    _private_directory(receive)
+    if not os.path.lexists(receive / SPEC):
+        return
+    with open_worker_file(receive, SPEC) as stream:
+        _private_file(stream)
+        stored = stream.read(_MAX_SPEC_BYTES + 1)
+    if len(stored) != len(spec_json) or stored != spec_json:
+        raise SpecChangedError("Receive draft has different spec bytes")
 
 
 def prepare_attempt(
@@ -147,16 +195,10 @@ def prepare_attempt(
     if len(inputs) != len(files) or inputs.keys() != files.keys():
         raise ValueError("Attempt inputs must match the names declared in the spec")
     sources = dict(inputs)
-    if not scratch_root.is_absolute() or scratch_root.resolve(strict=True) != scratch_root:
-        raise UnsafeFileError("Scratch path must be absolute and free of links")
-    _private_directory(scratch_root)
-    attempts = scratch_root / "attempts"
-    attempts.mkdir(mode=0o700, exist_ok=True)
-    _private_directory(attempts)
-    folder = attempts / spec.attempt_id
-    draft = attempts / f".{spec.attempt_id}.prepare"
 
-    with _attempt_lock(attempts / f"{draft.name}.lock"):
+    with _locked_attempts(scratch_root, spec.attempt_id) as attempts:
+        folder = attempts / spec.attempt_id
+        draft = attempts / f".{spec.attempt_id}.prepare"
         if os.path.lexists(folder):
             _private_directory(folder)
             with open_worker_file(folder, SPEC) as stream:
@@ -164,11 +206,10 @@ def prepare_attempt(
                     raise SpecChangedError("Prepared attempt has different spec bytes")
             _check_tree(folder, children)
             for name, ref in files.items():
-                with open_worker_file(folder, name) as stored:
-                    _private_file(stored)
-                    _verify_input(stored, ref)
+                _verify_stored_input(folder, name, ref)
                 _verify_input(sources[name], ref)
         else:
+            _refuse_conflicting_receive_spec(attempts, spec.attempt_id, spec_json)
             if os.path.lexists(draft):
                 _private_directory(draft)
                 remove_folder(attempts, draft.name)
@@ -182,14 +223,10 @@ def prepare_attempt(
                         target.flush()
                         os.fsync(target.fileno())
                 _check_tree(draft, children)
-                for relative in reversed(children):
-                    sync_directory(draft / relative)
                 write_new(draft / SPEC, spec_json)
-                draft.rename(folder)
+                _publish_draft(draft, folder, children)
             finally:
                 if os.path.lexists(draft):
                     remove_folder(attempts, draft.name)
-        # A prior caller may have published and failed before syncing the rename.
-        sync_directory(attempts)
-        sync_directory(scratch_root)
+        _sync_attempts(attempts)
     return folder
