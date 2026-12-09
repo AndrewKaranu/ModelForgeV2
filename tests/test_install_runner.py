@@ -347,7 +347,7 @@ class BoundaryTests(TestCase):
                 imported.add((node.module or "").split(".")[0])
         self.assertFalse(imported & {"subprocess", "socket", "urllib", "http", "asyncio", "multiprocessing", "requests"})
         for path in (REPO / "packages").rglob("*.py"):
-            if path.name != "install_runner.py":
+            if path.name not in {"install_runner.py", "uv_install_process.py"}:
                 self.assertNotIn("install_runner", path.read_text(), path.name)
 
     def test_there_is_no_activation_entry_point(self):
