@@ -131,7 +131,7 @@ def _payload_fields(request: dict[str, object]) -> tuple[int, str]:
 def _receive_preparation(
     source: int, selector: selectors.PollSelector, *, request: dict[str, object],
     scratch_root: Path, started: float, authorize: Authorization | None,
-) -> dict[str, bool] | None:
+) -> dict[str, object] | None:
     if authorize is None:
         return None
     attempt_id = cast(str, request["attempt_id"])
@@ -164,7 +164,7 @@ def _receive_preparation(
             if not isinstance(path, str):
                 raise ValueError("Expected a declared input path")
             receiver.put_input(path, payload, size_bytes=size_bytes, sha256=digest)
-        return {"stored": True}
+        return {"stored": True, "size_bytes": size_bytes, "sha256": digest}
     except (OSError, RecursionError, SpecChangedError, UnsafeFileError, ValueError):
         return None
 
@@ -276,7 +276,14 @@ def serve_request(
                 result = {"acknowledged": True}
             else:
                 raise ValueError("Unsupported attempt operation")
-        response = _encode(request | {"host_id": host_id} | result)
+        if preparation is not None:
+            # Preparation acknowledgments carry only the fixed envelope and a compact result
+            # that binds the payload by size and digest. Echoing the declared path could push
+            # a legal request at the frame boundary past the 4,096-byte response limit.
+            result = {name: request[name] for name in _REQUEST_FIELDS | _ATTEMPT_FIELDS} | preparation
+            response = _encode(result)
+        else:
+            response = _encode(request | {"host_id": host_id} | result)
     except (OSError, PackageNotFoundError, RecursionError, SshProtocolError, UnsafeFileError, ValueError):
         return 1
     try:

@@ -13,10 +13,10 @@ from unittest.mock import patch
 from test_ssh_worker import frame
 
 from modelforge import ssh_agent
-from modelforge.attempt_preparation import prepare_attempt
+from modelforge.attempt_preparation import _input_layout, prepare_attempt
 from modelforge.dataset_contracts import ArtifactRef
 from modelforge.ssh_agent import serve_request
-from modelforge.ssh_worker import _decode
+from modelforge.ssh_worker import _MAX_PAYLOAD, _decode
 from modelforge.training_contracts import (
     ArtifactFile, DatasetVersionRef, ModelRecipe, SftRequest, resolve_sft_request,
 )
@@ -134,7 +134,9 @@ class SshInputTransferTests(TestCase):
             request = self.input_request(name)
             status, response = self.serve(self.packet(request, payload), authorize=authorize)
             self.assertEqual(status, 0)
-            self.assertEqual(_decode(response), request | {"stored": True})
+            self.assertEqual(
+                _decode(response), {k: v for k, v in request.items() if k != "path"} | {"stored": True},
+            )
             self.assertFalse(self.final.exists())
 
         request = self.request("publish")
@@ -159,6 +161,55 @@ class SshInputTransferTests(TestCase):
                             inputs={name: io.BytesIO(data) for name, data in PAYLOADS.items()}),
             self.final,
         )
+
+    def test_put_input_acknowledgment_fits_the_frame_at_a_unicode_path_boundary(self):
+        # A declared input may use 16 path components of 255 UTF-8 bytes each. JSON escaping
+        # expands non-ASCII characters, so this legal path brings the request to the frame
+        # limit. A full echo would then add "stored" and exceed the response limit.
+        component = "a" * 234 + "€" * 7
+        path = "/".join(("inputs", *((component,) * 14)))
+        payload = b"unicode payload\n"
+        ref = ArtifactRef.from_bytes(payload)
+        spec = self.spec.model_copy(update={"train": (ArtifactFile(path=path, artifact=ref),)})
+        self.assertIn(path, _input_layout(spec)[0])
+        self.assertTrue(all(len(part.encode("utf-8")) <= 255 for part in path.split("/")))
+        spec_sha256 = ArtifactRef.from_bytes(spec.encode()).sha256
+        request = self.request("put_input", path=path, size_bytes=ref.size_bytes, sha256=ref.sha256)
+        request_json = json.dumps(request, separators=(",", ":")).encode("utf-8")
+        self.assertLessEqual(len(request_json), _MAX_PAYLOAD)
+        self.assertGreater(
+            len(json.dumps(request | {"stored": True}, separators=(",", ":")).encode("utf-8")),
+            _MAX_PAYLOAD,
+        )
+
+        calls = []
+
+        class RecordingReceiver:
+            def __init__(self, scratch_root, *, attempt_id, fence, spec_sha256):
+                calls.append(("init", scratch_root, attempt_id, fence, spec_sha256))
+
+            def put_input(self, declared, source, *, size_bytes, sha256):
+                calls.append((declared, source.read(), size_bytes, sha256))
+
+        with patch.object(ssh_agent, "AttemptInputReceiver", RecordingReceiver):
+            status, response = self.serve(
+                self.packet(request, payload), authorize=lambda *_: spec_sha256,
+            )
+
+        self.assertEqual(status, 0)
+        self.assertEqual(calls, [
+            ("init", self.scratch, ATTEMPT_ID, FENCE, spec_sha256),
+            (path, payload, ref.size_bytes, ref.sha256),
+        ])
+        acknowledgment = _decode(response)
+        self.assertEqual(acknowledgment, {
+            "version": 1, "operation": "put_input", "host_id": HOST_ID,
+            "attempt_id": ATTEMPT_ID, "fence": FENCE, "stored": True,
+            "size_bytes": ref.size_bytes, "sha256": ref.sha256,
+        })
+        self.assertNotIn("path", acknowledgment)
+        self.assertNotIn(path.encode("utf-8"), response)
+        self.assertLessEqual(len(response) - 4, _MAX_PAYLOAD)
 
     def test_preparation_is_denied_by_default_and_by_an_injected_authorizer(self):
         spec_json = self.spec.encode()
