@@ -1,7 +1,9 @@
 """Receive the declared SFT inputs for one authorized attempt on private local scratch."""
 
 import os
+import re
 import stat
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
@@ -20,6 +22,7 @@ _MAX_FILES = 16
 _MAX_FILE_BYTES = 16 * 1024**2
 _MAX_TOTAL_BYTES = 64 * 1024**2
 _INCOMING = ".incoming"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _read_spec(folder: Path) -> bytes:
@@ -86,18 +89,32 @@ class AttemptInputReceiver:
     root on a trusted local POSIX filesystem, and one bounded stream per put operation.
     Streams belong to the caller and must start at byte zero and end at the payload's EOF.
     Operations serialize with local preparation and can be replayed from a new receiver.
+
+    ``spec_sha256`` is the digest of the exact spec bytes as authorized by the controller.
+    It must be obtained independently of this worker's stored ``spec.json``, for example
+    from the attempt record that produced the ``put_spec`` request. A stacked wire agent
+    must pass that digest here, require the ``put_spec`` header's ``sha256`` to equal it,
+    and reuse the same value for every later operation. It must not recompute the digest
+    from the stored spec: a valid but changed stored spec would then vouch for itself.
+    Every operation verifies the stored bytes against this digest before reading or
+    writing an input, and before publishing.
     """
 
-    def __init__(self, scratch_root: Path, *, attempt_id: str, fence: str):
+    def __init__(self, scratch_root: Path, *, attempt_id: str, fence: str, spec_sha256: str):
         if not isinstance(attempt_id, str) or not _TOKEN.fullmatch(attempt_id):
             raise ValueError("Invalid attempt ID")
         if not isinstance(fence, str) or not _TOKEN.fullmatch(fence):
             raise ValueError("Invalid attempt fence")
+        if not isinstance(spec_sha256, str) or not _SHA256.fullmatch(spec_sha256):
+            raise ValueError("Invalid attempt spec digest")
         self._scratch_root = scratch_root
         self._attempt_id = attempt_id
         self._fence = fence
+        self._spec_sha256 = spec_sha256
 
     def _layout(self, spec_json: bytes) -> tuple[dict[str, ArtifactRef], dict[str, set[str]]]:
+        if sha256(spec_json).hexdigest() != self._spec_sha256:
+            raise SpecChangedError("Attempt spec bytes do not match the authorized digest")
         spec = _parse_spec(spec_json)
         if (spec.attempt_id, spec.fence) != (self._attempt_id, self._fence):
             raise SpecChangedError("Spec does not match the authorized attempt and fence")
@@ -115,6 +132,8 @@ class AttemptInputReceiver:
         ref = ArtifactRef(size_bytes=size_bytes, sha256=sha256)
         if not 0 < ref.size_bytes <= _MAX_SPEC_BYTES:
             raise ValueError("Attempt spec exceeds the receive size limit")
+        if ref.sha256 != self._spec_sha256:
+            raise SpecChangedError("Spec digest does not match the authorized attempt spec")
         payload = BytesIO()
         _verify_input(source, ref, payload)
         spec_json = payload.getvalue()
@@ -174,6 +193,9 @@ class AttemptInputReceiver:
                 _install_payload(draft, target, source, ref)
             sync_directory(target.parent)
             sync_directory(folder)
+            if folder == final:
+                # Acknowledging a replay also makes an earlier publish rename durable.
+                _sync_attempts(attempts)
 
     def publish(self) -> None:
         """Verify the complete receive tree and atomically publish it."""

@@ -160,6 +160,21 @@ def _sync_attempts(attempts: Path) -> None:
     sync_directory(attempts.parent)
 
 
+def _refuse_conflicting_receive_spec(attempts: Path, attempt_id: str, spec_json: bytes) -> None:
+    """Refuse to publish a different spec after the receiver accepted one under this lock."""
+    receive = attempts / f".{attempt_id}.receive"
+    if not os.path.lexists(receive):
+        return
+    _private_directory(receive)
+    if not os.path.lexists(receive / SPEC):
+        return
+    with open_worker_file(receive, SPEC) as stream:
+        _private_file(stream)
+        stored = stream.read(_MAX_SPEC_BYTES + 1)
+    if len(stored) != len(spec_json) or stored != spec_json:
+        raise SpecChangedError("Receive draft has different spec bytes")
+
+
 def prepare_attempt(
     scratch_root: Path, spec_json: bytes, *, input_version: int, inputs: Mapping[str, BinaryIO],
 ) -> Path:
@@ -194,6 +209,7 @@ def prepare_attempt(
                 _verify_stored_input(folder, name, ref)
                 _verify_input(sources[name], ref)
         else:
+            _refuse_conflicting_receive_spec(attempts, spec.attempt_id, spec_json)
             if os.path.lexists(draft):
                 _private_directory(draft)
                 remove_folder(attempts, draft.name)

@@ -53,10 +53,16 @@ class AttemptInputReceiverTests(TestCase):
             train=(ArtifactFile(path=TRAIN, artifact=ArtifactRef.from_bytes(PAYLOADS[TRAIN])),),
             validation=(ArtifactFile(path=VALIDATION, artifact=ArtifactRef.from_bytes(PAYLOADS[VALIDATION])),),
         )
+        self.spec_sha256 = ArtifactRef.from_bytes(self.spec.encode()).sha256
         self.receiver = self.new_receiver()
 
-    def new_receiver(self, *, attempt_id="attempt-1", fence="fence-1"):
-        return receiving.AttemptInputReceiver(self.root, attempt_id=attempt_id, fence=fence)
+    def new_receiver(self, *, attempt_id="attempt-1", fence="fence-1", spec_sha256=None):
+        return receiving.AttemptInputReceiver(
+            self.root, attempt_id=attempt_id, fence=fence,
+            spec_sha256=self.spec_sha256 if spec_sha256 is None else spec_sha256)
+
+    def receiver_for(self, spec_json, **kwargs):
+        return self.new_receiver(spec_sha256=ArtifactRef.from_bytes(spec_json).sha256, **kwargs)
 
     def put_spec(self, payload=None, *, source=None, ref=None):
         payload = self.spec.encode() if payload is None else payload
@@ -94,6 +100,7 @@ class AttemptInputReceiverTests(TestCase):
         }
         spec_json = json.dumps(spec, indent=2).encode() + b"\n"
         payloads = PAYLOADS | {f"{START_CHECKPOINT}/{name}": data for name, data in checkpoint.items()}
+        self.receiver = self.receiver_for(spec_json)
         self.put_spec(spec_json)
         for name, payload in payloads.items():
             source = io.BytesIO(payload)
@@ -140,16 +147,21 @@ class AttemptInputReceiverTests(TestCase):
 
         for sizes in ([0] * 16, [16 * MIB + 1], [16 * MIB] * 4 + [1]):
             with self.subTest(sizes=sizes):
+                spec = spec_bytes(sizes)
+                self.receiver = self.receiver_for(spec)
                 with self.assertRaisesRegex(ValueError, "receive limits"):
-                    self.put_spec(spec_bytes(sizes))
+                    self.put_spec(spec)
                 self.assertEqual(list(self.root.iterdir()), [])
         source = io.BytesIO(b"")
+        self.receiver = self.new_receiver(spec_sha256="0" * 64)
         with self.assertRaisesRegex(ValueError, "size limit"):
             self.put_spec(source=source, ref=ArtifactRef(size_bytes=MIB + 1, sha256="0" * 64))
         self.assertEqual(source.tell(), 0)
         self.assertEqual(list(self.root.iterdir()), [])
         # Validation is a declared file too, even when its payload is empty.
-        self.put_spec(spec_bytes([16 * MIB] * 4 + [0] * 11))
+        spec = spec_bytes([16 * MIB] * 4 + [0] * 11)
+        self.receiver = self.receiver_for(spec)
+        self.put_spec(spec)
         self.assertTrue(self.draft.is_dir())
 
     def test_rejects_invalid_spec_streams_layout_and_attempt_binding_before_staging(self):
@@ -159,13 +171,16 @@ class AttemptInputReceiverTests(TestCase):
                 self.put_spec(source=io.BytesIO(payload), ref=ArtifactRef.from_bytes(encoded))
         raw = self.spec.model_dump(mode="json")
         for mismatched in (raw | {"attempt_id": "attempt-2"}, raw | {"fence": "fence-2"}):
+            payload = json.dumps(mismatched).encode()
+            self.receiver = self.receiver_for(payload)
             with self.assertRaises(SpecChangedError):
-                self.put_spec(json.dumps(mismatched).encode())
+                self.put_spec(payload)
         for invalid in (
             encoded[:-1] + b',"fence":"fence-1"}',
             json.dumps(raw | {"suite": raw["train"]}).encode(),
             json.dumps(raw | {"train": [raw["train"][0] | {"path": VALIDATION + "/child"}]}).encode(),
         ):
+            self.receiver = self.receiver_for(invalid)
             with self.assertRaises(ValueError):
                 self.put_spec(invalid)
         for token in ("../outside", "", "_/" + "x", "x" * 129):
@@ -174,6 +189,22 @@ class AttemptInputReceiverTests(TestCase):
             with self.assertRaises(ValueError):
                 self.new_receiver(fence=token)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_requires_an_independent_spec_digest_and_rejects_invalid_ones(self):
+        with self.assertRaises(TypeError):
+            receiving.AttemptInputReceiver(self.root, attempt_id="attempt-1", fence="fence-1")
+        for digest in ("", "A" * 64, "0" * 63, "0" * 65, "g" * 64, None, 1):
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                receiving.AttemptInputReceiver(
+                    self.root, attempt_id="attempt-1", fence="fence-1", spec_sha256=digest)
+
+        changed = b" " + self.spec.encode()
+        source = io.BytesIO(changed)
+        with self.assertRaises(SpecChangedError):
+            self.receiver.put_spec(source, size_bytes=len(changed),
+                                   sha256=ArtifactRef.from_bytes(changed).sha256)
+        self.assertEqual(source.tell(), 0)
+        self.assertFalse(self.draft.exists())
 
     def test_rejects_undeclared_or_mismatched_input_before_reading(self):
         self.put_spec()
@@ -241,8 +272,12 @@ class AttemptInputReceiverTests(TestCase):
         for folder in (self.draft, self.final):
             with self.subTest(folder=folder):
                 before = self.snapshot(folder)
+                changed = b" " + self.spec.encode()
+                changed_receiver = self.receiver_for(changed)
                 with self.assertRaises(SpecChangedError):
-                    self.put_spec(b" " + self.spec.encode())
+                    changed_receiver.put_spec(
+                        io.BytesIO(changed), size_bytes=len(changed),
+                        sha256=ArtifactRef.from_bytes(changed).sha256)
                 with self.assertRaises(ArtifactIntegrityError):
                     self.put_input(TRAIN, io.BytesIO(b"x" * len(PAYLOADS[TRAIN])))
                 wrong_fence = self.new_receiver(fence="other-fence")
@@ -255,6 +290,45 @@ class AttemptInputReceiverTests(TestCase):
                     wrong_fence.publish()
                 self.assertEqual(self.snapshot(folder), before)
                 self.receiver.publish()
+
+    def test_valid_but_changed_stored_spec_is_refused_before_writing_or_publishing(self):
+        changed = b"\n" + self.spec.encode()
+        self.assertNotEqual(ArtifactRef.from_bytes(changed).sha256, self.spec_sha256)
+        original = self.spec.encode()
+
+        self.fill_draft()
+        stored = self.draft / SPEC
+        stored.write_bytes(changed)
+        source = io.BytesIO(PAYLOADS[TRAIN])
+        with self.assertRaises(SpecChangedError):
+            self.put_input(TRAIN, source)
+        self.assertEqual(source.tell(), 0)
+        with self.assertRaises(SpecChangedError):
+            self.receiver.publish()
+        self.assertFalse(self.final.exists())
+        self.assertEqual(stored.read_bytes(), changed)
+        stored.write_bytes(original)
+        self.receiver.publish()
+
+        stored = self.final / SPEC
+        stored.write_bytes(changed)
+        source = io.BytesIO(PAYLOADS[TRAIN])
+        with self.assertRaises(SpecChangedError):
+            self.put_input(TRAIN, source)
+        self.assertEqual(source.tell(), 0)
+        with self.assertRaises(SpecChangedError):
+            self.receiver.publish()
+        self.assertEqual((self.final / TRAIN).read_bytes(), PAYLOADS[TRAIN])
+        self.assertEqual(stored.read_bytes(), changed)
+
+    def test_final_replay_syncs_attempts_parent_before_acknowledging(self):
+        self.fill_draft()
+        self.receiver.publish()
+        self.receiver = self.new_receiver()
+        with patch.object(receiving, "_sync_attempts", wraps=receiving._sync_attempts) as synced:
+            self.put_input(TRAIN)
+        synced.assert_called_once_with(self.attempts)
+        self.assertEqual((self.final / TRAIN).read_bytes(), PAYLOADS[TRAIN])
 
     def test_publish_rejects_extra_paths_unsafe_entries_and_corrupt_contents(self):
         self.fill_draft()
@@ -318,16 +392,19 @@ class AttemptInputReceiverTests(TestCase):
         self.assertFalse(stored.exists())
         self.assertFalse(self.draft.exists())
 
-    def test_does_not_acknowledge_conflicting_local_publication(self):
+    def test_local_prepare_refuses_conflicting_bytes_after_receiver_accepts_spec(self):
         self.fill_draft()
         other_spec = b" " + self.spec.encode()
-        prepare_attempt(self.root, other_spec, input_version=1,
-                        inputs={name: io.BytesIO(data) for name, data in PAYLOADS.items()})
+        before = self.snapshot(self.draft)
         with self.assertRaises(SpecChangedError):
-            self.put_spec()
-        with self.assertRaises(SpecChangedError):
-            self.put_input(TRAIN)
-        with self.assertRaises(SpecChangedError):
-            self.receiver.publish()
-        self.assertEqual((self.final / SPEC).read_bytes(), other_spec)
-        self.assertEqual((self.draft / SPEC).read_bytes(), self.spec.encode())
+            prepare_attempt(self.root, other_spec, input_version=1,
+                            inputs={name: io.BytesIO(data) for name, data in PAYLOADS.items()})
+        self.assertFalse(self.final.exists())
+        self.assertEqual(self.snapshot(self.draft), before)
+
+        self.assertEqual(
+            prepare_attempt(self.root, self.spec.encode(), input_version=1,
+                            inputs={name: io.BytesIO(data) for name, data in PAYLOADS.items()}),
+            self.final)
+        self.receiver.publish()
+        self.assertEqual((self.final / SPEC).read_bytes(), self.spec.encode())
