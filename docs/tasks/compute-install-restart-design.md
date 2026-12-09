@@ -120,6 +120,7 @@ Run on Linux CPU CI with a fake uv script (and a stub runner for the orchestrato
 ## Remaining uncertainty and next action
 
 - Not read: issue #69 and the repository's other uses of `UvInstallProcessRunner` (grep found only tests, the runner and the orchestrator's duck-typed protocol).
-- Not verified: that uv keeps inherited descriptors, that PDEATHSIG and subreaper behave as described under the Python versions in use, that Linux keeps a PGID's PID reserved as claimed, and that `PR_SET_CHILD_SUBREAPER` is usable through `ctypes` in CI. Rows 7, 8 and 10 are there to check these. Kernel 5.3 or later is needed for `pidfd_open`.
+- WSL 6.6.87.2: the opt-in subreaper probe passed three cases. It reaped an adopted orphan after the orphan closed its lock descriptor; without subreaping the supervisor falsely saw no remaining children; and simulated supervisor loss left a live orphan with a free lock and no exit record, correctly classified as `unknown`. This test uses `os._exit(137)`, not real SIGKILL or uv.
+- Not verified: that uv keeps inherited descriptors, that PDEATHSIG works in the production process tree, and that Linux keeps a PGID's PID reserved as claimed. Rows 7, 8 and 10 still need production-shaped checks. Kernel 5.3 or later is needed for `pidfd_open`.
 - Decision for the reviewer: file markers (recommended) or a Unix socket for stop acknowledgment. A lost exit record is `unknown`; neither a free lock nor a signal acknowledgment clears ownership.
 - Next action: after review, one implementation task that owns `uv_install_process.py`, a new `install_supervisor.py` and their tests. The orchestrator, journal and release bundle stay unchanged. Activation and GPU admission are separate tasks.
