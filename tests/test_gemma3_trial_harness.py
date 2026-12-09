@@ -17,7 +17,7 @@ from unittest.mock import patch
 from modelforge.dataset_contracts import ConversationRow
 from modelforge.eval_scoring import case_from_row
 from modelforge.process_lock import gpu_lock_path, try_lock
-from modelforge.training_contracts import ModelRecipe
+from modelforge.training_contracts import ModelRecipe, TrainingMetrics
 from modelforge.worker_protocol import STAGE_MESSAGE, AttemptSpec, StageFailed
 from modelforge.worker_preflight import _runtime_id
 
@@ -299,6 +299,192 @@ class CompareInvocationTests(TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(seen, {
                 "scratch": scratch, "python": Path(sys.executable), "timeout": 12.0, "max_new_tokens": 32,
+            })
+
+
+class ResumeTests(Scratch):
+    CHECKPOINT_FILES = {
+        "adapter_config.json": b'{"base": "pinned"}\n',
+        "adapter_model.safetensors": b"checkpoint weights\n",
+        "optimizer.pt": b"optimizer state\n",
+        "scheduler.pt": b"scheduler state\n",
+        "rng_state.pth": b"rng state\n",
+        "trainer_state.json": b'{"global_step": 10, "epoch": 0.5}\n',
+    }
+
+    def original(self, *, steps=12, checkpoint_step=10):
+        """A passed 12-step attempt with a saved, resumable checkpoint at step 10."""
+        trial.stage_assets(self.layout, self.assets, None)
+        trial.prepare(self.layout, steps, 1, 256)
+        spec = trial.load_spec(self.layout)
+        config = trial.finalize_precision(spec.config, "bf16")
+        runtime = trial.RuntimeFingerprint(runtime_id=config.recipe.runtime_id, packages={"torch": "test"})
+        trial.write_new(self.layout.folder / trial.CONFIG, config.model_dump_json().encode("utf-8"))
+        trial.write_new(self.layout.folder / trial.RUNTIME, runtime.model_dump_json().encode("utf-8"))
+        folder = self.layout.folder / trial.OUTBOX / trial.CHECKPOINTS / str(checkpoint_step)
+        folder.mkdir(mode=0o700, parents=True)
+        files = dict(self.CHECKPOINT_FILES)
+        if checkpoint_step != 10:
+            files["trainer_state.json"] = json.dumps({"global_step": checkpoint_step, "epoch": 0.5}).encode()
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+        checkpoints = trial.checkpoint_manifests(self.layout, config, runtime)
+        trial.write_json_new(self.layout.report("train"), {
+            "passed": True, "checkpoints": checkpoints,
+        })
+        trial.write_json_new(self.layout.report("preflight"), {
+            "passed": True, "precision": "bf16", "runtime": json.loads(runtime.model_dump_json()),
+        })
+        return spec, config, runtime
+
+    def test_prepare_resume_copies_the_verified_checkpoint_into_a_fresh_attempt(self):
+        source, config, _ = self.original()
+        before = trial.attempt_sha256(self.layout.folder)
+        prepared, provenance = trial.prepare_resume(self.layout, 10)
+
+        self.assertEqual(trial.attempt_sha256(self.layout.folder), before)
+        self.assertEqual(prepared.attempt_id, trial.RESUME_ATTEMPT_ID)
+        self.assertNotEqual(prepared.attempt_id, source.attempt_id)
+        self.assertEqual(prepared.run_id, source.run_id)
+        self.assertEqual(prepared.config, config)
+        self.assertEqual(prepared.start_checkpoint.global_step, 10)
+        self.assertEqual(prepared.start_checkpoint.attempt_id, trial.ATTEMPT_ID)
+        self.assertEqual(prepared.start_checkpoint.checkpoint_id, trial.checkpoint_id(trial.ATTEMPT_ID, 10))
+        self.assertEqual(provenance["checkpoint_step"], 10)
+        self.assertEqual(provenance["source_attempt_id"], trial.ATTEMPT_ID)
+        self.assertEqual(provenance["resumed_attempt_id"], trial.RESUME_ATTEMPT_ID)
+        self.assertEqual(provenance["source_attempt_sha256"], before)
+        self.assertEqual(provenance["checkpoint_manifest_sha256"],
+                         trial.ArtifactRef.from_bytes(
+                             (self.layout.folder / trial.OUTBOX / trial.CHECKPOINTS / "10.manifest.json").read_bytes()
+                         ).sha256)
+        for file in prepared.start_checkpoint.files:
+            copied = self.layout.resume_folder / trial.START_CHECKPOINT / file.path
+            self.assertEqual(trial.ArtifactRef.from_bytes(copied.read_bytes()), file.artifact)
+        for file in (*source.train, *source.validation):
+            copied = self.layout.resume_folder / file.path
+            self.assertEqual(trial.ArtifactRef.from_bytes(copied.read_bytes()), file.artifact)
+
+    def test_prepare_resume_refuses_a_changed_checkpoint_before_creating_outputs(self):
+        self.original()
+        checkpoint = self.layout.folder / trial.OUTBOX / trial.CHECKPOINTS / "10"
+        (checkpoint / "adapter_model.safetensors").write_bytes(b"changed")
+        changed = trial.attempt_sha256(self.layout.folder)
+        with self.assertRaisesRegex(SystemExit, "files don't match"):
+            trial.prepare_resume(self.layout, 10)
+        self.assertFalse(os.path.lexists(self.layout.resume_folder))
+        self.assertFalse(os.path.lexists(self.layout.report("resume")))
+        self.assertEqual(trial.attempt_sha256(self.layout.folder), changed)
+
+    def test_prepare_resume_refuses_a_report_that_does_not_record_the_step(self):
+        self.original()
+        (self.layout.report("train")).write_bytes(json.dumps({"passed": True, "checkpoints": []}).encode())
+        with self.assertRaisesRegex(SystemExit, "doesn't record a resumable checkpoint at step 10"):
+            trial.prepare_resume(self.layout, 10)
+        self.assertFalse(os.path.lexists(self.layout.resume_folder))
+
+    def test_phase_resume_runs_preflight_and_train_only_in_the_fresh_attempt(self):
+        source, config, runtime = self.original()
+        source_report = self.layout.report("train").read_bytes()
+        before = trial.attempt_sha256(self.layout.folder)
+        seen = []
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            seen.append((name, folder))
+            if name == "preflight":
+                return {
+                    "messages": [trial.PreflightOutcome(runtime=runtime, precision="bf16")],
+                    "returncode": 0, "timed_out": False, "elapsed_seconds": 0.1, "vram_nvidia_smi": {},
+                }
+            self.assertEqual(name, "train")
+            spec = trial.load_spec(layout, folder)
+            self.assertEqual(spec.start_checkpoint.global_step, 10)
+            model = folder / trial.OUTBOX / trial.MODEL
+            model.mkdir(mode=0o700, parents=True)
+            (model / "adapter_config.json").write_bytes(b'{"base": "pinned"}\n')
+            (model / "adapter_model.safetensors").write_bytes(b"resumed weights\n")
+            return {
+                "messages": [
+                    trial.MetricPoint(type="metric", step=11, epoch=1.0, loss=0.2),
+                    trial.MetricPoint(type="metric", step=12, epoch=1.0, loss=0.1),
+                    trial.TrainingDone(metrics=TrainingMetrics(
+                        global_steps=12, supervised_tokens=100, final_train_loss=0.1,
+                        final_eval_loss=None, peak_vram_mib=1)),
+                ],
+                "returncode": 0, "timed_out": False, "elapsed_seconds": 0.1, "vram_nvidia_smi": {},
+            }
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            summary = trial.phase_resume(self.layout, Path("/usr/bin/python3"), 1, 10)
+
+        self.assertTrue(summary["passed"])
+        self.assertEqual([name for name, _ in seen], ["preflight", "train"])
+        self.assertTrue(all(folder == self.layout.resume_folder for _, folder in seen))
+        self.assertEqual(summary["source"]["checkpoint_step"], 10)
+        self.assertEqual(summary["source"]["checkpoint_id"], trial.checkpoint_id(trial.ATTEMPT_ID, 10))
+        self.assertEqual(summary["resumed"], {"start_step": 10, "target_steps": 12, "steps": [11, 12]})
+        self.assertTrue(summary["source_attempt_unchanged"])
+        self.assertIn("doesn't compare", summary["scope"])
+        self.assertEqual(self.layout.report("train").read_bytes(), source_report)
+        self.assertEqual(trial.attempt_sha256(self.layout.folder), before)
+        self.assertTrue(self.layout.report("resume-preflight").exists())
+        resumed = json.loads(self.layout.report("resume-train").read_bytes())
+        self.assertTrue(resumed["passed"])
+        self.assertEqual(resumed["start_checkpoint"], {
+            "checkpoint_id": trial.checkpoint_id(trial.ATTEMPT_ID, 10), "global_step": 10,
+            "run_id": trial.RUN_ID, "attempt_id": trial.ATTEMPT_ID,
+        })
+        self.assertEqual([point["step"] for point in resumed["train"]["losses"]], [11, 12])
+        self.assertEqual(resumed["config_sha256"], config.config_sha256)
+
+    def test_phase_resume_refuses_a_worker_runtime_the_checkpoint_cannot_resume_on(self):
+        _, _, runtime = self.original()
+        other = runtime.model_copy(update={"packages": {"torch": "different"}})
+        seen = []
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            seen.append(name)
+            return {
+                "messages": [trial.PreflightOutcome(runtime=other, precision="bf16")],
+                "returncode": 0, "timed_out": False, "elapsed_seconds": 0.1, "vram_nvidia_smi": {},
+            }
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            summary = trial.phase_resume(self.layout, Path("/usr/bin/python3"), 1, 10)
+        self.assertFalse(summary["passed"])
+        self.assertEqual(summary["failure"]["code"], "checkpoint_incompatible")
+        self.assertEqual(seen, ["preflight"])
+        self.assertFalse(self.layout.report("resume-train").exists())
+
+    def test_resume_outputs_are_never_overwritten(self):
+        self.original()
+        trial.write_json_new(self.layout.report("resume"), {"passed": True})
+        with patch.object(trial, "run_stage") as run:
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                trial.phase_resume(self.layout, Path("/usr/bin/python3"), 1, 10)
+        run.assert_not_called()
+
+
+class ResumeInvocationTests(TestCase):
+    def test_resume_is_an_opt_in_cli_command_with_a_checkpoint_step(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary) / "scratch"
+            scratch.mkdir()
+            seen = {}
+
+            def resume(layout, python, timeout, step):
+                seen.update(scratch=layout.scratch, python=python, timeout=timeout, step=step)
+                return {"passed": True}
+
+            with patch.object(trial, "phase_resume", side_effect=resume):
+                with redirect_stdout(io.StringIO()):
+                    status = trial.main([
+                        "resume", "--scratch", str(scratch), "--python", sys.executable,
+                        "--timeout", "12", "--checkpoint-step", "10",
+                    ])
+            self.assertEqual(status, 0)
+            self.assertEqual(seen, {
+                "scratch": scratch, "python": Path(sys.executable), "timeout": 12.0, "step": 10,
             })
 
 

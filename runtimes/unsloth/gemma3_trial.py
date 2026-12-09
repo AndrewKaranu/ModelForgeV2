@@ -10,17 +10,21 @@ Nothing here reaches the network. Every phase sets HF_HUB_OFFLINE=1 and points t
 cache at SCRATCH/hf, which `stage-assets` fills from a local, pinned copy of the model files.
 
 Run from runtimes/unsloth. `stage-assets`, `prepare` and `report` need only the controller
-environment. `preflight`, `train`, `verify` and `compare` need the locked runtime's Python and a GPU:
+environment. `preflight`, `train`, `resume`, `verify` and `compare` need the locked runtime's
+Python and a GPU:
 
     python gemma3_trial.py stage-assets --scratch S --assets DIR [--weights-sha256 HEX]
     python gemma3_trial.py prepare      --scratch S
     python gemma3_trial.py preflight    --scratch S --python .venv/bin/python
     python gemma3_trial.py train        --scratch S --python .venv/bin/python
+    python gemma3_trial.py resume       --scratch S --python .venv/bin/python --checkpoint-step 10
     python gemma3_trial.py verify       --scratch S --python .venv/bin/python   # fresh-process reload
     python gemma3_trial.py compare      --scratch S --python .venv/bin/python   # scored held-out base vs adapter
     python gemma3_trial.py report       --scratch S
 
-Every output is written to a new file. A phase never overwrites an earlier report.
+Every output is written to a new file. A phase never overwrites an earlier report. `resume`
+copies a verified checkpoint into a fresh attempt folder in the same scratch; it never writes to
+the attempt that produced the checkpoint.
 """
 
 import argparse
@@ -39,7 +43,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from modelforge.checkpoint_store import checkpoint_id
+from modelforge.checkpoint_store import checkpoint_id, matches
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
 from modelforge.evaluation_contracts import (
@@ -81,6 +85,7 @@ from modelforge.worker_protocol import (
     OUTBOX,
     RUNTIME,
     SPEC,
+    START_CHECKPOINT,
     STAGE_CHANNEL,
     STAGE_MESSAGE,
     AttemptSpec,
@@ -122,6 +127,9 @@ WEIGHTS = "model.safetensors"
 RECIPE_ID = "gemma-3-1b-it-4bit"
 RUN_ID = "gemma3-trial"
 ATTEMPT_ID = "gemma3-trial-1"
+# A retry is a new attempt in the same run, so the checkpoint keeps its original provenance.
+RESUME_ATTEMPT_ID = "gemma3-trial-2"
+RESUME_STEP = 10
 # Candidate fields the trial completes. Gemma 3 has the same projection names as Llama. These
 # values are a trial's starting point, not verified settings. Rows are short, so 1024 is a ceiling.
 TRIAL_RECIPE_FIELDS = {
@@ -173,6 +181,7 @@ class Layout:
         self.plan = self.scratch / "plan.json"
         self.reports = self.scratch / "reports"
         self.folder = self.scratch / "attempts" / ATTEMPT_ID
+        self.resume_folder = self.scratch / "attempts" / RESUME_ATTEMPT_ID
         self.evals = self.scratch / "evals"
         self.cache = self.scratch / "cache"
 
@@ -192,6 +201,17 @@ def sha256_file(path: Path) -> str:
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def attempt_sha256(folder: Path) -> str:
+    """A read-only content digest, used to show that a resume didn't write to its source attempt."""
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        if not stat.S_ISREG(path.lstat().st_mode):
+            continue
+        relative = path.relative_to(folder).as_posix()
+        digest.update(relative.encode("utf-8") + b"\0" + sha256_file(path).encode("ascii") + b"\n")
     return digest.hexdigest()
 
 
@@ -615,17 +635,22 @@ def only(result: Mapping, kind: type):
 # ==================== Phases ====================
 
 
-def load_spec(layout: Layout) -> AttemptSpec:
+def load_spec(layout: Layout, folder: Path | None = None) -> AttemptSpec:
+    folder = layout.folder if folder is None else folder
     try:
-        with open_worker_file(layout.folder, SPEC) as stream:
+        with open_worker_file(folder, SPEC) as stream:
             return AttemptSpec.model_validate_json(stream.read())
     except Exception:
         raise TrialError("The attempt's spec is missing or invalid. Run prepare first.") from None
 
 
-def phase_preflight(layout: Layout, python: Path, timeout: float) -> dict:
-    load_spec(layout)
-    result = run_stage(layout, python, "preflight", timeout)
+def phase_preflight(
+    layout: Layout, python: Path, timeout: float, *, folder: Path | None = None,
+    report_name: str = "preflight",
+) -> dict:
+    folder = layout.folder if folder is None else folder
+    load_spec(layout, folder)
+    result = run_stage(layout, python, "preflight", timeout, folder=folder)
     outcome = only(result, PreflightOutcome)
     failure = failure_of(result)
     report = {
@@ -637,23 +662,27 @@ def phase_preflight(layout: Layout, python: Path, timeout: float) -> dict:
         "elapsed_seconds": result["elapsed_seconds"], "vram": result["vram_nvidia_smi"],
         "log_lines": [m.text for m in result["messages"] if isinstance(m, LogLine)],
     }
-    write_json_new(layout.report("preflight"), report)
+    write_json_new(layout.report(report_name), report)
     return report
 
 
-def checkpoint_manifests(layout: Layout, config: ResolvedSftConfig, runtime: RuntimeFingerprint) -> list[dict]:
+def checkpoint_manifests(
+    layout: Layout, config: ResolvedSftConfig, runtime: RuntimeFingerprint, folder: Path | None = None,
+    *, attempt_id: str = ATTEMPT_ID, run_id: str = RUN_ID,
+) -> list[dict]:
     """Measure each copied checkpoint, as the supervisor does, and check that it could resume."""
     found = []
-    root = layout.folder / OUTBOX / CHECKPOINTS
+    folder = layout.folder if folder is None else folder
+    root = folder / OUTBOX / CHECKPOINTS
     for entry in sorted((p for p in root.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
         step = int(entry.name)
-        files = measure_files(layout.folder, f"{OUTBOX}/{CHECKPOINTS}/{step}")
-        with open_worker_file(layout.folder, f"{OUTBOX}/{CHECKPOINTS}/{step}/trainer_state.json") as stream:
+        files = measure_files(folder, f"{OUTBOX}/{CHECKPOINTS}/{step}")
+        with open_worker_file(folder, f"{OUTBOX}/{CHECKPOINTS}/{step}/trainer_state.json") as stream:
             state = json.loads(stream.read())
         if state["global_step"] != step:
             raise TrialError(f"Checkpoint {step} has a trainer state from step {state['global_step']}.")
         manifest = CheckpointManifest(
-            schema_version=1, checkpoint_id=checkpoint_id(ATTEMPT_ID, step), run_id=RUN_ID, attempt_id=ATTEMPT_ID,
+            schema_version=1, checkpoint_id=checkpoint_id(attempt_id, step), run_id=run_id, attempt_id=attempt_id,
             global_step=step, epoch=state["epoch"], created_at=datetime.now(UTC), kind="resumable",
             config_sha256=config.config_sha256, train_dataset=config.train_dataset, runtime=runtime, files=files,
         )
@@ -662,21 +691,31 @@ def checkpoint_manifests(layout: Layout, config: ResolvedSftConfig, runtime: Run
     return found
 
 
-def phase_train(layout: Layout, python: Path, timeout: float) -> dict:
-    spec = load_spec(layout)
-    preflight = read_json(layout.report("preflight"), "The preflight report")
+def phase_train(
+    layout: Layout, python: Path, timeout: float, *, folder: Path | None = None,
+    report_name: str = "train", preflight_report: str = "preflight",
+) -> dict:
+    folder = layout.folder if folder is None else folder
+    spec = load_spec(layout, folder)
+    preflight = read_json(layout.report(preflight_report), "The preflight report")
     if not preflight["passed"]:
-        raise TrialError("Preflight didn't pass, so training wasn't started. See reports/preflight.json.")
+        raise TrialError(
+            f"Preflight didn't pass, so training wasn't started. See reports/{preflight_report}.json.")
     if preflight["precision"] != "bf16":
         # Gemma 3 isn't exercised in fp16 by this trial. Don't resolve a precision the trial can't vouch for.
         raise TrialError(f"The worker would use {preflight['precision']}. The trial supports bf16 only, so it refused.")
     runtime = RuntimeFingerprint.model_validate(preflight["runtime"])
-    config = finalize_precision(spec.config, "bf16")
+    if spec.config.precision is None:
+        config = finalize_precision(spec.config, "bf16")
+    elif spec.config.precision != preflight["precision"]:
+        raise TrialError("The saved config's precision doesn't match this worker's preflight.")
+    else:
+        config = spec.config
     # The stage reads these two files and nothing else for its pinned values, like under the supervisor.
-    write_new(layout.folder / CONFIG, config.model_dump_json().encode("utf-8"))
-    write_new(layout.folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
+    write_new(folder / CONFIG, config.model_dump_json().encode("utf-8"))
+    write_new(folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
 
-    result = run_stage(layout, python, "train", timeout)
+    result = run_stage(layout, python, "train", timeout, folder=folder)
     failure, done = failure_of(result), only(result, TrainingDone)
     metrics = [m for m in result["messages"] if isinstance(m, MetricPoint)]
     train_points = [{"step": m.step, "loss": m.loss, "peak_vram_mib": m.peak_vram_mib} for m in metrics if m.loss is not None]
@@ -702,17 +741,168 @@ def phase_train(layout: Layout, python: Path, timeout: float) -> dict:
         "checkpoints_reported": written,
         "log_lines": [m.text for m in result["messages"] if isinstance(m, LogLine)],
     }
+    if spec.start_checkpoint is not None:
+        start = spec.start_checkpoint
+        report["start_checkpoint"] = {
+            "checkpoint_id": start.checkpoint_id, "global_step": start.global_step,
+            "run_id": start.run_id, "attempt_id": start.attempt_id,
+        }
     if report["passed"]:
-        report["checkpoints"] = checkpoint_manifests(layout, config, runtime)
-        files = measure_files(layout.folder, f"{OUTBOX}/{MODEL}")
+        report["checkpoints"] = checkpoint_manifests(
+            layout, config, runtime, folder, attempt_id=spec.attempt_id, run_id=spec.run_id)
+        files = measure_files(folder, f"{OUTBOX}/{MODEL}")
         try:
             check_model_files(files)
         except ValueError as problem:
             report.update(passed=False, failure={"code": "artifact_invalid", "message": str(problem), "retryable": False})
         else:
             report["model_files"] = {f.path: f.artifact.sha256 for f in files}
-    write_json_new(layout.report("train"), report)
+    write_json_new(layout.report(report_name), report)
     return report
+
+
+# ==================== resume: a fresh attempt from a verified checkpoint ====================
+
+
+def _resume_source(layout: Layout, step: int):
+    """Check that the original attempt's report, saved values, and checkpoint all agree."""
+    read_json(layout.plan, "The plan")
+    trained = read_json(layout.report("train"), "The train report")
+    if not trained.get("passed"):
+        raise TrialError("Training didn't pass, so there is no verified checkpoint to resume.")
+    recorded = {item.get("step"): item for item in trained.get("checkpoints", [])}
+    if step not in recorded or recorded[step].get("can_resume") is not True:
+        raise TrialError(f"The train report doesn't record a resumable checkpoint at step {step}.")
+    source_spec = load_spec(layout)
+    try:
+        config = ResolvedSftConfig.model_validate_json((layout.folder / CONFIG).read_bytes())
+        runtime = RuntimeFingerprint.model_validate_json((layout.folder / RUNTIME).read_bytes())
+        manifest_raw = (layout.folder / OUTBOX / CHECKPOINTS / f"{step}.manifest.json").read_bytes()
+        manifest = CheckpointManifest.model_validate_json(manifest_raw)
+    except (OSError, ValueError):
+        raise TrialError(f"The verified checkpoint at step {step} is missing or unreadable.") from None
+    if config.precision is None:
+        raise TrialError("The saved config has no resolved precision.")
+    expected = (source_spec.config if source_spec.config.precision is not None
+                else finalize_precision(source_spec.config, config.precision))
+    if config != expected:
+        raise TrialError("The saved config doesn't match the attempt's request. Nothing was resumed.")
+    if (manifest.run_id, manifest.attempt_id) != (source_spec.run_id, source_spec.attempt_id):
+        raise TrialError("The checkpoint doesn't belong to this attempt. Nothing was resumed.")
+    if (manifest.global_step, manifest.checkpoint_id) != (step, checkpoint_id(manifest.attempt_id, step)):
+        raise TrialError("The checkpoint's step or ID doesn't match its manifest. Nothing was resumed.")
+    if manifest.config_sha256 != config.config_sha256 or not can_resume(manifest, config, runtime):
+        raise TrialError("The checkpoint doesn't match the run's saved config or runtime. Nothing was resumed.")
+    if not matches(layout.folder, f"{OUTBOX}/{CHECKPOINTS}/{step}", manifest.files):
+        raise TrialError("The checkpoint's files don't match its manifest. Nothing was resumed.")
+    if config.settings.max_steps is None or step >= config.settings.max_steps:
+        raise TrialError(f"Step {step} isn't before the plan's final step. Nothing was resumed.")
+    return config, runtime, manifest, manifest_raw, source_spec
+
+
+def prepare_resume(layout: Layout, step: int = RESUME_STEP) -> tuple[AttemptSpec, dict]:
+    """Copy a verified checkpoint and the same inputs into a new attempt, without touching the source."""
+    if os.path.lexists(layout.resume_folder):
+        raise TrialError("The resume attempt already exists. Choose a new scratch folder.")
+    for name in ("resume-preflight", "resume-train", "resume"):
+        if os.path.lexists(layout.report(name)):
+            raise TrialError(f"{name}.json already exists. Choose a new scratch folder instead of overwriting it.")
+    config, runtime, manifest, manifest_raw, source_spec = _resume_source(layout, step)
+    source_digest = attempt_sha256(layout.folder)
+    dest = layout.resume_folder
+    dest.mkdir(mode=0o700, parents=True)
+    for file in (*source_spec.train, *source_spec.validation):
+        with open_worker_file(layout.folder, file.path) as stream:
+            copy_new(stream, dest / file.path)
+    for file in manifest.files:
+        with open_worker_file(layout.folder, f"{OUTBOX}/{CHECKPOINTS}/{step}/{file.path}") as stream:
+            copy_new(stream, dest / START_CHECKPOINT / file.path)
+    measured_inputs = {file.path: file.artifact for file in measure_files(dest, INPUTS)}
+    for file in (*source_spec.train, *source_spec.validation):
+        if measured_inputs.get(file.path.removeprefix(f"{INPUTS}/")) != file.artifact:
+            raise TrialError("An attempt input changed while it was copied. Nothing was resumed.")
+    copied = {file.path: file.artifact for file in measure_files(dest, START_CHECKPOINT)}
+    if copied != {file.path: file.artifact for file in manifest.files}:
+        raise TrialError("The checkpoint changed while it was copied. Nothing was resumed.")
+    (dest / OUTBOX / CHECKPOINTS).mkdir(mode=0o700, parents=True)
+    spec = AttemptSpec(
+        schema_version=1, run_id=source_spec.run_id, attempt_id=RESUME_ATTEMPT_ID, fence=f"{RESUME_ATTEMPT_ID}-fence",
+        config=config, train=source_spec.train, validation=source_spec.validation, start_checkpoint=manifest,
+    )
+    write_new(dest / SPEC, spec.encode())
+    sync_directory(dest)
+    if attempt_sha256(layout.folder) != source_digest:
+        raise TrialError("The source attempt changed while it was read. Nothing was resumed.")
+    provenance = {
+        "source_attempt_id": manifest.attempt_id,
+        "source_run_id": manifest.run_id,
+        "source_attempt_folder": str(layout.folder),
+        "source_attempt_sha256": source_digest,
+        "checkpoint_id": manifest.checkpoint_id,
+        "checkpoint_step": manifest.global_step,
+        "checkpoint_manifest_sha256": ArtifactRef.from_bytes(manifest_raw).sha256,
+        "checkpoint_files": {file.path: file.artifact.sha256 for file in manifest.files},
+        "resumed_attempt_id": spec.attempt_id,
+        "resumed_attempt_folder": str(dest),
+        "recipe_id": config.recipe.recipe_id,
+        "config_sha256": config.config_sha256,
+        "runtime_id": runtime.runtime_id,
+        "target_steps": config.settings.max_steps,
+    }
+    return spec, provenance
+
+
+def phase_resume(layout: Layout, python: Path, timeout: float, step: int = RESUME_STEP) -> dict:
+    """Build a fresh attempt from a verified checkpoint, then run preflight and training once."""
+    if os.path.lexists(layout.resume_folder):
+        raise TrialError("The resume attempt already exists. Choose a new scratch folder.")
+    for name in ("resume-preflight", "resume-train", "resume"):
+        if os.path.lexists(layout.report(name)):
+            raise TrialError(f"{name}.json already exists. Choose a new scratch folder instead of overwriting it.")
+    spec, provenance = prepare_resume(layout, step)
+    source_digest = provenance["source_attempt_sha256"]
+    summary = {
+        "phase": "resume", "passed": False, "source": provenance,
+        "attempt_id": spec.attempt_id, "config_sha256": spec.config.config_sha256,
+        "runtime_id": spec.config.recipe.runtime_id,
+        "preflight_report": "reports/resume-preflight.json", "train_report": "reports/resume-train.json",
+        "scope": "Resume evidence only. It doesn't compare with the uninterrupted run or claim numerical equivalence.",
+    }
+    preflight = phase_preflight(
+        layout, python, timeout, folder=layout.resume_folder, report_name="resume-preflight")
+    if not preflight["passed"]:
+        summary["failure"] = preflight["failure"]
+        write_json_new(layout.report("resume"), summary)
+        return summary
+    worker_runtime = RuntimeFingerprint.model_validate(preflight["runtime"])
+    if not can_resume(spec.start_checkpoint, spec.config, worker_runtime):
+        summary["failure"] = {
+            "code": "checkpoint_incompatible",
+            "message": "This worker's runtime can't resume from the checkpoint. Nothing was trained.",
+            "retryable": True,
+        }
+        write_json_new(layout.report("resume"), summary)
+        return summary
+    trained = phase_train(
+        layout, python, timeout, folder=layout.resume_folder, report_name="resume-train",
+        preflight_report="resume-preflight",
+    )
+    unchanged = attempt_sha256(layout.folder) == source_digest
+    summary.update({
+        "passed": trained["passed"] and unchanged,
+        "resumed": {
+            "start_step": step, "target_steps": spec.config.settings.max_steps,
+            "steps": [point["step"] for point in trained.get("train", {}).get("losses", ())],
+        },
+        "source_attempt_unchanged": unchanged,
+    })
+    if not unchanged:
+        summary["failure"] = {
+            "code": "source_attempt_changed",
+            "message": "The source attempt changed while the resume ran.", "retryable": False,
+        }
+    write_json_new(layout.report("resume"), summary)
+    return summary
 
 
 def phase_verify(layout: Layout, python: Path, timeout: float) -> dict:
@@ -976,13 +1166,14 @@ def phase_compare(layout: Layout, python: Path, timeout: float, max_new_tokens: 
 def phase_report(layout: Layout) -> dict:
     """One summary of the phases that have run. Each section comes from that phase's own report."""
     summary = {"plan": read_json(layout.plan, "The plan"), "assets": read_json(layout.assets, "The asset record")}
-    for phase in ("preflight", "train", "verify", "compare"):
+    for phase in ("preflight", "train", "resume", "verify", "compare"):
         path = layout.report(phase)
         summary[phase] = json.loads(path.read_bytes()) if path.exists() else "not run"
     train, verify = summary["train"], summary["verify"]
     summary["headline"] = {
         "train": train["train"] if isinstance(train, dict) else "not run",
         "eval": train["eval"] if isinstance(train, dict) else "not run",
+        "checkpoint_resume": summary["resume"] if isinstance(summary["resume"], dict) else "not run",
         "adapter_reload": (
             {k: verify[k] for k in ("passed", "method", "prompt_sha256", "output_sha256", "adapter_files_unchanged")}
             if isinstance(verify, dict) else "not run"),
@@ -999,7 +1190,7 @@ def phase_report(layout: Layout) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=(
-        "stage-assets", "prepare", "preflight", "train", "verify", "compare", "report"))
+        "stage-assets", "prepare", "preflight", "train", "resume", "verify", "compare", "report"))
     parser.add_argument("--scratch", type=Path, required=True, help="absolute path of a new, private scratch folder")
     parser.add_argument("--assets", type=Path, help="stage-assets: local folder with the pinned model files")
     parser.add_argument("--weights-sha256", help="stage-assets: expected SHA-256 of model.safetensors")
@@ -1011,6 +1202,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-seq-length", type=int)
     parser.add_argument("--max-new-tokens", type=int, default=EVAL_MAX_NEW_TOKENS,
                         help="compare: deterministic reply limit for each held-out case")
+    parser.add_argument("--checkpoint-step", type=int, default=RESUME_STEP,
+                        help="resume: checkpoint step from the original 12-step plan")
     args = parser.parse_args(argv)
     layout = Layout(require_absolute_scratch(args.scratch))
     if args.command == "stage-assets":
@@ -1027,6 +1220,8 @@ def main(argv: list[str] | None = None) -> int:
             raise TrialError(f"{args.python} isn't a Python. Run `uv sync --locked` in runtimes/unsloth, or pass --python.")
         if args.command == "compare":
             result = phase_compare(layout, args.python, args.timeout, args.max_new_tokens)
+        elif args.command == "resume":
+            result = phase_resume(layout, args.python, args.timeout, args.checkpoint_step)
         else:
             result = {"preflight": phase_preflight, "train": phase_train, "verify": phase_verify}[args.command](
                 layout, args.python, args.timeout)
