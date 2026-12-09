@@ -1,7 +1,8 @@
 """Opt-in Gemma 3 1B text-only trial harness (ModelForge #28).
 
 This drives the runtime's real `sft_stage.py` stages (preflight, train, verify) one at a time,
-so each phase has its own report. It changes no recipe, stage, or shared module. The trial
+and the real `eval_stage.py` for the scored base/adapter comparison, so each phase has its own
+report. It changes no recipe, stage, or shared module. The trial
 recipe is the unverified candidate in `recipe_candidates/`, completed with trial settings and
 written only into the scratch folder. `recipes/` is never touched, so the catalog is unchanged.
 
@@ -9,13 +10,14 @@ Nothing here reaches the network. Every phase sets HF_HUB_OFFLINE=1 and points t
 cache at SCRATCH/hf, which `stage-assets` fills from a local, pinned copy of the model files.
 
 Run from runtimes/unsloth. `stage-assets`, `prepare` and `report` need only the controller
-environment. `preflight`, `train` and `verify` need the locked runtime's Python and a GPU:
+environment. `preflight`, `train`, `verify` and `compare` need the locked runtime's Python and a GPU:
 
     python gemma3_trial.py stage-assets --scratch S --assets DIR [--weights-sha256 HEX]
     python gemma3_trial.py prepare      --scratch S
     python gemma3_trial.py preflight    --scratch S --python .venv/bin/python
     python gemma3_trial.py train        --scratch S --python .venv/bin/python
     python gemma3_trial.py verify       --scratch S --python .venv/bin/python   # fresh-process reload
+    python gemma3_trial.py compare      --scratch S --python .venv/bin/python   # scored held-out base vs adapter
     python gemma3_trial.py report       --scratch S
 
 Every output is written to a new file. A phase never overwrites an earlier report.
@@ -23,6 +25,7 @@ Every output is written to a new file. A phase never overwrites an earlier repor
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -38,9 +41,23 @@ from pathlib import Path
 
 from modelforge.checkpoint_store import checkpoint_id
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
+from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
+from modelforge.evaluation_contracts import (
+    SCORER_VERSION,
+    EvalAdapterModel,
+    EvalAdapterTarget,
+    EvalBaseModel,
+    EvalBaseTarget,
+    EvalMetrics,
+    EvalProtocol,
+    EvalReport,
+    EvalRequest,
+    ResolvedEvalConfig,
+)
 from modelforge.local_attempt_host import input_files, worker_environment
 from modelforge.process_lock import gpu_lock_path, try_lock
 from modelforge.training_contracts import (
+    ArtifactFile,
     CheckpointManifest,
     DatasetVersionRef,
     ModelArtifactManifest,
@@ -56,6 +73,8 @@ from modelforge.training_contracts import (
 from modelforge.worker_protocol import (
     CHECKPOINTS,
     CONFIG,
+    EVAL_ADAPTER,
+    EVAL_OUTPUT,
     INPUTS,
     MODEL,
     MODEL_MANIFEST,
@@ -66,6 +85,9 @@ from modelforge.worker_protocol import (
     STAGE_MESSAGE,
     AttemptSpec,
     CheckpointWritten,
+    EvalAttemptSpec,
+    EvalRawCase,
+    EvaluationDone,
     LogLine,
     MetricPoint,
     PreflightOutcome,
@@ -83,6 +105,7 @@ HERE = Path(__file__).resolve().parent
 CANDIDATE = HERE / "recipe_candidates" / "gemma-3-1b-it-4bit.json"
 FIXTURES = HERE / "fixtures"
 STAGE_FILE = HERE / "sft_stage.py"
+EVAL_STAGE_FILE = HERE / "eval_stage.py"
 LOCK_FILE = HERE / "uv.lock"
 
 # Raw SHA-256 of the archived tokenizer files at the candidate revision. The same pins are used by
@@ -115,6 +138,12 @@ TRIAL_RECIPE_FIELDS = {
 }
 CREATED_AT = "2026-12-08T00:00:00+00:00"
 SMI_SECONDS = 1.0
+# A new scratch folder keeps every phase's outputs immutable, so changing these means a new trial.
+EVAL_SUITE_ID = "ds_gemma3_heldout_text"
+EVAL_SUITE_VERSION = "dsv_gemma3_heldout_text_1"
+EVAL_MAX_NEW_TOKENS = 64
+EVAL_BASE_RUN_ID = "gemma3-trial-eval-base"
+EVAL_ADAPTER_RUN_ID = "gemma3-trial-eval-adapter"
 
 
 class TrialError(SystemExit):
@@ -144,10 +173,14 @@ class Layout:
         self.plan = self.scratch / "plan.json"
         self.reports = self.scratch / "reports"
         self.folder = self.scratch / "attempts" / ATTEMPT_ID
+        self.evals = self.scratch / "evals"
         self.cache = self.scratch / "cache"
 
     def report(self, phase: str) -> Path:
         return self.reports / f"{phase}.json"
+
+    def eval_folder(self, target: str) -> Path:
+        return self.evals / target
 
 
 def _candidate() -> dict:
@@ -268,20 +301,54 @@ def text_only_rows(name: str) -> list[ConversationRow]:
     return rows
 
 
-def build_dataset(layout: Layout, name: str) -> tuple[DatasetVersionRef, ArtifactRef]:
-    rows = text_only_rows(name)
-    if not rows:
-        raise TrialError(f"No text-only {name} rows in the fixtures.")
+def held_out_text_rows() -> tuple[ConversationRow, ...]:
+    """Load the dedicated tool-free synthetic suite; never substitute tuning data."""
+    eligible = tuple(ConversationRow.model_validate_json(line) for line in
+                     (FIXTURES / "gemma3-held-out-text.rows.jsonl").read_text(encoding="utf-8").splitlines())
+    cases = [case_from_row(row) for row in eligible]
+    if not cases or any(case.kind != "text" or row.tools or any(
+        msg.role not in ("system", "user", "assistant") or getattr(msg, "tool_calls", ())
+        for msg in row.messages
+    ) for row, case in zip(eligible, cases, strict=True)):
+        raise TrialError("The held-out Gemma fixture must contain only tool-free text cases.")
+    if len({row.row_id for row in eligible}) != len(eligible):
+        raise TrialError("The held-out test fixture repeats a row ID. No rows were selected.")
+    prior = [ConversationRow.model_validate_json(line)
+             for name in ("train", "validation")
+             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    if overlap := count_overlap([case_from_row(row) for row in eligible], prior):
+        raise TrialError(
+            f"{overlap} held-out plain-text row(s) overlap the training or validation data. "
+            "No rows were selected."
+        )
+    return tuple(sorted(eligible, key=lambda row: row.row_id))
+
+
+def _dataset_payload(
+    rows: list[ConversationRow] | tuple[ConversationRow, ...], *, dataset_id: str, version_id: str, name: str,
+    source_id: str, filename: str,
+) -> tuple[bytes, bytes, DatasetManifest]:
     shard = ("\n".join(row.model_dump_json() for row in rows) + "\n").encode("utf-8")
     manifest = DatasetManifest.model_validate_json(json.dumps({
-        "schema_version": 1, "dataset_id": f"ds_gemma3_trial_{name}", "version_id": f"dsv_gemma3_trial_{name}_1",
-        "version_number": 1, "name": f"Gemma 3 trial {name} (synthetic, text only)", "created_at": CREATED_AT,
-        "sources": [{"source_id": f"{name}-source", "filename": f"gemma3-{name}.rows.jsonl", "format": "messages_jsonl",
+        "schema_version": 1, "dataset_id": dataset_id, "version_id": version_id,
+        "version_number": 1, "name": name, "created_at": CREATED_AT,
+        "sources": [{"source_id": source_id, "filename": filename, "format": "messages_jsonl",
                      "artifact": ArtifactRef.from_bytes(shard).model_dump()}],
         "shards": [{"artifact": ArtifactRef.from_bytes(shard).model_dump(), "row_count": len(rows)}],
         "validation": {"total_rows": len(rows), "accepted_rows": len(rows), "rejected_rows": 0},
     }))
-    raw = (manifest.model_dump_json(indent=2) + "\n").encode("utf-8")
+    return shard, (manifest.model_dump_json(indent=2) + "\n").encode("utf-8"), manifest
+
+
+def build_dataset(layout: Layout, name: str) -> tuple[DatasetVersionRef, ArtifactRef]:
+    rows = text_only_rows(name)
+    if not rows:
+        raise TrialError(f"No text-only {name} rows in the fixtures.")
+    shard, raw, manifest = _dataset_payload(
+        rows, dataset_id=f"ds_gemma3_trial_{name}", version_id=f"dsv_gemma3_trial_{name}_1",
+        name=f"Gemma 3 trial {name} (synthetic, text only)", source_id=f"{name}-source",
+        filename=f"gemma3-{name}.rows.jsonl",
+    )
     folder = layout.datasets / name
     folder.mkdir(mode=0o700, parents=True)
     (folder / "shard.jsonl").write_bytes(shard)
@@ -289,6 +356,31 @@ def build_dataset(layout: Layout, name: str) -> tuple[DatasetVersionRef, Artifac
     ref = DatasetVersionRef(dataset_id=manifest.dataset_id, version_id=manifest.version_id,
                             manifest=ArtifactRef.from_bytes(raw))
     return ref, ArtifactRef.from_bytes(shard)
+
+
+def held_out_suite(layout: Layout) -> tuple[DatasetVersionRef, bytes, bytes]:
+    """Pin the eight held-out text cases once per scratch folder, without replacing existing bytes."""
+    rows = held_out_text_rows()
+    shard, raw, manifest = _dataset_payload(
+        rows, dataset_id=EVAL_SUITE_ID, version_id=EVAL_SUITE_VERSION,
+        name="Gemma 3 held-out text answers (synthetic)", source_id="gemma-heldout",
+        filename="gemma3-held-out-text.rows.jsonl",
+    )
+    folder = layout.datasets / "held-out"
+    if os.path.lexists(folder):
+        try:
+            existing = ((folder / "shard.jsonl").read_bytes(), (folder / "manifest.json").read_bytes())
+        except OSError:
+            raise TrialError("The held-out evaluation dataset is incomplete. Choose a new scratch folder.") from None
+        if existing != (shard, raw):
+            raise TrialError("The held-out evaluation dataset in this scratch folder doesn't match the fixture.")
+    else:
+        folder.mkdir(mode=0o700, parents=True)
+        write_new(folder / "shard.jsonl", shard)
+        write_new(folder / "manifest.json", raw)
+    ref = DatasetVersionRef(dataset_id=manifest.dataset_id, version_id=manifest.version_id,
+                            manifest=ArtifactRef.from_bytes(raw))
+    return ref, shard, raw
 
 
 def request_settings(max_steps: int | None, batch_size: int | None, max_seq_length: int | None) -> dict:
@@ -438,21 +530,25 @@ class VramSampler:
         }
 
 
-def run_stage(layout: Layout, python: Path, name: str, timeout: float) -> dict:
-    """Run `python -P sft_stage.py NAME FOLDER` under the GPU lock and return what it sent.
+def run_stage(
+    layout: Layout, python: Path, name: str, timeout: float, *, folder: Path | None = None,
+    stage_file: Path = STAGE_FILE,
+) -> dict:
+    """Run `python -P STAGE NAME FOLDER` under the GPU lock and return what it sent.
 
     Messages come from the same pipe the supervisor uses. A stage that fails sends StageFailed.
     """
+    folder = layout.folder if folder is None else folder
     if (gpu := try_lock(gpu_lock_path())) is None:
         raise TrialError("The GPU lock is held by another job. Nothing was started.")
     receive, send = os.pipe()
     environment = {**stage_environment(layout), STAGE_CHANNEL: str(send)}
-    log = os.open(layout.folder / f"{name}.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    log = os.open(folder / f"{name}.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     started = time.monotonic()
     try:
         process = subprocess.Popen(
-            [str(python), "-P", str(STAGE_FILE), name, str(layout.folder)], stdin=subprocess.DEVNULL,
-            stdout=log, stderr=subprocess.STDOUT, env=environment, cwd=layout.folder, pass_fds=(send, gpu),
+            [str(python), "-P", str(stage_file), name, str(folder)], stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT, env=environment, cwd=folder, pass_fds=(send, gpu),
         )
     finally:
         os.close(send)
@@ -667,10 +763,220 @@ def phase_verify(layout: Layout, python: Path, timeout: float) -> dict:
     return report
 
 
+# ==================== compare: scored held-out base and adapter evaluations ====================
+
+
+def _comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
+    """Check the verified adapter, pin the suite, and build one evaluation spec per target."""
+    trained = read_json(layout.report("train"), "The train report")
+    verified = read_json(layout.report("verify"), "The verify report")
+    if not trained.get("passed") or not verified.get("passed"):
+        raise TrialError("Training or verification didn't pass, so nothing was evaluated. See the earlier reports.")
+    if verified.get("manifest") != f"{OUTBOX}/{MODEL_MANIFEST}":
+        raise TrialError("The verify report has no published adapter manifest. Run verify again.")
+    try:
+        manifest_raw = (layout.folder / OUTBOX / MODEL_MANIFEST).read_bytes()
+        config = ResolvedSftConfig.model_validate_json((layout.folder / CONFIG).read_bytes())
+        runtime = RuntimeFingerprint.model_validate_json((layout.folder / RUNTIME).read_bytes())
+        manifest = ModelArtifactManifest.model_validate_json(manifest_raw)
+    except (OSError, ValueError):
+        raise TrialError("The saved adapter manifest, config, or runtime is missing or unreadable. Run verify again.") from None
+    if (manifest.run_id, manifest.attempt_id) != (RUN_ID, ATTEMPT_ID):
+        raise TrialError("The saved adapter manifest belongs to another run. Nothing was evaluated.")
+    if manifest.resolved_config != config or manifest.runtime != runtime:
+        raise TrialError("The saved adapter manifest doesn't match the saved config and runtime. Nothing was evaluated.")
+    if config.precision is None:
+        raise TrialError("The saved config has no resolved precision. Run verify again.")
+    measured = measure_files(layout.folder, f"{OUTBOX}/{MODEL}")
+    if measured != manifest.files:
+        raise TrialError("The adapter files don't match the verified manifest. Nothing was evaluated.")
+    if trained.get("model_files") != {f.path: f.artifact.sha256 for f in manifest.files}:
+        raise TrialError("The train report's adapter files don't match the verified manifest. Nothing was evaluated.")
+
+    rows = held_out_text_rows()
+    suite_ref, suite_shard, suite_manifest = held_out_suite(layout)
+    cases = [case_from_row(row) for row in rows]
+    prior = [ConversationRow.model_validate_json(line)
+             for name in ("train", "validation")
+             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    overlap = count_overlap(cases, prior)
+    if overlap:
+        raise TrialError(f"{overlap} held-out case(s) overlap the training or validation data. Nothing was evaluated.")
+
+    recipe = config.recipe
+    protocol = EvalProtocol(
+        suite=suite_ref, recipe=recipe.ref, base_model=recipe.base_model,
+        tokenizer_revision=recipe.tokenizer_revision, chat_template_sha256=recipe.chat_template_sha256,
+        chat_template_kwargs=recipe.chat_template_kwargs,
+        quantization=config.settings.quantization, precision=config.precision,
+        max_seq_length=recipe.max_seq_length_limit, max_new_tokens=max_new_tokens,
+        scorer_version=SCORER_VERSION, runtime_id=recipe.runtime_id,
+    )
+    suite_files = input_files("suite", [ArtifactRef.from_bytes(suite_shard)])
+    adapter_files = tuple(ArtifactFile(path=f"{EVAL_ADAPTER}/{file.path}", artifact=file.artifact)
+                          for file in manifest.files)
+    base_model = EvalBaseModel.from_recipe(recipe)
+    adapter_model = EvalAdapterModel.from_manifest(manifest_raw)
+    base_request = EvalRequest(
+        kind="eval", suite=suite_ref, target=EvalBaseTarget(kind="base", recipe=recipe.ref),
+        max_new_tokens=max_new_tokens, output_label="gemma3 held-out base",
+    )
+    adapter_request = EvalRequest(
+        kind="eval", suite=suite_ref, target=EvalAdapterTarget(kind="adapter", run_id=manifest.run_id),
+        max_new_tokens=max_new_tokens, output_label="gemma3 held-out adapter",
+    )
+    common = {
+        "recipe": recipe, "quantization": config.settings.quantization, "precision": config.precision,
+        "case_count": len(rows),
+    }
+    base_spec = EvalAttemptSpec(
+        schema_version=1, run_id=EVAL_BASE_RUN_ID, attempt_id=EVAL_BASE_RUN_ID, fence=EVAL_BASE_RUN_ID,
+        config=ResolvedEvalConfig(request=base_request, model=base_model, overlap=None,
+                                  scorer_version=SCORER_VERSION, **common),
+        suite=suite_files,
+    )
+    adapter_spec = EvalAttemptSpec(
+        schema_version=1, run_id=EVAL_ADAPTER_RUN_ID, attempt_id=EVAL_ADAPTER_RUN_ID, fence=EVAL_ADAPTER_RUN_ID,
+        config=ResolvedEvalConfig(request=adapter_request, model=adapter_model, overlap=overlap,
+                                  scorer_version=SCORER_VERSION, **common),
+        suite=suite_files, adapter_files=adapter_files,
+    )
+    return {
+        "rows": rows, "suite": suite_ref, "suite_shard": suite_shard, "suite_manifest": suite_manifest,
+        "config": config, "runtime": runtime, "protocol": protocol, "manifest": manifest,
+        "manifest_raw": manifest_raw, "adapter_files": measured,
+        "base_spec": base_spec, "adapter_spec": adapter_spec, "overlap": overlap,
+    }
+
+
+def _prepare_eval_attempt(
+    layout: Layout, folder: Path, spec: EvalAttemptSpec, suite_shard: bytes,
+    protocol: EvalProtocol, runtime: RuntimeFingerprint,
+) -> None:
+    folder.mkdir(mode=0o700, parents=True)
+    (folder / OUTBOX).mkdir(mode=0o700)
+    for file in spec.suite:
+        copy_new(io.BytesIO(suite_shard), folder / file.path)
+    for file in spec.adapter_files:
+        relative = file.path.removeprefix(f"{EVAL_ADAPTER}/")
+        with open_worker_file(layout.folder, f"{OUTBOX}/{MODEL}/{relative}") as stream:
+            copy_new(stream, folder / EVAL_ADAPTER / relative)
+    measured = {file.path: file.artifact for file in measure_files(folder, INPUTS)}
+    for file in (*spec.suite, *spec.adapter_files):
+        if measured.get(file.path.removeprefix(f"{INPUTS}/")) != file.artifact:
+            raise TrialError("An evaluation input changed while it was copied. Nothing was evaluated.")
+    write_new(folder / CONFIG, protocol.model_dump_json().encode("utf-8"))
+    write_new(folder / RUNTIME, runtime.model_dump_json().encode("utf-8"))
+    write_new(folder / SPEC, spec.encode())
+
+
+def _run_evaluation(
+    layout: Layout, folder: Path, spec: EvalAttemptSpec, python: Path, timeout: float,
+    materials: Mapping,
+) -> EvalReport:
+    """Run the unchanged evaluation stage, then apply the shared strict scorer to its raw output."""
+    result = run_stage(layout, python, "evaluate", timeout, folder=folder, stage_file=EVAL_STAGE_FILE)
+    failure, done = failure_of(result), only(result, EvaluationDone)
+    if failure is not None or done is None:
+        code = failure["code"] if failure else "missing_result"
+        raise TrialError(f"The {spec.config.model.kind} evaluation didn't finish ({code}). See evals/{folder.name}/evaluate.log.")
+    if done.output.path != EVAL_OUTPUT:
+        raise TrialError("The evaluation stage wrote an unexpected output file. Nothing was scored.")
+    try:
+        with open_worker_file(folder, f"{OUTBOX}/{EVAL_OUTPUT}") as stream:
+            raw = stream.read()
+        if ArtifactRef.from_bytes(raw) != done.output.artifact:
+            raise ValueError
+        raw_cases = [EvalRawCase.model_validate_json(line) for line in raw.splitlines()]
+    except (OSError, ValueError):
+        raise TrialError("The evaluation output is missing or damaged. Nothing was scored.") from None
+    rows, protocol = materials["rows"], materials["protocol"]
+    if len(raw_cases) != len(rows):
+        raise TrialError("The evaluation output doesn't cover every held-out case. Nothing was scored.")
+    results = []
+    for row, raw_case in zip(rows, raw_cases, strict=True):
+        if raw_case.row_id != row.row_id:
+            raise TrialError("The evaluation output is out of the pinned suite order. Nothing was scored.")
+        if (raw_case.prompt_tokens + protocol.max_new_tokens > protocol.max_seq_length
+                or raw_case.output_tokens > protocol.max_new_tokens
+                or (raw_case.finish == "length" and raw_case.output_tokens != protocol.max_new_tokens)):
+            raise TrialError("The evaluation output's token counts don't match the pinned limits. Nothing was scored.")
+        try:
+            case = case_from_row(row)
+            results.append(score_case(
+                case, chat_template_sha256=protocol.chat_template_sha256,
+                scorer_version=protocol.scorer_version, **raw_case.model_dump(exclude={"row_id"}),
+            ))
+        except ValueError:
+            raise TrialError("The evaluation output can't be scored with this recipe. Nothing was scored.") from None
+    saved = tuple(results)
+    report = EvalReport(
+        schema_version=protocol.scorer_version, kind="eval_report", run_id=spec.run_id,
+        attempt_id=spec.attempt_id, request=spec.config.request, protocol=protocol,
+        protocol_sha256=protocol.fingerprint(), model=spec.config.model, runtime=materials["runtime"],
+        results=saved, metrics=EvalMetrics.from_results(saved), overlap=spec.config.overlap,
+    )
+    try:
+        validate_report_suite(report, materials["suite_manifest"], rows)
+    except ValueError as error:
+        raise TrialError(f"The evaluation report doesn't match the pinned suite: {error}") from None
+    return report
+
+
+def phase_compare(layout: Layout, python: Path, timeout: float, max_new_tokens: int) -> dict:
+    """Reload the exact base alone and then with the adapter, score both, and compare them."""
+    if not 1 <= max_new_tokens <= 2048:
+        raise TrialError("--max-new-tokens must be between 1 and 2048.")
+    for name in ("eval-base", "eval-adapter", "compare"):
+        if os.path.lexists(layout.report(name)):
+            raise TrialError(f"{name}.json already exists. Choose a new scratch folder instead of overwriting it.")
+    for target in ("base", "adapter"):
+        if os.path.lexists(layout.eval_folder(target)):
+            raise TrialError(f"The {target} evaluation folder already exists. Choose a new scratch folder.")
+
+    materials = _comparison_materials(layout, max_new_tokens)
+    before = materials["adapter_files"]
+    base_folder, adapter_folder = layout.eval_folder("base"), layout.eval_folder("adapter")
+    _prepare_eval_attempt(layout, base_folder, materials["base_spec"], materials["suite_shard"],
+                          materials["protocol"], materials["runtime"])
+    base = _run_evaluation(layout, base_folder, materials["base_spec"], python, timeout, materials)
+    write_json_new(layout.report("eval-base"), json.loads(base.model_dump_json()))
+
+    _prepare_eval_attempt(layout, adapter_folder, materials["adapter_spec"], materials["suite_shard"],
+                          materials["protocol"], materials["runtime"])
+    adapter = _run_evaluation(layout, adapter_folder, materials["adapter_spec"], python, timeout, materials)
+    after = measure_files(layout.folder, f"{OUTBOX}/{MODEL}")
+    if after != before:
+        raise TrialError("The adapter files changed during evaluation. Nothing was published.")
+    write_json_new(layout.report("eval-adapter"), json.loads(adapter.model_dump_json()))
+
+    comparison = compare_reports(base, adapter)
+    if not comparison.comparable:
+        raise TrialError("The base and adapter reports can't be compared: " + "; ".join(comparison.reasons))
+    protocol = materials["protocol"]
+    summary = {
+        "phase": "compare", "passed": True,
+        "suite": materials["suite"].model_dump(mode="json"),
+        "held_out_rows": len(materials["rows"]),
+        "protocol_sha256": protocol.fingerprint(),
+        "decoding": protocol.decoding, "max_new_tokens": protocol.max_new_tokens,
+        "base": {"report": "reports/eval-base.json", "model": base.model.model_dump(mode="json"),
+                 "metrics": base.metrics.model_dump(mode="json")},
+        "adapter": {"report": "reports/eval-adapter.json", "model": adapter.model.model_dump(mode="json"),
+                    "metrics": adapter.metrics.model_dump(mode="json"),
+                    "manifest": ArtifactRef.from_bytes(materials["manifest_raw"]).model_dump(mode="json"),
+                    "files": {f.path: f.artifact.sha256 for f in before}},
+        "adapter_files_unchanged": True,
+        "comparison": comparison.model_dump(mode="json"),
+    }
+    write_json_new(layout.report("compare"), summary)
+    return summary
+
+
 def phase_report(layout: Layout) -> dict:
     """One summary of the phases that have run. Each section comes from that phase's own report."""
     summary = {"plan": read_json(layout.plan, "The plan"), "assets": read_json(layout.assets, "The asset record")}
-    for phase in ("preflight", "train", "verify"):
+    for phase in ("preflight", "train", "verify", "compare"):
         path = layout.report(phase)
         summary[phase] = json.loads(path.read_bytes()) if path.exists() else "not run"
     train, verify = summary["train"], summary["verify"]
@@ -680,18 +986,20 @@ def phase_report(layout: Layout) -> dict:
         "adapter_reload": (
             {k: verify[k] for k in ("passed", "method", "prompt_sha256", "output_sha256", "adapter_files_unchanged")}
             if isinstance(verify, dict) else "not run"),
+        "held_out_comparison": summary["compare"] if isinstance(summary["compare"], dict) else "not run",
         "vram_mib": {
             phase: (summary[phase]["vram"].get("gpu_peak_growth_mib"), summary[phase]["vram"].get("torch_peak_reserved_mib"))
             if isinstance(summary[phase], dict) else "not run" for phase in ("preflight", "train", "verify")
         },
-        "vram_note": "Each pair is (GPU-wide growth over baseline from nvidia-smi, torch peak reserved). Verify has no torch figure.",
+        "vram_note": "Each pair is (GPU-wide growth over baseline from nvidia-smi, torch peak reserved). Verify and compare have no torch figure.",
     }
     return summary
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("stage-assets", "prepare", "preflight", "train", "verify", "report"))
+    parser.add_argument("command", choices=(
+        "stage-assets", "prepare", "preflight", "train", "verify", "compare", "report"))
     parser.add_argument("--scratch", type=Path, required=True, help="absolute path of a new, private scratch folder")
     parser.add_argument("--assets", type=Path, help="stage-assets: local folder with the pinned model files")
     parser.add_argument("--weights-sha256", help="stage-assets: expected SHA-256 of model.safetensors")
@@ -701,6 +1009,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--max-seq-length", type=int)
+    parser.add_argument("--max-new-tokens", type=int, default=EVAL_MAX_NEW_TOKENS,
+                        help="compare: deterministic reply limit for each held-out case")
     args = parser.parse_args(argv)
     layout = Layout(require_absolute_scratch(args.scratch))
     if args.command == "stage-assets":
@@ -715,8 +1025,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not args.python.is_file():
             raise TrialError(f"{args.python} isn't a Python. Run `uv sync --locked` in runtimes/unsloth, or pass --python.")
-        result = {"preflight": phase_preflight, "train": phase_train, "verify": phase_verify}[args.command](
-            layout, args.python, args.timeout)
+        if args.command == "compare":
+            result = phase_compare(layout, args.python, args.timeout, args.max_new_tokens)
+        else:
+            result = {"preflight": phase_preflight, "train": phase_train, "verify": phase_verify}[args.command](
+                layout, args.python, args.timeout)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("passed", True) is not False else 1
 
