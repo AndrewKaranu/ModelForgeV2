@@ -306,6 +306,8 @@ class SendContractResponseTests(TestCase):
             "array operation": encode(good | {"operation": []}),
             "missing field": encode({k: v for k, v in good.items() if k != "fence"}),
             "extra field": encode(good | {"destination": "/tmp/elsewhere"}),
+            "boolean version": encode(good | {"version": True}),
+            "float version": encode(good | {"version": 1.0}),
             "boolean size": encode(good | {"size_bytes": True}),
             "wrong digest shape": encode(good | {"sha256": "A" * 64}),
             "input missing path": encode({

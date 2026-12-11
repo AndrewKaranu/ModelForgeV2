@@ -191,7 +191,11 @@ def build_request(
 
 
 def validate_response(request: bytes | bytearray, response: bytes | bytearray) -> dict[str, object]:
-    """Check a response against the request frame that produced it."""
+    """Check the single response from the same exchange as this request.
+
+    Input paths are authorized against the manifest by the receiver. A response
+    intentionally does not echo the path and cannot be matched across exchanges.
+    """
     request_fields = _decode(request)
     operation = request_fields.get("operation")
     if type(operation) is not str or operation not in _OPERATIONS:
@@ -208,6 +212,6 @@ def validate_response(request: bytes | bytearray, response: bytes | bytearray) -
         )
     except (KeyError, TypeError, ValueError):
         raise SshProtocolError("Worker preparation request has an invalid envelope") from None
-    if expected.fields() != request_fields:
+    if type(request_fields.get("version")) is not int or expected.fields() != request_fields:
         raise SshProtocolError("Worker preparation request has an invalid envelope")
     return expected.validate_response(response)
