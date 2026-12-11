@@ -24,7 +24,8 @@ from modelforge.dataset_contracts import ArtifactRef
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import try_lock
 from modelforge.ssh_agent import _MAX_SPEC_BYTES, serve_request
-from modelforge.ssh_worker import SshUnavailable, SshWorkerConfig, SshWorkerTransport
+from modelforge.ssh_preparation_client import SshPreparationClient
+from modelforge.ssh_worker import SshUnavailable, SshWorkerConfig, SshWorkerTransport, _exchange
 from modelforge.training_contracts import ArtifactFile, DatasetVersionRef, ModelRecipe, SftRequest, resolve_sft_request
 from modelforge.worker_protocol import ATTEMPT_LOCK, SPEC, STARTED, STOP, SUPERVISOR_LOCK, AttemptSpec
 
@@ -36,6 +37,33 @@ STOP_REQUEST = REQUEST | {"operation": "request_stop"}
 HANDSHAKE = {"version": 1, "operation": "handshake", "host_id": HOST_ID}
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE_FILE = ROOT / "runtimes/unsloth/recipes/llama-3.2-1b-instruct-qlora.json"
+UPLOAD_ATTEMPT = "attempt-upload"
+UPLOAD_FENCE = "fence-upload"
+TRAIN_PATH = "inputs/train/0.jsonl"
+VALIDATION_PATH = "inputs/validation/0.jsonl"
+UPLOAD_INPUTS = {TRAIN_PATH: b'{"messages":[]}\n', VALIDATION_PATH: b""}
+
+# Test-only forced-command body. It authorizes exactly one attempt, fence, and spec digest
+# fixed in the wrapper file, never anything the request supplies, and it runs no command.
+UPLOAD_AGENT = """\
+import os
+import sys
+from pathlib import Path
+
+from modelforge.ssh_agent import serve_request
+
+host_id, scratch_root, attempt_id, fence, digest = sys.argv[1:6]
+if os.environ.get("SSH_ORIGINAL_COMMAND") != "modelforge-agent":
+    raise SystemExit(1)
+
+def authorize(candidate_attempt, candidate_fence):
+    return digest if (candidate_attempt, candidate_fence) == (attempt_id, fence) else None
+
+raise SystemExit(serve_request(
+    sys.stdin.fileno(), sys.stdout.buffer, host_id=host_id,
+    scratch_root=Path(scratch_root), authorize=authorize,
+))
+"""
 
 
 def encoded(request):
@@ -352,7 +380,13 @@ class SshAgentTests(ScratchCase):
 
 
 @skipUnless(os.environ.get("MODELFORGE_TEST_LOOPBACK_SSH") == "1", "temporary loopback sshd is opt-in")
-class LoopbackSshAgentTests(ScratchCase):
+class LoopbackSshCase(ScratchCase):
+    """Disposable unprivileged sshd on 127.0.0.1 with fixture-only keys, pins, and config."""
+
+    def agent_command(self):
+        return [sys.executable, "-I", "-m", "modelforge.ssh_agent",
+                "--host-id", HOST_ID, "--scratch-root", str(self.scratch)]
+
     def setUp(self):
         if os.geteuid() == 0:
             self.skipTest("run the disposable sshd as an unprivileged user")
@@ -367,8 +401,7 @@ class LoopbackSshAgentTests(ScratchCase):
         client = self.make_key(keygen, "client")
         self.calls = self.root / "calls"
         wrapper = self.root / "forced-command"
-        command = [sys.executable, "-I", "-m", "modelforge.ssh_agent",
-                   "--host-id", HOST_ID, "--scratch-root", str(self.scratch)]
+        command = self.agent_command()
         wrapper.write_text(f"#!/bin/sh\nprintf 'called\\n' >> {shlex.quote(str(self.calls))}\n"
                            f"exec {shlex.join(command)}\n", encoding="utf-8")
         wrapper.chmod(0o700)
@@ -433,6 +466,9 @@ class LoopbackSshAgentTests(ScratchCase):
     def raw_ssh(self, argv):
         return subprocess.run(argv, input=encoded(STOP_REQUEST), env=self.env, capture_output=True, timeout=8)
 
+
+@skipUnless(os.environ.get("MODELFORGE_TEST_LOOPBACK_SSH") == "1", "temporary loopback sshd is opt-in")
+class LoopbackSshAgentTests(LoopbackSshCase):
     def test_handshake_requires_pinned_host_key_and_configured_agent_id(self):
         wrong_pin = SshWorkerTransport(replace(self.config, known_hosts=self.wrong_pins))
         with self.assertRaises(SshUnavailable):
@@ -514,3 +550,130 @@ class LoopbackSshAgentTests(ScratchCase):
         self.assertEqual(self.marker.stat().st_ino, first.st_ino)
         self.assertEqual(self.marker.stat().st_mtime_ns, first.st_mtime_ns)
         self.assertEqual(self.marker.read_bytes(), b"")
+
+
+@skipUnless(os.environ.get("MODELFORGE_TEST_LOOPBACK_SSH") == "1", "temporary loopback sshd is opt-in")
+class LoopbackSshUploadTests(LoopbackSshCase):
+    """The normal pinned client uploads synthetic bytes to a fixture-authorized attempt."""
+
+    def agent_command(self):
+        recipe = ModelRecipe.model_validate_json(RECIPE_FILE.read_bytes())
+        request = SftRequest(
+            schema_version=1, method="sft_lora", recipe=recipe.ref, acknowledge_unverified_recipe=True,
+            train_dataset=DatasetVersionRef(dataset_id="fake", version_id="train",
+                                            manifest=ArtifactRef.from_bytes(b"train manifest")),
+            validation_dataset=DatasetVersionRef(dataset_id="fake", version_id="validation",
+                                                 manifest=ArtifactRef.from_bytes(b"validation manifest")),
+        )
+        self.upload_spec = AttemptSpec(
+            schema_version=1, run_id="run-upload", attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE,
+            config=resolve_sft_request(request, {recipe.recipe_id: recipe}),
+            train=(ArtifactFile(path=TRAIN_PATH, artifact=ArtifactRef.from_bytes(UPLOAD_INPUTS[TRAIN_PATH])),),
+            validation=(ArtifactFile(
+                path=VALIDATION_PATH, artifact=ArtifactRef.from_bytes(UPLOAD_INPUTS[VALIDATION_PATH]),
+            ),),
+        )
+        self.spec_bytes = self.upload_spec.encode()
+        digest = ArtifactRef.from_bytes(self.spec_bytes).sha256
+        self.published = self.scratch / "attempts" / UPLOAD_ATTEMPT
+        self.draft = self.scratch / "attempts" / f".{UPLOAD_ATTEMPT}.receive"
+        return [sys.executable, "-I", "-c", UPLOAD_AGENT,
+                HOST_ID, str(self.scratch), UPLOAD_ATTEMPT, UPLOAD_FENCE, digest]
+
+    def client(self, config=None):
+        return SshPreparationClient(config or self.config, transport=_exchange)
+
+    def sessions(self):
+        return self.calls.read_text().count("called\n") if self.calls.exists() else 0
+
+    def upload(self, client):
+        client.put_spec(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, spec=self.spec_bytes)
+        for path, content in UPLOAD_INPUTS.items():
+            client.put_input(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, path=path, content=content)
+        client.publish(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE)
+
+    def published_files(self):
+        return {
+            path.relative_to(self.published).as_posix(): path.read_bytes()
+            for path in self.published.rglob("*") if path.is_file()
+        }
+
+    def assert_nothing_received(self):
+        self.assertEqual({path.name for path in (self.scratch / "attempts").iterdir()}, {ATTEMPT_ID})
+
+    def test_pinned_client_uploads_publishes_and_replays_one_authorized_attempt(self):
+        self.upload(self.client())
+        self.assertEqual(self.sessions(), 4)
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(self.published_files(), {SPEC: self.spec_bytes, **UPLOAD_INPUTS})
+        for entry in (self.published, *self.published.rglob("*")):
+            self.assertEqual(entry.stat().st_mode & 0o777, 0o700 if entry.is_dir() else 0o600)
+        # The normal verification path accepts the published attempt only with its fence.
+        verifier = SshWorkerTransport(self.config)
+        self.assertEqual(verifier.probe(UPLOAD_ATTEMPT, fence=UPLOAD_FENCE), "not_started")
+        with self.assertRaises(SshUnavailable):
+            verifier.probe(UPLOAD_ATTEMPT, fence="other-fence")
+        self.assertFalse((self.published / STOP).exists())
+
+        # Every request can be repeated in a fresh session without changing published files.
+        before = {path: path.stat().st_mtime_ns for path in self.published.rglob("*")}
+        self.upload(self.client())
+        self.assertEqual(self.sessions(), 4 + 2 + 4)
+        self.assertEqual(self.published_files(), {SPEC: self.spec_bytes, **UPLOAD_INPUTS})
+        self.assertEqual({path: path.stat().st_mtime_ns for path in self.published.rglob("*")}, before)
+        self.assertFalse(self.draft.exists())
+        # The unrelated fixture attempt is untouched.
+        self.assertFalse(self.marker.exists())
+
+    def test_only_the_exact_attempt_fence_and_spec_digest_are_authorized(self):
+        client = self.client()
+        denied = (
+            lambda: client.put_spec(attempt_id="attempt-other", fence=UPLOAD_FENCE, spec=self.spec_bytes),
+            lambda: client.put_spec(attempt_id=UPLOAD_ATTEMPT, fence="fence-other", spec=self.spec_bytes),
+            lambda: client.put_spec(
+                attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE,
+                spec=self.upload_spec.model_copy(update={"run_id": "other-run"}).encode(),
+            ),
+            lambda: client.put_input(
+                attempt_id="attempt-other", fence=UPLOAD_FENCE, path=TRAIN_PATH, content=UPLOAD_INPUTS[TRAIN_PATH],
+            ),
+            lambda: client.publish(attempt_id=UPLOAD_ATTEMPT, fence="fence-other"),
+        )
+        for call in denied:
+            with self.subTest(call=call), self.assertRaises(SshUnavailable):
+                call()
+        self.assertEqual(self.sessions(), len(denied))
+        self.assert_nothing_received()
+        self.assertFalse(self.draft.exists())
+
+        # Authorization alone is not enough: undeclared bytes and early publication fail.
+        with self.assertRaises(SshUnavailable):
+            client.publish(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE)
+        client.put_spec(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, spec=self.spec_bytes)
+        with self.assertRaises(SshUnavailable):
+            client.put_input(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, path=TRAIN_PATH, content=b"other\n")
+        with self.assertRaises(SshUnavailable):
+            client.put_input(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, path="inputs/extra", content=b"x")
+        with self.assertRaises(SshUnavailable):
+            client.publish(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE)
+        self.assertFalse(self.published.exists())
+
+    def test_upload_requires_the_host_key_pin_and_the_fixed_forced_command(self):
+        wrong_pin = self.client(replace(self.config, known_hosts=self.wrong_pins))
+        with self.assertRaises(SshUnavailable):
+            wrong_pin.put_spec(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, spec=self.spec_bytes)
+        self.assertFalse(self.calls.exists())
+
+        wrong_identity = self.client(replace(self.config, host_id="different"))
+        with self.assertRaises(SshUnavailable):
+            wrong_identity.put_spec(attempt_id=UPLOAD_ATTEMPT, fence=UPLOAD_FENCE, spec=self.spec_bytes)
+        self.assertEqual(self.sessions(), 1)
+
+        # A command supplied with the request is never run: the wrapper only execs its fixed agent,
+        # which refuses anything but the fixed original command.
+        argv = SshWorkerTransport(self.config)._argv()
+        forced = self.raw_ssh([*argv[:-1], "printf unexpected-shell"])
+        self.assertEqual((forced.returncode, forced.stdout), (1, b""), forced.stderr)
+        self.assertEqual(self.sessions(), 2)
+        self.assert_nothing_received()
+        self.assertFalse(self.draft.exists())
