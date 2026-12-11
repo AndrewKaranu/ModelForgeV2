@@ -784,7 +784,8 @@ class ContextGuardTests(Scratch):
             return {
                 "passed": True, "failure": None, "config_sha256": "c" * 64, "precision": "bf16",
                 "elapsed_seconds": 1.0,
-                "train": {"global_steps": 3, "supervised_tokens": 1234, "final_train_loss": 0.1,
+                "train": {"global_steps": 3, "supervised_tokens": sum(r["supervised_tokens"] for r in report["rows"]),
+                          "final_train_loss": 0.1,
                           "all_finite": True},
                 "vram": {"torch_peak_reserved_mib": 3000, "gpu_peak_growth_mib": 3200},
             }
@@ -806,6 +807,17 @@ class ContextGuardTests(Scratch):
         self.assertTrue(self.layout.report("context").exists())
         self.assertFalse(self.layout.report("train").exists())
         self.assertFalse(os.path.lexists(self.layout.folder))
+
+    def test_context_success_requires_steps_finite_loss_matching_tokens_and_memory(self):
+        metrics = {"global_steps": 3, "supervised_tokens": 1196, "all_finite": True}
+        report = {"passed": True, "train": metrics, "vram": {"torch_peak_reserved_mib": 1276}}
+        self.assertIsNone(trial.context_training_failure(report, 1196))
+        for changed in ({"global_steps": 2}, {"all_finite": None}, {"supervised_tokens": 1195}):
+            with self.subTest(changed=changed):
+                self.assertEqual(trial.context_training_failure(
+                    {**report, "train": metrics | changed}, 1196)["code"], "incomplete_context_evidence")
+        self.assertEqual(trial.context_training_failure(
+            {**report, "vram": {}}, 1196)["code"], "incomplete_context_evidence")
 
     def test_context_refuses_a_probe_that_did_not_prove_untruncated_rows(self):
         trial.stage_assets(self.layout, self.assets, None)
