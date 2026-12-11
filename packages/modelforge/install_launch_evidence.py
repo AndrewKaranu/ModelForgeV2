@@ -132,7 +132,7 @@ def _acceptable(info: os.stat_result) -> bool:
 def _read_private(path: Path) -> bytes | None:
     """The bytes of a private, singly linked regular file of ours, or None. A symlink is refused."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError:
         return None
     with os.fdopen(descriptor, "rb") as stream:
@@ -191,7 +191,7 @@ def confirm(records: Path, pins: LaunchPins, *, boot_id: str | None = None) -> C
     if started is None or not _matches(started, pins):
         return unknown
     try:
-        lock = os.open(alive, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        lock = os.open(alive, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError:
         return unknown
     try:

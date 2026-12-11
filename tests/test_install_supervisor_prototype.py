@@ -232,9 +232,14 @@ class EvidenceTests(unittest.TestCase):
         def started_corrupt(): (self.records / f"{JOB}.started").write_bytes(b"started\n")
         def started_missing(): (self.records / f"{JOB}.started").unlink()
         def folder_open(): os.chmod(self.records, 0o755)
+        def replace_with_fifo(kind):
+            path = self.records / f"{JOB}.{kind}"
+            path.unlink()
+            os.mkfifo(path, 0o600)
 
         damage = [truncate, truncated_launch, missing_exit, oversized, group_readable, launch_group_readable, hard_linked,
-                  exit_symlink, lock_replaced, lock_deleted, lock_symlink, started_corrupt, started_missing, folder_open]
+                  exit_symlink, lock_replaced, lock_deleted, lock_symlink, started_corrupt, started_missing, folder_open,
+                  *(lambda kind=kind: replace_with_fifo(kind) for kind in ("started", "exit", "alive"))]
         for break_it in damage:
             with self.subTest(break_it.__name__):
                 os.chmod(self.records, 0o700)
