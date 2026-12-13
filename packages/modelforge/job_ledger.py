@@ -676,13 +676,83 @@ class JobLedger:
                 )
             """).fetchone()[0]
             row = None if busy else db.execute("""
-                SELECT * FROM runs WHERE state = 'queued' AND ((kind = 'sft' AND ?) OR (kind = 'eval' AND ?))
-                ORDER BY created_at, rowid LIMIT 1
+                SELECT runs.* FROM runs JOIN run_attempts AS attempt ON attempt.attempt_id = runs.attempt_id
+                WHERE runs.state = 'queued' AND attempt.worker_id IS NULL
+                    AND ((runs.kind = 'sft' AND ?) OR (runs.kind = 'eval' AND ?))
+                ORDER BY runs.created_at, runs.rowid LIMIT 1
             """, (include_sft, include_eval)).fetchone()
             if row is None:
                 return False
             self._append(db, row, self._transition(row, "validating"))
             return True
+
+    def reserve_queued_worker(self, run_id: str, attempt_id: str, worker_id: str) -> None:
+        """Bind an exact queued attempt before trying its target; the local queue excludes it."""
+        if not worker_id.strip():
+            raise JobError("invalid_request", "A worker assignment needs a worker ID.")
+        with self._write() as db:
+            run = self._row(db, run_id)
+            if run["attempt_id"] != attempt_id or run["state"] != "queued":
+                raise JobError("stale_attempt", "This execution attempt is no longer queued.")
+            if run["kind"] not in ("sft", "eval"):
+                raise JobError("invalid_transition", "Only training and evaluation runs can reserve a worker.")
+            updated = db.execute("""
+                UPDATE run_attempts SET worker_id = ? WHERE attempt_id = ?
+                    AND launched_at IS NULL AND released_at IS NULL
+                    AND (worker_id IS NULL OR worker_id = ?)
+            """, (worker_id, attempt_id, worker_id))
+            if updated.rowcount != 1:
+                raise JobError("stale_attempt", "This execution attempt cannot reserve that worker.")
+
+    def claim_assigned_training(
+        self, run_id: str, attempt_id: str, worker_id: str, *, include_eval: bool = True, include_sft: bool = True,
+    ) -> TrainingAttempt:
+        """Claim one exact queued attempt and save its worker in the same transaction.
+
+        For trusted controller code that already chose the run, attempt and target. There is no
+        moment at which the run is `validating` without its worker, so no unassigned path can start
+        it. Nothing is chosen, searched for or substituted. A refusal changes nothing, and it is
+        never permission to run the attempt anywhere else:
+
+        - `invalid_request`: the worker ID is blank.
+        - `run_not_found`, `stale_attempt`: the run isn't there, or isn't queued on this attempt.
+          That covers a cancelled run, a newer attempt, and a replay of a claim that succeeded.
+          A cancel and a claim are serialized, so whichever commits first wins.
+        - `invalid_transition`: only GPU runs are claimed this way.
+        - `training_unavailable`: the caller doesn't support this kind of run.
+        - `worker_busy`: another attempt is claimed or unreleased. This waits for the same idle
+          worker as `claim_training`, and skips no queue order the caller didn't choose.
+        """
+        if not worker_id.strip():
+            raise JobError("invalid_request", "A worker assignment needs a worker ID.")
+        with self._write() as db:
+            row = self._row(db, run_id)
+            if row["attempt_id"] != attempt_id or row["state"] != "queued":
+                raise JobError("stale_attempt", "This execution attempt is no longer queued.")
+            if row["kind"] not in ("sft", "eval"):
+                raise JobError("invalid_transition", "Only training and evaluation runs can be claimed this way.")
+            if not (include_sft if row["kind"] == "sft" else include_eval):
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+            saved = db.execute("SELECT * FROM run_attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
+            if saved is None or saved["launched_at"] is not None or saved["released_at"] is not None or (
+                saved["worker_id"] is not None and saved["worker_id"] != worker_id
+            ):
+                raise JobError("stale_attempt", "This execution attempt is assigned to another worker.")
+            busy = db.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM run_attempts WHERE launched_at IS NOT NULL AND released_at IS NULL
+                ) OR EXISTS (
+                    SELECT 1 FROM runs WHERE kind IN ('sft', 'eval') AND state IN ('validating', 'running', 'finalizing')
+                )
+            """).fetchone()[0]
+            if busy:
+                raise JobError("worker_busy", "Another training attempt is using the worker.")
+            db.execute("UPDATE run_attempts SET worker_id = ? WHERE attempt_id = ?", (worker_id, attempt_id))
+            self._append(db, row, self._transition(row, "validating"))
+            return TrainingAttempt(
+                run_id=run_id, attempt_id=attempt_id, fence=row["fence"], active=True, launched=False,
+                journal_position=saved["journal_position"], kind=row["kind"], worker_id=worker_id,
+            )
 
     @staticmethod
     def _pinned_config(db: sqlite3.Connection, run_id: str) -> ResolvedSftConfig | None:

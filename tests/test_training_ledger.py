@@ -24,7 +24,7 @@ from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import Attempt, JobError, JobLedger
 from modelforge.local_attempt_host import JournalError, LocalAttemptHost, worker_environment
 from modelforge.process_lock import gpu_lock_path, is_locked, try_lock, wait_for_lock
-from modelforge.run_contracts import PreflightReport, SftJobRequest
+from modelforge.run_contracts import CpuJobRequest, PreflightReport, SftJobRequest
 from modelforge.training_contracts import (
     ArtifactFile,
     CheckpointManifest,
@@ -445,6 +445,124 @@ class JournalTests(TestCase):
         with self.assertRaises(ValueError):
             PreflightOutcome()
         PreflightOutcome(runtime=RUNTIME, precision="bf16")
+
+
+class ClaimAssignedTests(TestCase):
+    """One transaction binds the exact queued attempt to its worker. No validating run lacks the target."""
+
+    def setUp(self):
+        self.store = ArtifactStore(Path(self.enterContext(TemporaryDirectory())))
+        self.ledger = JobLedger(self.store)
+        self.ledger.migrate()
+        self.run = self.ledger.submit(REQUEST, "run", DRAFT)
+
+    def saved(self, run=None):
+        run = run or self.run
+        return self.ledger.get(run.run_id).state, self.ledger._attempt(run.run_id, run.attempt_id)["worker_id"]
+
+    def refused(self, code, *args, **kwargs):
+        before = self.saved()
+        with self.assertRaises(JobError) as refused:
+            self.ledger.claim_assigned_training(*args, **kwargs)
+        self.assertEqual(refused.exception.code, code)
+        self.assertEqual(self.saved(), before)
+
+    def test_it_claims_the_exact_attempt_and_saves_its_worker_together(self):
+        claimed = self.ledger.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(self.saved(), ("validating", "ssh-1"))
+        self.assertEqual((claimed.run_id, claimed.attempt_id, claimed.worker_id), (self.run.run_id, self.run.attempt_id, "ssh-1"))
+        self.assertEqual((claimed.active, claimed.launched, claimed.kind), (True, False, "sft"))
+        (listed,) = JobLedger(self.store).training_attempts()
+        self.assertEqual(listed, claimed)
+        self.assertIsNone(self.ledger.attempt(self.run.run_id, self.run.attempt_id).launched_at)
+        # The returned owner is the current fence, so it can be assigned again but never to another worker.
+        self.ledger.assign_worker(claimed, "ssh-1")
+        with self.assertRaises(JobError):
+            self.ledger.assign_worker(claimed, "ssh-2")
+
+    def test_a_failed_claim_leaves_neither_the_state_nor_the_worker(self):
+        with patch.object(JobLedger, "_append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.ledger.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(self.saved(), ("queued", None))
+
+    def test_it_never_substitutes_an_older_queued_run(self):
+        later = self.ledger.submit(REQUEST, "later", DRAFT)
+        self.ledger.claim_assigned_training(later.run_id, later.attempt_id, "ssh-1")
+        self.assertEqual(self.saved(), ("queued", None))
+        self.assertEqual(self.saved(later), ("validating", "ssh-1"))
+
+    def test_a_busy_worker_refuses_without_assigning(self):
+        other = self.ledger.submit(REQUEST, "other", DRAFT)
+        self.assertTrue(self.ledger.claim_training())
+        self.assertEqual(self.saved(), ("validating", None))
+        before = self.saved(other)
+        with self.assertRaises(JobError) as refused:
+            self.ledger.claim_assigned_training(other.run_id, other.attempt_id, "ssh-1")
+        self.assertEqual(refused.exception.code, "worker_busy")
+        self.assertEqual(self.saved(other), before)
+
+    def test_stale_or_replayed_requests_change_nothing(self):
+        self.refused("stale_attempt", self.run.run_id, "not-the-attempt", "ssh-1")
+        self.refused("run_not_found", "missing", self.run.attempt_id, "ssh-1")
+        self.ledger.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        # A replay is refused even for the same worker. The recorded attempt is the only source of truth.
+        self.refused("stale_attempt", self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.refused("stale_attempt", self.run.run_id, self.run.attempt_id, "ssh-2")
+
+    def test_a_newer_attempt_makes_the_old_one_stale(self):
+        claimed = self.ledger.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.ledger.mark_launched(claimed, "ssh-1")
+        self.ledger.interrupt(claimed, LOST)
+        newer = retry(self.ledger, self.run.run_id, start_from="beginning")
+        self.assertNotEqual(newer.attempt_id, self.run.attempt_id)
+        self.refused("stale_attempt", self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(self.saved(newer), ("queued", None))
+
+    def test_unsupported_requests_leave_the_run_queued_and_unassigned(self):
+        self.refused("training_unavailable", self.run.run_id, self.run.attempt_id, "ssh-1", include_sft=False)
+        for bad in ("", "  "):
+            self.refused("invalid_request", self.run.run_id, self.run.attempt_id, bad)
+        self.assertEqual(self.ledger.training_attempts(), ())
+
+    def test_cpu_runs_are_never_claimed_this_way(self):
+        cpu = self.ledger.submit(CpuJobRequest(kind="cpu_test", steps=1), "cpu")
+        with self.assertRaises(JobError) as refused:
+            self.ledger.claim_assigned_training(cpu.run_id, cpu.attempt_id, "ssh-1")
+        self.assertEqual(refused.exception.code, "invalid_transition")
+        self.assertEqual(self.ledger.get(cpu.run_id).state, "queued")
+
+    def test_a_cancel_before_the_claim_wins(self):
+        cancel(self.ledger, self.run.run_id)
+        self.refused("stale_attempt", self.run.run_id, self.run.attempt_id, "ssh-1")
+
+    def test_a_cancel_after_the_claim_keeps_the_target_and_nothing_launched(self):
+        self.ledger.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        cancel(self.ledger, self.run.run_id)
+        self.assertEqual(self.saved(), ("cancelled", "ssh-1"))
+        self.assertEqual(self.ledger.training_attempts(), ())
+        self.assertIsNone(self.ledger.attempt(self.run.run_id, self.run.attempt_id).launched_at)
+
+    def test_reserved_attempt_stays_out_of_local_queue_after_busy_claim_and_restart(self):
+        later = self.ledger.submit(REQUEST, "local", DRAFT)
+        self.ledger.reserve_queued_worker(self.run.run_id, self.run.attempt_id, "ssh-1")
+        restarted = JobLedger(self.store)
+        self.assertTrue(restarted.claim_training())
+        self.assertEqual(self.saved(later), ("validating", None))
+        with self.assertRaises(JobError) as refused:
+            restarted.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(refused.exception.code, "worker_busy")
+        self.assertEqual(self.saved(), ("queued", "ssh-1"))
+        cancel(restarted, later.run_id)
+        self.assertFalse(restarted.claim_training())
+        with self.assertRaises(JobError) as different:
+            restarted.reserve_queued_worker(self.run.run_id, self.run.attempt_id, "ssh-2")
+        self.assertEqual(different.exception.code, "stale_attempt")
+        claimed = restarted.claim_assigned_training(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(claimed.worker_id, "ssh-1")
+
+    def test_the_unassigned_claim_still_leaves_the_worker_empty(self):
+        self.assertTrue(self.ledger.claim_training())
+        self.assertEqual(self.saved(), ("validating", None))
 
 
 @skipUnless(os.name == "posix", "training needs POSIX locks and process groups")

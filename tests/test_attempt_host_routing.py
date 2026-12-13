@@ -11,7 +11,7 @@ from test_sft_jobs import RECIPE, make_request
 
 from modelforge.attempt_host import AttemptHost
 from modelforge.dataset_store import DatasetStore
-from modelforge.job_ledger import JobLedger
+from modelforge.job_ledger import JobError, JobLedger
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.worker_protocol import WorkerMessage
 
@@ -138,6 +138,70 @@ class PinnedHostRoutingTests(TestCase):
     def test_hosts_are_optional_and_the_local_default_is_unchanged(self):
         training = SftCoordinator(self.ledger, self.store, self.launch_host, {RECIPE.recipe_id: RECIPE})
         self.assertEqual(training.hosts, {})
+
+
+class AtomicClaimTests(TestCase):
+    """Trusted code claims one exact queued attempt for its target. The ordinary tick never gets a window."""
+
+    def setUp(self):
+        self.store = DatasetStore(Path(self.enterContext(TemporaryDirectory())))
+        self.ledger = JobLedger(self.store.artifacts)
+        self.ledger.migrate()
+        self.request = make_request(self.store)
+        self.launch_host, self.remote = fake_host("fake"), fake_host("ssh-1")
+        self.training = self.coordinator()
+        self.run = self.training.submit(self.request, "first")
+
+    def coordinator(self, hosts="default"):
+        return SftCoordinator(
+            self.ledger, self.store, self.launch_host, {RECIPE.recipe_id: RECIPE},
+            hosts={"ssh-1": self.remote} if hosts == "default" else hosts,
+        )
+
+    def saved(self):
+        return self.ledger.get(self.run.run_id).state, self.ledger._attempt(self.run.run_id, self.run.attempt_id)["worker_id"]
+
+    def assert_refused(self, code, worker_id="ssh-1", training=None):
+        with self.assertRaises(JobError) as refused:
+            (training or self.training).claim_assigned(self.run.run_id, self.run.attempt_id, worker_id)
+        self.assertEqual(refused.exception.code, code)
+        self.assertEqual(self.saved(), ("queued", None))
+
+    def test_a_targeted_attempt_is_never_started_locally_by_the_next_tick(self):
+        self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(self.saved(), ("validating", "ssh-1"))
+        for training in (self.training, self.coordinator(), self.coordinator(hosts={})):
+            training.tick()
+        self.launch_host.prepare.assert_not_called()
+        self.launch_host.launch.assert_not_called()
+        self.remote.prepare.assert_not_called()
+        self.assertEqual(self.saved(), ("validating", "ssh-1"))
+
+    def test_the_launch_host_can_be_the_target(self):
+        self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "fake")
+        self.training.tick()
+        self.launch_host.prepare.assert_called_once()
+        self.assertEqual(self.saved(), ("validating", "fake"))
+
+    def test_an_unknown_or_unsupported_target_is_refused_before_anything_changes(self):
+        self.assert_refused("training_unavailable", "ssh-9")
+        self.assert_refused("training_unavailable", "SSH-1")
+        self.remote.supports.side_effect = {"sft": False, "eval": False}.__getitem__
+        self.assert_refused("training_unavailable")
+        self.assert_refused("training_unavailable", training=self.coordinator(hosts={}))
+        for host in (self.launch_host, self.remote):
+            self.assertEqual([call for call in host.mock_calls if call[0] not in {"supports", "attempts_to_clean"}], [])
+
+    def test_a_stale_replayed_or_cancelled_claim_prepares_nothing(self):
+        self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
+        with self.assertRaises(JobError) as replay:
+            self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.assertEqual(replay.exception.code, "stale_attempt")
+        cancel(self.ledger, self.run.run_id)
+        self.training.tick()
+        self.assertEqual(self.saved(), ("cancelled", "ssh-1"))
+        for host in (self.launch_host, self.remote):
+            host.prepare.assert_not_called()
 
 
 class PreUploadAssignmentTests(TestCase):
