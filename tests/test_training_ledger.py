@@ -399,6 +399,41 @@ class JournalTests(TestCase):
         (saved,) = restarted.training_attempts()
         self.assertEqual(saved.worker_id, "ssh-1")
 
+    def test_an_assignment_is_saved_before_launch_and_is_not_a_launch(self):
+        self.ledger.assign_worker(self.attempt, "ssh-1")
+        self.ledger.assign_worker(self.attempt, "ssh-1")
+        saved = self.ledger.attempt(self.run_id, self.attempt.attempt_id)
+        self.assertIsNone(saved.launched_at)
+        self.assertFalse(self.ledger.get(self.run_id).worker_active)
+        (assigned,) = JobLedger(self.store).training_attempts()
+        self.assertEqual((assigned.worker_id, assigned.launched, assigned.active), ("ssh-1", False, True))
+        with self.assertRaises(JobError) as refused:
+            self.ledger.mark_launched(self.attempt, "ssh-2")
+        self.assertEqual(refused.exception.code, "stale_attempt")
+        self.ledger.mark_launched(self.attempt, "ssh-1")
+        self.assertIsNotNone(self.ledger.attempt(self.run_id, self.attempt.attempt_id).launched_at)
+
+    def test_an_assignment_cannot_change_or_follow_a_cancel_or_a_launch(self):
+        self.ledger.assign_worker(self.attempt, "ssh-1")
+        with self.assertRaises(JobError) as refused:
+            self.ledger.assign_worker(self.attempt, "ssh-2")
+        self.assertEqual(refused.exception.code, "stale_attempt")
+        for bad in ("", "  "):
+            with self.assertRaises(JobError):
+                self.ledger.assign_worker(self.attempt, bad)
+        self.assertEqual(self.ledger.training_attempts()[0].worker_id, "ssh-1")
+        cancel(self.ledger, self.run_id, self.attempt.attempt_id)
+        with self.assertRaises(JobError) as late:
+            self.ledger.assign_worker(self.attempt, "ssh-1")
+        self.assertEqual(late.exception.code, "stale_attempt")
+
+    def test_a_launched_unassigned_attempt_cannot_be_assigned_elsewhere(self):
+        self.ledger.mark_launched(self.attempt, "local")
+        with self.assertRaises(JobError) as refused:
+            self.ledger.assign_worker(self.attempt, "ssh-1")
+        self.assertEqual(refused.exception.code, "stale_attempt")
+        self.assertEqual(self.ledger.training_attempts()[0].worker_id, "local")
+
     def test_training_needs_a_saved_config_to_be_queued(self):
         with self.assertRaises(JobError) as refused:
             self.ledger.submit(REQUEST, "no config")
