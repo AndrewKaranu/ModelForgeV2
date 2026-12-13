@@ -367,10 +367,12 @@ class BoundaryTests(TestCase):
     def test_bundle_and_runner_remain_unwired_from_production(self):
         modules = list((ROOT / "packages" / "modelforge").glob("*.py"))
         users = {p.name for p in modules if p.name != "release_bundle.py" and "release_bundle" in p.read_text()}
-        self.assertEqual(users, {"install_runner.py", "uv_install_process.py"})
+        self.assertEqual(users, {"install_runner.py", "uv_install_process.py", "release_binding.py"})
         internal = {"install_runner.py", "uv_install_process.py"}
         self.assertFalse([p.name for p in modules if p.name not in internal
                           and any(name in p.read_text() for name in ("install_runner", "uv_install_process"))])
+        self.assertFalse([p.name for p in modules if p.name != "release_binding.py"
+                          and "release_binding" in p.read_text()])
 
     def test_cli_exit_codes(self):
         with Workspace() as w, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
