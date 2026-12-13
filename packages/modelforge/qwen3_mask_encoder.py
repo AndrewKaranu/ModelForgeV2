@@ -68,7 +68,8 @@ def _mismatch(message: str) -> RenderError:
     return RenderError("span_mismatch", message)
 
 
-def _check_recipe(recipe: ModelRecipe, pin: Qwen3TemplatePin) -> None:
+def check_qwen3_recipe(recipe: ModelRecipe, pin: Qwen3TemplatePin = PINNED_QWEN3_TEMPLATE) -> None:
+    """Refuse any recipe that isn't exactly the pinned one. Selection and encoding both use this."""
     if (recipe.recipe_id, recipe.recipe_version) != (RECIPE_ID, RECIPE_VERSION):
         raise _refuse("This encoder only supports the pinned Qwen3 recipe.")
     if (recipe.base_model.repo_id, recipe.base_model.revision, recipe.tokenizer_revision) != (
@@ -156,7 +157,7 @@ def encode_qwen3_full_render_row(
     newline are. Tool calls count as the assistant's answer, and tool results, user text,
     and system text never do. Any deviation from the verified layout is refused.
     """
-    _check_recipe(recipe, pin)
+    check_qwen3_recipe(recipe, pin)
     check_chat_template(tokenizer, recipe)
     instrumented = _instrumented_template(tokenizer, pin)
     _check_assistant_text(row)
