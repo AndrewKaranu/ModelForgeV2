@@ -31,7 +31,7 @@ The command refuses to start if the adapter files, saved config/runtime, and man
 
 Observed on WSL / RTX 3070 Ti: the pinned base scored **5/8** and the reloaded adapter **4/8** under the same greedy 64-token protocol. All eight cases were scored for both targets, with no failures or truncation. One case regressed (`gemma-heldout:6`), none improved, and the adapter files were unchanged. Protocol SHA-256: `e1508f2c3a1b076dc1a47c588288351a77881ac4294d032e55895d475af59774`.
 
-This verifies the scoring path and that the pinned template rendered this suite, including its two system-turn cases. It does not establish general model quality or longer-sequence behavior. The GPU lock is acquired per stage, so keep the GPU otherwise idle for comparable runs.
+This verifies the scoring path and that the pinned template rendered this suite, including its two system-turn cases. It does not establish general model quality or longer-sequence behavior. The GPU lock is acquired per stage, so keep the GPU otherwise idle for comparable runs. See the [quality follow-up](mf-003b-gemma3-quality-followup.md) for a non-extrapolated reading of this score and the expanded benchmark that must run before a catalog decision.
 
 ## Checkpoint resume (opt-in)
 
