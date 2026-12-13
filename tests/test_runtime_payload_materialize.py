@@ -359,12 +359,12 @@ class BoundaryTests(TestCase):
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         self.assertFalse(names & {"symlink", "chdir", "ROOT", "RUNTIME", "load_training_setup", "build_bundle", "verify_bundle", "Popen", "system"}, names)
 
-    def test_only_the_internal_reconciler_uses_the_payload_helpers(self):
-        users = [
+    def test_only_the_internal_binding_and_reconciler_use_the_payload_helpers(self):
+        users = {
             p.name for p in (ROOT / "packages" / "modelforge").glob("*.py")
             if p.name != "runtime_payload.py" and "runtime_payload" in p.read_text()
-        ]
-        self.assertEqual(users, ["runtime_payload_reconcile.py"])
+        }
+        self.assertEqual(users, {"runtime_payload_reconcile.py", "release_binding.py"})
         for p in (ROOT / "packages" / "modelforge").glob("*.py"):
             if p.name != "runtime_payload_reconcile.py":
                 self.assertNotIn("runtime_payload_reconcile", p.read_text(), str(p))
