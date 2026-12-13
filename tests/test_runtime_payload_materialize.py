@@ -314,6 +314,18 @@ class MaterializeTests(TestCase):
         self.assertEqual(f.store.opened, [])
         f.assert_nothing_left(self)
 
+    def test_sync_failure_after_rename_reports_unknown_durability_without_replacement(self):
+        f = Fixture(self)
+        with patch.object(runtime_payload, "sync_directory", side_effect=OSError("sync failed")):
+            with self.assertRaisesRegex(OSError, "published.*durability unconfirmed"):
+                f.run()
+        inode = f.out.stat().st_ino
+        with self.assertRaises(FileExistsError):
+            f.run()
+        self.assertEqual(f.out.stat().st_ino, inode)
+        for rel, data in f.members.items():
+            self.assertEqual((f.out / rel).read_bytes(), data)
+
     def test_an_abandoned_draft_is_discarded_and_never_reused(self):
         f = Fixture(self)
         stale = f.parent / ".r1.draft"

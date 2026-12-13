@@ -214,10 +214,14 @@ def _write_member(store: ArtifactStore, ref: ArtifactRef, draft_fd: int, rel: st
         os.fsync(target.fileno())
 
 
+class PayloadDurabilityUnconfirmed(OSError):
+    """The new directory was published, but the parent sync did not confirm durability."""
+
+
 def materialize_runtime_payload(
     store: ArtifactStore, raw: bytes, trusted_sha256: str, trusted_bundle_sha256: str, destination: Path,
 ) -> Path:
-    """Publish the pinned members as a new private folder at `destination`, or leave nothing behind and raise."""
+    """Publish the pinned members without replacement. A post-rename sync failure leaves the directory intact."""
     refs = _parse_manifest(raw, trusted_sha256, trusted_bundle_sha256)
     destination = _check_destination(destination)
     name, draft = destination.name, _draft_name(destination)
@@ -262,5 +266,8 @@ def materialize_runtime_payload(
             os.close(lock)
     finally:
         os.close(parent_fd)
-    sync_directory(destination.parent)
+    try:
+        sync_directory(destination.parent)
+    except OSError as exc:
+        raise PayloadDurabilityUnconfirmed("Runtime payload published; durability unconfirmed") from exc
     return destination
