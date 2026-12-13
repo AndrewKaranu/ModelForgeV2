@@ -32,6 +32,7 @@ from .training_contracts import ModelRecipe
 
 RECIPE_ID = "qwen3-1.7b-4bit"
 RECIPE_VERSION = 1
+MODEL_REPO = "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
 REVISION = "a972f4304f86a0a705d35b378d7a7675d58063a7"
 
 _ASSISTANT_BRANCH = '{%- elif message.role == "assistant" %}'
@@ -70,7 +71,9 @@ def _mismatch(message: str) -> RenderError:
 def _check_recipe(recipe: ModelRecipe, pin: Qwen3TemplatePin) -> None:
     if (recipe.recipe_id, recipe.recipe_version) != (RECIPE_ID, RECIPE_VERSION):
         raise _refuse("This encoder only supports the pinned Qwen3 recipe.")
-    if recipe.base_model.revision != REVISION or recipe.tokenizer_revision != REVISION:
+    if (recipe.base_model.repo_id, recipe.base_model.revision, recipe.tokenizer_revision) != (
+        MODEL_REPO, REVISION, REVISION,
+    ):
         raise _refuse("This encoder only supports the pinned Qwen3 revision.")
     if recipe.chat_template_sha256 != pin.original_sha256 or template_arguments(recipe) != {"enable_thinking": False}:
         raise _refuse("This encoder only supports the pinned Qwen3 template arguments.")

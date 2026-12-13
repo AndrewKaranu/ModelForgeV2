@@ -192,6 +192,11 @@ class Qwen3MaskEncoderTests(TestCase):
         other = QWEN.base_model.model_copy(update={"revision": "0" * 40})
         self.refuses(self.row(), recipe=QWEN.model_copy(update={"base_model": other}), error=RecipeRefusedError)
 
+    def test_matching_revision_under_a_different_model_repo_is_refused(self):
+        other = QWEN.base_model.model_copy(update={"repo_id": "example/other-model"})
+        recipe = QWEN.model_copy(update={"base_model": other})
+        self.refuses(self.row(), recipe=recipe, error=RecipeRefusedError)
+
     def test_other_templates_are_refused(self):
         self.refuses(self.row(), FakeTokenizer("different"), error=RecipeRefusedError)
         self.refuses(self.row(), FakeTokenizer(ORIGINAL.replace(END, END + END)), error=RecipeRefusedError)
