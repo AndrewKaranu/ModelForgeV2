@@ -20,6 +20,7 @@ Python and a GPU:
     python gemma3_trial.py resume       --scratch S --python .venv/bin/python --checkpoint-step 10
     python gemma3_trial.py verify       --scratch S --python .venv/bin/python   # fresh-process reload
     python gemma3_trial.py compare      --scratch S --python .venv/bin/python   # scored held-out base vs adapter
+    python gemma3_trial.py compare-expanded --scratch S --python .venv/bin/python  # frozen 32-case suite only
     python gemma3_trial.py context      --scratch S --python .venv/bin/python   # long-sequence VRAM evidence
     python gemma3_trial.py report       --scratch S
 
@@ -60,6 +61,7 @@ from modelforge.evaluation_contracts import (
     EvalAdapterTarget,
     EvalBaseModel,
     EvalBaseTarget,
+    EvalCounts,
     EvalMetrics,
     EvalProtocol,
     EvalReport,
@@ -162,6 +164,25 @@ EVAL_MAX_NEW_TOKENS = 64
 EVAL_BASE_RUN_ID = "gemma3-trial-eval-base"
 EVAL_ADAPTER_RUN_ID = "gemma3-trial-eval-adapter"
 
+# The expanded benchmark is a fixed 32-case test fixture. It is deliberately separate from the
+# eight-case suite and from every scratch dataset/report path, so adding it cannot rewrite the
+# recorded comparison. The digest pins the exact bytes; there is no command-line path selector.
+EXPANDED_FIXTURE = HERE.parent.parent / "tests" / "fixtures" / "gemma3-expanded-heldout-text.rows.jsonl"
+EXPANDED_FIXTURE_SHA256 = "61d9b1f262dbb4f4af96f58af8a86fff899e8dc11e106ea22b3c8492c1a43e45"
+EXPANDED_SUITE_ID = "ds_gemma3_expanded_heldout_text"
+EXPANDED_SUITE_VERSION = "dsv_gemma3_expanded_heldout_text_1"
+EXPANDED_SUITE_SIZE = 32
+EXPANDED_GROUP_NAMES = (
+    "destination_city_no_system",
+    "numeric_reference_no_system",
+    "issue_label_no_system",
+    "destination_city_with_system",
+)
+EXPANDED_GROUP_SIZE = 8
+EXPANDED_MAX_NEW_TOKENS = 64
+EXPANDED_EVAL_BASE_RUN_ID = "gemma3-trial-eval-expanded-base"
+EXPANDED_EVAL_ADAPTER_RUN_ID = "gemma3-trial-eval-expanded-adapter"
+
 # Long-sequence evidence is deliberately separate from the ordinary smoke attempt. It uses its own
 # attempt, reports, datasets, and fresh scratch folder. The text is calibrated with the pinned
 # tokenizer to land near the recipe's 1024-token ceiling, then trained for only a few batch-1 steps.
@@ -214,6 +235,12 @@ class Layout:
         self.resume_folder = self.scratch / "attempts" / RESUME_ATTEMPT_ID
         self.evals = self.scratch / "evals"
         self.cache = self.scratch / "cache"
+        # The expanded benchmark has its own suite, evaluations and reports so the eight-case
+        # comparison already recorded in this scratch is never replaced.
+        self.expanded = self.scratch / "expanded"
+        self.expanded_datasets = self.expanded / "datasets"
+        self.expanded_reports = self.expanded / "reports"
+        self.expanded_evals = self.expanded / "evals"
         # Long-sequence evidence never shares the ordinary attempt, plan, or reports.
         self.context = self.scratch / "context"
         self.context_recipe = self.context / "recipe.json"
@@ -228,6 +255,12 @@ class Layout:
 
     def eval_folder(self, target: str) -> Path:
         return self.evals / target
+
+    def expanded_report(self, phase: str) -> Path:
+        return self.expanded_reports / f"{phase}.json"
+
+    def expanded_eval_folder(self, target: str) -> Path:
+        return self.expanded_evals / target
 
 
 def _candidate() -> dict:
@@ -432,6 +465,63 @@ def held_out_suite(layout: Layout) -> tuple[DatasetVersionRef, bytes, bytes]:
             raise TrialError("The held-out evaluation dataset is incomplete. Choose a new scratch folder.") from None
         if existing != (shard, raw):
             raise TrialError("The held-out evaluation dataset in this scratch folder doesn't match the fixture.")
+    else:
+        folder.mkdir(mode=0o700, parents=True)
+        write_new(folder / "shard.jsonl", shard)
+        write_new(folder / "manifest.json", raw)
+    ref = DatasetVersionRef(dataset_id=manifest.dataset_id, version_id=manifest.version_id,
+                            manifest=ArtifactRef.from_bytes(raw))
+    return ref, shard, raw
+
+
+def expanded_held_out_text_rows() -> tuple[ConversationRow, ...]:
+    """Load the pinned 32-case expanded suite. There is no way to choose another path."""
+    try:
+        raw = EXPANDED_FIXTURE.read_bytes()
+    except OSError:
+        raise TrialError("The expanded held-out fixture is missing. Restore the pinned test file.") from None
+    if hashlib.sha256(raw).hexdigest() != EXPANDED_FIXTURE_SHA256:
+        raise TrialError("The expanded held-out fixture doesn't match its pinned bytes. Nothing was evaluated.")
+    rows = tuple(ConversationRow.model_validate_json(line) for line in raw.splitlines())
+    expected_ids = tuple(f"gemma-expanded:{index}" for index in range(1, EXPANDED_SUITE_SIZE + 1))
+    if len(rows) != EXPANDED_SUITE_SIZE or tuple(row.row_id for row in rows) != expected_ids:
+        raise TrialError("The expanded held-out fixture must contain the frozen 32 cases in order.")
+    for index, row in enumerate(rows):
+        case = case_from_row(row)
+        if case.kind != "text" or row.tools or any(
+            message.role not in ("system", "user", "assistant") or getattr(message, "tool_calls", ())
+            for message in row.messages
+        ):
+            raise TrialError("The expanded held-out fixture must contain only tool-free text cases.")
+        has_system = row.messages[0].role == "system"
+        if has_system != (index >= 3 * EXPANDED_GROUP_SIZE):
+            raise TrialError("The expanded held-out fixture doesn't match its frozen groups.")
+    prior = [ConversationRow.model_validate_json(line)
+             for name in ("train", "validation", "test")
+             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    prior.extend(held_out_text_rows())
+    if overlap := count_overlap([case_from_row(row) for row in rows], prior):
+        raise TrialError(
+            f"{overlap} expanded held-out case(s) overlap the fixtures. No cases were selected.")
+    return rows
+
+
+def expanded_held_out_suite(layout: Layout) -> tuple[DatasetVersionRef, bytes, bytes]:
+    """Pin the 32 expanded cases under expanded/datasets, separate from the eight-case suite."""
+    rows = expanded_held_out_text_rows()
+    shard, raw, manifest = _dataset_payload(
+        rows, dataset_id=EXPANDED_SUITE_ID, version_id=EXPANDED_SUITE_VERSION,
+        name="Gemma 3 expanded held-out text (synthetic, test only)", source_id="gemma-expanded",
+        filename="gemma3-expanded-heldout-text.rows.jsonl",
+    )
+    folder = layout.expanded_datasets / "held-out-expanded"
+    if os.path.lexists(folder):
+        try:
+            existing = ((folder / "shard.jsonl").read_bytes(), (folder / "manifest.json").read_bytes())
+        except OSError:
+            raise TrialError("The expanded held-out dataset is incomplete. Choose a new scratch folder.") from None
+        if existing != (shard, raw):
+            raise TrialError("The expanded held-out dataset in this scratch folder doesn't match the fixture.")
     else:
         folder.mkdir(mode=0o700, parents=True)
         write_new(folder / "shard.jsonl", shard)
@@ -1375,8 +1465,8 @@ def phase_verify(layout: Layout, python: Path, timeout: float) -> dict:
 # ==================== compare: scored held-out base and adapter evaluations ====================
 
 
-def _comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
-    """Check the verified adapter, pin the suite, and build one evaluation spec per target."""
+def _verified_adapter(layout: Layout) -> dict:
+    """Check that the published, independently verified adapter is still exactly the trained one."""
     trained = read_json(layout.report("train"), "The train report")
     verified = read_json(layout.report("verify"), "The verify report")
     if not trained.get("passed") or not verified.get("passed"):
@@ -1401,17 +1491,16 @@ def _comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
         raise TrialError("The adapter files don't match the verified manifest. Nothing was evaluated.")
     if trained.get("model_files") != {f.path: f.artifact.sha256 for f in manifest.files}:
         raise TrialError("The train report's adapter files don't match the verified manifest. Nothing was evaluated.")
+    return {"config": config, "runtime": runtime, "manifest": manifest,
+            "manifest_raw": manifest_raw, "adapter_files": measured}
 
-    rows = held_out_text_rows()
-    suite_ref, suite_shard, suite_manifest = held_out_suite(layout)
-    cases = [case_from_row(row) for row in rows]
-    prior = [ConversationRow.model_validate_json(line)
-             for name in ("train", "validation")
-             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
-    overlap = count_overlap(cases, prior)
-    if overlap:
-        raise TrialError(f"{overlap} held-out case(s) overlap the training or validation data. Nothing was evaluated.")
 
+def _comparison_specs(
+    *, rows, suite_ref, suite_shard, overlap: int, config: ResolvedSftConfig,
+    manifest: ModelArtifactManifest, manifest_raw: bytes, max_new_tokens: int,
+    base_run_id: str, adapter_run_id: str, base_label: str, adapter_label: str,
+) -> dict:
+    """Build one protocol and one evaluation spec per target for an already pinned suite."""
     recipe = config.recipe
     protocol = EvalProtocol(
         suite=suite_ref, recipe=recipe.ref, base_model=recipe.base_model,
@@ -1428,33 +1517,87 @@ def _comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
     adapter_model = EvalAdapterModel.from_manifest(manifest_raw)
     base_request = EvalRequest(
         kind="eval", suite=suite_ref, target=EvalBaseTarget(kind="base", recipe=recipe.ref),
-        max_new_tokens=max_new_tokens, output_label="gemma3 held-out base",
+        max_new_tokens=max_new_tokens, output_label=base_label,
     )
     adapter_request = EvalRequest(
         kind="eval", suite=suite_ref, target=EvalAdapterTarget(kind="adapter", run_id=manifest.run_id),
-        max_new_tokens=max_new_tokens, output_label="gemma3 held-out adapter",
+        max_new_tokens=max_new_tokens, output_label=adapter_label,
     )
     common = {
         "recipe": recipe, "quantization": config.settings.quantization, "precision": config.precision,
         "case_count": len(rows),
     }
     base_spec = EvalAttemptSpec(
-        schema_version=1, run_id=EVAL_BASE_RUN_ID, attempt_id=EVAL_BASE_RUN_ID, fence=EVAL_BASE_RUN_ID,
+        schema_version=1, run_id=base_run_id, attempt_id=base_run_id, fence=base_run_id,
         config=ResolvedEvalConfig(request=base_request, model=base_model, overlap=None,
                                   scorer_version=SCORER_VERSION, **common),
         suite=suite_files,
     )
     adapter_spec = EvalAttemptSpec(
-        schema_version=1, run_id=EVAL_ADAPTER_RUN_ID, attempt_id=EVAL_ADAPTER_RUN_ID, fence=EVAL_ADAPTER_RUN_ID,
+        schema_version=1, run_id=adapter_run_id, attempt_id=adapter_run_id, fence=adapter_run_id,
         config=ResolvedEvalConfig(request=adapter_request, model=adapter_model, overlap=overlap,
                                   scorer_version=SCORER_VERSION, **common),
         suite=suite_files, adapter_files=adapter_files,
     )
+    return {"protocol": protocol, "base_spec": base_spec, "adapter_spec": adapter_spec}
+
+
+def _comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
+    """Check the verified adapter, pin the eight-case suite, and build one spec per target."""
+    verified = _verified_adapter(layout)
+    config = verified["config"]
+
+    rows = held_out_text_rows()
+    suite_ref, suite_shard, suite_manifest = held_out_suite(layout)
+    cases = [case_from_row(row) for row in rows]
+    prior = [ConversationRow.model_validate_json(line)
+             for name in ("train", "validation")
+             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    overlap = count_overlap(cases, prior)
+    if overlap:
+        raise TrialError(f"{overlap} held-out case(s) overlap the training or validation data. Nothing was evaluated.")
+
+    specs = _comparison_specs(
+        rows=rows, suite_ref=suite_ref, suite_shard=suite_shard, overlap=overlap, config=config,
+        manifest=verified["manifest"], manifest_raw=verified["manifest_raw"], max_new_tokens=max_new_tokens,
+        base_run_id=EVAL_BASE_RUN_ID, adapter_run_id=EVAL_ADAPTER_RUN_ID,
+        base_label="gemma3 held-out base", adapter_label="gemma3 held-out adapter",
+    )
     return {
         "rows": rows, "suite": suite_ref, "suite_shard": suite_shard, "suite_manifest": suite_manifest,
-        "config": config, "runtime": runtime, "protocol": protocol, "manifest": manifest,
-        "manifest_raw": manifest_raw, "adapter_files": measured,
-        "base_spec": base_spec, "adapter_spec": adapter_spec, "overlap": overlap,
+        "config": config, "runtime": verified["runtime"], "manifest": verified["manifest"],
+        "manifest_raw": verified["manifest_raw"], "adapter_files": verified["adapter_files"],
+        "overlap": overlap, **specs,
+    }
+
+
+def _expanded_comparison_materials(layout: Layout, max_new_tokens: int) -> dict:
+    """Check the same verified adapter, pin only the frozen 32-case suite, and build both specs."""
+    verified = _verified_adapter(layout)
+    config = verified["config"]
+
+    rows = expanded_held_out_text_rows()
+    suite_ref, suite_shard, suite_manifest = expanded_held_out_suite(layout)
+    cases = [case_from_row(row) for row in rows]
+    prior = [ConversationRow.model_validate_json(line)
+             for name in ("train", "validation", "test")
+             for line in (FIXTURES / f"spike-{name}.rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    prior.extend(held_out_text_rows())
+    overlap = count_overlap(cases, prior)
+    if overlap:
+        raise TrialError(f"{overlap} expanded held-out case(s) overlap the fixtures. Nothing was evaluated.")
+
+    specs = _comparison_specs(
+        rows=rows, suite_ref=suite_ref, suite_shard=suite_shard, overlap=overlap, config=config,
+        manifest=verified["manifest"], manifest_raw=verified["manifest_raw"], max_new_tokens=max_new_tokens,
+        base_run_id=EXPANDED_EVAL_BASE_RUN_ID, adapter_run_id=EXPANDED_EVAL_ADAPTER_RUN_ID,
+        base_label="gemma3 expanded held-out base", adapter_label="gemma3 expanded held-out adapter",
+    )
+    return {
+        "rows": rows, "suite": suite_ref, "suite_shard": suite_shard, "suite_manifest": suite_manifest,
+        "config": config, "runtime": verified["runtime"], "manifest": verified["manifest"],
+        "manifest_raw": verified["manifest_raw"], "adapter_files": verified["adapter_files"],
+        "overlap": overlap, **specs,
     }
 
 
@@ -1582,6 +1725,106 @@ def phase_compare(layout: Layout, python: Path, timeout: float, max_new_tokens: 
     return summary
 
 
+def _expanded_group_summary(rows, base: EvalReport, adapter: EvalReport, comparison) -> tuple[list, list, list]:
+    """Summarize the four frozen groups with paired changes, failures and truncation."""
+    changes = {row.row_id: row.change for row in comparison.rows}
+    base_by = {result.row_id: result for result in base.results}
+    adapter_by = {result.row_id: result for result in adapter.results}
+    groups, errors, truncation = [], [], []
+    for index, name in enumerate(EXPANDED_GROUP_NAMES):
+        subset = rows[index * EXPANDED_GROUP_SIZE:(index + 1) * EXPANDED_GROUP_SIZE]
+        base_results = tuple(base_by[row.row_id] for row in subset)
+        adapter_results = tuple(adapter_by[row.row_id] for row in subset)
+        base_counts = EvalCounts.from_results(base_results)
+        adapter_counts = EvalCounts.from_results(adapter_results)
+        paired = {"fixed": 0, "regressed": 0, "still_correct": 0, "still_wrong": 0}
+        group_errors = {"base": [], "adapter": []}
+        group_truncation = {"base": [], "adapter": []}
+        detail = []
+        for row in subset:
+            bid, aid = base_by[row.row_id], adapter_by[row.row_id]
+            change = changes[row.row_id]
+            paired[change] += 1
+            detail.append({
+                "row_id": row.row_id, "change": change,
+                "base": {"correct": bid.correct, "finish": bid.finish,
+                         "truncated": bid.finish == "length", "error_code": bid.error_code},
+                "adapter": {"correct": aid.correct, "finish": aid.finish,
+                            "truncated": aid.finish == "length", "error_code": aid.error_code},
+            })
+            for target, result in (("base", bid), ("adapter", aid)):
+                if result.finish == "error":
+                    item = {"row_id": row.row_id, "finish": result.finish, "error_code": result.error_code}
+                    group_errors[target].append(item)
+                    errors.append({"target": target, **item})
+                if result.finish == "length":
+                    item = {"row_id": row.row_id, "output_tokens": result.output_tokens}
+                    group_truncation[target].append(item)
+                    truncation.append({"target": target, **item})
+        groups.append({
+            "group": name, "rows": detail,
+            "base": base_counts.model_dump(mode="json"),
+            "adapter": adapter_counts.model_dump(mode="json"),
+            "delta_correct": adapter_counts.correct - base_counts.correct,
+            "paired": paired, "errors": group_errors, "truncation": group_truncation,
+        })
+    return groups, errors, truncation
+
+
+def phase_compare_expanded(layout: Layout, python: Path, timeout: float,
+                           max_new_tokens: int = EXPANDED_MAX_NEW_TOKENS) -> dict:
+    """Score only the frozen 32-case suite into expanded/, leaving the eight-case evidence alone."""
+    if not 1 <= max_new_tokens <= 2048:
+        raise TrialError("--max-new-tokens must be between 1 and 2048.")
+    for name in ("eval-base", "eval-adapter", "compare"):
+        if os.path.lexists(layout.expanded_report(name)):
+            raise TrialError(f"expanded/{name}.json already exists. Choose a fresh result location instead.")
+    for target in ("base", "adapter"):
+        if os.path.lexists(layout.expanded_eval_folder(target)):
+            raise TrialError(f"The expanded {target} evaluation folder already exists. Choose a fresh result location.")
+
+    materials = _expanded_comparison_materials(layout, max_new_tokens)
+    before = materials["adapter_files"]
+    base_folder, adapter_folder = layout.expanded_eval_folder("base"), layout.expanded_eval_folder("adapter")
+    _prepare_eval_attempt(layout, base_folder, materials["base_spec"], materials["suite_shard"],
+                          materials["protocol"], materials["runtime"])
+    base = _run_evaluation(layout, base_folder, materials["base_spec"], python, timeout, materials)
+    write_json_new(layout.expanded_report("eval-base"), json.loads(base.model_dump_json()))
+
+    _prepare_eval_attempt(layout, adapter_folder, materials["adapter_spec"], materials["suite_shard"],
+                          materials["protocol"], materials["runtime"])
+    adapter = _run_evaluation(layout, adapter_folder, materials["adapter_spec"], python, timeout, materials)
+    after = measure_files(layout.folder, f"{OUTBOX}/{MODEL}")
+    if after != before:
+        raise TrialError("The adapter files changed during evaluation. Nothing was published.")
+    write_json_new(layout.expanded_report("eval-adapter"), json.loads(adapter.model_dump_json()))
+
+    comparison = compare_reports(base, adapter)
+    if not comparison.comparable:
+        raise TrialError("The base and adapter reports can't be compared: " + "; ".join(comparison.reasons))
+    groups, errors, truncation = _expanded_group_summary(materials["rows"], base, adapter, comparison)
+    protocol = materials["protocol"]
+    summary = {
+        "phase": "compare-expanded", "passed": True,
+        "suite": materials["suite"].model_dump(mode="json"),
+        "held_out_rows": len(materials["rows"]),
+        "result_location": "expanded/reports",
+        "protocol_sha256": protocol.fingerprint(),
+        "decoding": protocol.decoding, "max_new_tokens": protocol.max_new_tokens,
+        "base": {"report": "expanded/reports/eval-base.json", "model": base.model.model_dump(mode="json"),
+                 "metrics": base.metrics.model_dump(mode="json")},
+        "adapter": {"report": "expanded/reports/eval-adapter.json", "model": adapter.model.model_dump(mode="json"),
+                    "metrics": adapter.metrics.model_dump(mode="json"),
+                    "manifest": ArtifactRef.from_bytes(materials["manifest_raw"]).model_dump(mode="json"),
+                    "files": {f.path: f.artifact.sha256 for f in before}},
+        "adapter_files_unchanged": True,
+        "comparison": comparison.model_dump(mode="json"),
+        "groups": groups, "errors": errors, "truncation": truncation,
+    }
+    write_json_new(layout.expanded_report("compare"), summary)
+    return summary
+
+
 def phase_report(layout: Layout) -> dict:
     """One summary of the phases that have run. Each section comes from that phase's own report."""
     summary = {"plan": read_json(layout.plan, "The plan"), "assets": read_json(layout.assets, "The asset record")}
@@ -1609,7 +1852,8 @@ def phase_report(layout: Layout) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=(
-        "stage-assets", "prepare", "preflight", "train", "resume", "verify", "compare", "context", "report"))
+        "stage-assets", "prepare", "preflight", "train", "resume", "verify", "compare", "compare-expanded",
+        "context", "report"))
     parser.add_argument("--scratch", type=Path, required=True, help="absolute path of a new, private scratch folder")
     parser.add_argument("--assets", type=Path, help="stage-assets: local folder with the pinned model files")
     parser.add_argument("--weights-sha256", help="stage-assets: expected SHA-256 of model.safetensors")
@@ -1620,7 +1864,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--max-seq-length", type=int)
     parser.add_argument("--max-new-tokens", type=int, default=EVAL_MAX_NEW_TOKENS,
-                        help="compare: deterministic reply limit for each held-out case")
+                        help="compare/compare-expanded: deterministic reply limit for each held-out case")
     parser.add_argument("--checkpoint-step", type=int, default=RESUME_STEP,
                         help="resume: checkpoint step from the original 12-step plan")
     args = parser.parse_args(argv)
@@ -1639,6 +1883,8 @@ def main(argv: list[str] | None = None) -> int:
             raise TrialError(f"{args.python} isn't a Python. Run `uv sync --locked` in runtimes/unsloth, or pass --python.")
         if args.command == "compare":
             result = phase_compare(layout, args.python, args.timeout, args.max_new_tokens)
+        elif args.command == "compare-expanded":
+            result = phase_compare_expanded(layout, args.python, args.timeout, args.max_new_tokens)
         elif args.command == "resume":
             result = phase_resume(layout, args.python, args.timeout, args.checkpoint_step)
         elif args.command == "context":
