@@ -1,6 +1,6 @@
 # #69 Reconcile an intended runtime payload publication after restart
 
-Status: Review (implementation written, **not run**: Bash was disabled in the authoring session)
+Status: Draft #131. Focused regression suite passed on macOS and WSL.
 
 Owner/tool: Claude Code
 Reviewer: unassigned
@@ -8,7 +8,7 @@ Milestone: #69 compute install
 Dependencies: `runtime_payload.py` (`recover_runtime_payload`, `_parse_manifest`), `worker_protocol.write_new`, [activation contract](compute-install-activation-contract.md)
 Issue or PR: #69, stacked on #128
 Base commit: `cc1400d`
-Branch and absolute worktree path: `compute-installer-recovery-flow`, `/Users/andrewkamami/.hermes/cache/scratch/mf008a.5ya3yVfK/compute-installer-recovery-flow`
+Branch: `compute-installer-recovery-flow`.
 
 ## Outcome
 
@@ -22,7 +22,7 @@ After a controller restart, a saved *intent* to publish a runtime payload can be
 
 ## Scope and boundaries
 
-Allowed paths (all new): `packages/modelforge/runtime_payload_reconcile.py`, `tests/test_runtime_payload_reconcile.py`, this file. `runtime_payload.py`, `install_job_journal.py`, `install_runner.py`, `release_bundle.py` are unchanged.
+Adds `packages/modelforge/runtime_payload_reconcile.py`, `tests/test_runtime_payload_reconcile.py`, and this file. The existing payload boundary test permits the new internal verifier but still rejects normal-app callers. `runtime_payload.py`, `install_job_journal.py`, `install_runner.py`, and `release_bundle.py` are unchanged.
 Non-goals: Browser Apply, route, writing the intent from `materialize_runtime_payload` (caller wiring), repair or republish, pointer switch, activation, `load_training_setup`, GPU, network, SSH, commits.
 Runtime allocation: temporary directories only.
 
@@ -45,7 +45,7 @@ Runtime allocation: temporary directories only.
 
 ## Acceptance evidence
 
-Not observed. Written, never run. Review the assertions in `tests/test_runtime_payload_reconcile.py`:
+At `65f1054`, the focused payload, reconciliation, and bundle suites each produced 130 passes and three skips on macOS and WSL. The assertions in `tests/test_runtime_payload_reconcile.py` cover:
 
 - Intent log: private 0600/0700, replay returns the same record, same ID with other values refused, malformed values refused before any write, planted path/extra field/duplicate key/truncation/symlink are `CorruptIntent`.
 - Reconcile: verified (no byte or inode changes, idempotent), `durability_unconfirmed` then `verified` on retry, absent (never published, leftover draft, missing releases folder, other name, other folder), corrupt (changed, missing or extra member, mode, symlink, hard link, link or file destination, open folder).
@@ -66,17 +66,8 @@ uv run --locked python -m unittest discover -s tests -p 'test_runtime_payload_*.
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-To reproduce RED exactly, move the module aside first: `mv packages/modelforge/runtime_payload_reconcile.py /tmp/` (and move it back for GREEN).
-
 ## Implementation handoff
 
-Commit SHA and PR/diff: none (no commit requested). Working tree has three new untracked files.
-Changed behavior: new internal module only; nothing imports it.
-Commands run and observed results: **none**. The session had no shell, so neither RED nor GREEN was observed. The tests were reviewed by reading against `runtime_payload.py` only.
-Checks not run and why: all of the above, no shell. No GPU, network, SSH or browser by design.
-Open issues and next action: run the commands above and fix any failures, since the first run may well find a test or typo error. Then decide T1 (owner: release bundle) and write the activation record (T2).
-Known risks to look at first: the AST boundary test lists names broadly (`open`, `link`, `replace`, `active`) and may need adjusting if the implementation changes; `snapshot()` is imported from `test_runtime_payload_recover`, so that test module must stay importable.
-
-## Reusable implementation prompt
-
-Read AGENTS.md and this task. Run the commands above, fix real failures without weakening the trust rules, and keep activation out. End with the implementation handoff, distinguishing observed from assumed.
+Draft #131 contains the internal reconciliation module. Nothing in the normal app imports it. No GPU,
+browser, or live install verification is claimed. The next step is to bind the trusted payload digest
+to the verified bundle (T1), then use the reconciliation result inside the activation lock (T2).
