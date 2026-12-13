@@ -149,13 +149,28 @@ class SftCoordinator:
         self, ledger: JobLedger, datasets: DatasetStore, host: AttemptHost | None,
         recipes: Mapping[str, ModelRecipe] | None = None,
         *, observers: Mapping[str, SshAttemptObserver] | None = None,
+        hosts: Mapping[str, AttemptHost] | None = None,
     ):
-        """Inject remote observers by attempt ID. Only the launch host can start work."""
+        """Inject remote observers by attempt ID and pinned hosts by worker ID.
+
+        New attempts start only on the launch host. An attempt whose saved launch names another worker
+        is managed only by the host injected under that worker ID, and is left alone if there is none.
+        """
         self.ledger, self.datasets, self.host = ledger, datasets, host
         self._observers = dict(observers or {})
+        self.hosts = dict(hosts or {})
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
             raise ValueError("SSH observers must have a different worker ID from local and launch hosts")
+        injected = [worker_id.lower() for worker_id in self.hosts]
+        if (
+            any(worker_id != injected_host.worker_id for worker_id, injected_host in self.hosts.items())
+            or len(set(injected)) != len(injected)
+            or launch_worker_ids & set(self.hosts)
+            or {observer.worker_id for observer in self._observers.values()} & set(self.hosts)
+        ):
+            raise ValueError("Injected hosts need unique worker IDs, distinct from local, launch and observer IDs")
+        self._refused: set[str] = set()
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
         self._wake = asyncio.Event()
@@ -344,29 +359,40 @@ class SftCoordinator:
             if observer.matches(attempt):
                 self._manage_observed(attempt, observer)
             return
-        if self.host is None:
-            return
         if not attempt.launched:
-            self._start(attempt)
+            if self.host is not None:
+                self._start(attempt)
             return
-        if attempt.worker_id != self.host.worker_id:
-            # Local launches have always saved their worker ID with the launch timestamp.
+        # A launch saved its worker ID before it happened. That worker owns the attempt from then on.
+        host = self._pinned_host(attempt)
+        if host is None:
             return
         # Check for processes before reading the journal. If they've all exited, it's complete.
-        state = self.host.probe(attempt.attempt_id)
+        state = host.probe(attempt.attempt_id)
         if state == "unknown":
             return
-        problem = self._save_messages(attempt) if attempt.active else None
-        self._save_contact(attempt)
+        problem = self._save_messages(attempt, host=host) if attempt.active else None
+        self._save_contact(attempt, host)
         active = self._is_active(attempt)
         if active and problem is None:
-            if state == "running" and self.host.has_started(attempt.attempt_id):
+            if state == "running" and host.has_started(attempt.attempt_id):
                 return
             if state in ("running", "not_started"):
-                self._launch(attempt, state)
+                self._launch(attempt, state, host)
                 return
             problem = _DISCONNECTED
-        self._finish(attempt, state, problem if active else None)
+        self._finish(attempt, state, problem if active else None, host)
+
+    def _pinned_host(self, attempt: TrainingAttempt) -> AttemptHost | None:
+        """The host an attempt's saved launch names. Never substitute another one."""
+        if self.host is not None and attempt.worker_id == self.host.worker_id:
+            return self.host
+        if (pinned := self.hosts.get(attempt.worker_id or "")) is not None:
+            return pinned
+        if attempt.attempt_id not in self._refused:
+            self._refused.add(attempt.attempt_id)
+            _LOGGER.warning("No host is configured for a launched training attempt's worker; leaving it alone")
+        return None
 
     def _manage_observed(self, attempt: TrainingAttempt, observer: SshAttemptObserver) -> None:
         state = observer.probe()
@@ -408,24 +434,28 @@ class SftCoordinator:
         run = self.ledger.get(attempt.run_id)
         return run.attempt_id == attempt.attempt_id and run.state in _ACTIVE
 
-    def _finish(self, attempt: TrainingAttempt, state: ProcessState, error: RunError | None) -> None:
+    def _finish(
+        self, attempt: TrainingAttempt, state: ProcessState, error: RunError | None, host: AttemptHost | None = None,
+    ) -> None:
         """Stop an attempt's processes. Once they've exited, interrupt the run if needed and release the attempt."""
+        host = host or self.host
+        assert host is not None
         attempt_id = attempt.attempt_id
-        self.host.request_stop(attempt_id)
+        host.request_stop(attempt_id)
         requested = self._stop_requested.setdefault(attempt_id, time.monotonic())
         if time.monotonic() - requested > _KILL_SECONDS:
             # If the supervisor exits first, its guard ends the stages without this.
-            self.host.kill(attempt_id)
+            host.kill(attempt_id)
         # A late process could have checked for the stop file just before it was written. Check
         # again now that it exists. Any process that starts after this will see it.
-        if state not in ("exited", "not_started") or self.host.probe(attempt_id) != state:
+        if state not in ("exited", "not_started") or host.probe(attempt_id) != state:
             return
-        if self.host.is_starting(attempt_id):
+        if host.is_starting(attempt_id):
             return
         if error is not None:
             self._record(attempt, error)
         self._release(attempt_id)
-        self.host.discard_files(attempt_id)
+        host.discard_files(attempt_id)
         self._clean_checkpoints()
 
     def _release(self, attempt_id: str) -> None:
@@ -466,21 +496,23 @@ class SftCoordinator:
         else:
             self._launch(attempt, "not_started")
 
-    def _launch(self, attempt: TrainingAttempt, state: ProcessState) -> None:
+    def _launch(self, attempt: TrainingAttempt, state: ProcessState, host: AttemptHost | None = None) -> None:
         """Start the supervisor. A repeated launch is safe, but give up if it never starts."""
+        host = host or self.host
+        assert host is not None
         attempt_id = attempt.attempt_id
-        if self.host.is_starting(attempt_id):
+        if host.is_starting(attempt_id):
             if time.monotonic() - self._launched_at.setdefault(attempt_id, time.monotonic()) > START_SECONDS:
                 # It may have frozen before starting its guard. The next tick launches another one.
-                self.host.kill_launched(attempt_id)
+                host.kill_launched(attempt_id)
             return
         if state == "running":
             # An earlier controller's supervisor is starting. If it stalls, its guard ends it.
             return
         launches = self._launches.get(attempt_id, 0)
-        supported = self.host.supports(attempt.kind)
+        supported = host.supports(attempt.kind)
         if launches >= _MAX_LAUNCHES or not supported:
-            self._finish(attempt, "not_started", _NOT_STARTED if supported else _NO_WORKER)
+            self._finish(attempt, "not_started", _NOT_STARTED if supported else _NO_WORKER, host)
             return
         try:
             # Build the spec from the database for every launch. The prepared file may have changed,
@@ -488,11 +520,11 @@ class SftCoordinator:
             spec = self._spec(attempt)
             self._launches[attempt_id] = launches + 1
             self._launched_at[attempt_id] = time.monotonic()
-            self.host.launch(spec)
+            host.launch(spec)
         except SpecChangedError:
-            self._finish(attempt, "not_started", _SPEC_CHANGED)
+            self._finish(attempt, "not_started", _SPEC_CHANGED, host)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
-            self._finish(attempt, "not_started", problem.error)
+            self._finish(attempt, "not_started", problem.error, host)
 
     def _open_input(self, ref: ArtifactRef) -> BinaryIO:
         try:
@@ -536,12 +568,14 @@ class SftCoordinator:
 
     def _save_messages(
         self, attempt: TrainingAttempt, remote_journal: AttemptJournal | None = None,
+        *, host: AttemptHost | None = None,
     ) -> RunError | None:
         """Save new journal messages. Returns an error if the attempt can't continue.
 
         Storage errors aren't caught, so the same message is tried again on the next tick.
         """
-        journal = self.host if remote_journal is None else remote_journal
+        host = host or self.host
+        journal = host if remote_journal is None else remote_journal
         assert journal is not None
         try:
             for message in journal.read_messages(attempt.attempt_id, attempt.journal_position):
@@ -553,7 +587,7 @@ class SftCoordinator:
                 else:
                     self.ledger.apply(attempt, message)
                 if remote_journal is None:
-                    self._discard_collected(attempt, message)
+                    self._discard_collected(attempt, message, host)
         except JournalError:
             return _INVALID_JOURNAL
         except CheckpointError as problem:
@@ -600,21 +634,22 @@ class SftCoordinator:
                     raise JobError("artifact_invalid", "The evaluation output is incomplete or invalid.") from None
         return None
 
-    def _discard_collected(self, attempt: TrainingAttempt, message: WorkerMessage) -> None:
+    def _discard_collected(self, attempt: TrainingAttempt, message: WorkerMessage, host: AttemptHost | None) -> None:
         """Free the space used by a saved checkpoint's extra copy, and by any it replaced."""
         if not isinstance(message.body, CheckpointReported):
             return
         try:
             step = self.ledger.read_checkpoint(
                 message.body.manifest.artifact, attempt.run_id, attempt.attempt_id).global_step
-            self.host.discard_checkpoint(attempt.attempt_id, step)
+            assert host is not None
+            host.discard_checkpoint(attempt.attempt_id, step)
         except Exception as error:
             # The checkpoint is saved. This copy is removed when the attempt is released.
             _LOGGER.warning("Could not remove a saved checkpoint's extra copy (%s)", type(error).__name__)
         self._clean_checkpoints()
 
-    def _save_contact(self, attempt: TrainingAttempt) -> None:
-        contact = self.host.last_contact(attempt.attempt_id)
+    def _save_contact(self, attempt: TrainingAttempt, host: AttemptHost) -> None:
+        contact = host.last_contact(attempt.attempt_id)
         if contact is not None and contact != self._contacts.get(attempt.attempt_id):
             self.ledger.record_contact(attempt.attempt_id, contact)
             self._contacts[attempt.attempt_id] = contact

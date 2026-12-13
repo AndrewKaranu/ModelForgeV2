@@ -667,8 +667,8 @@ class RecoveryTests(TrainingTestCase):
         run = self.start_until_waiting("train")
         real = self.training._save_messages
 
-        def finish_after_reading(attempt):
-            problem = real(attempt)
+        def finish_after_reading(attempt, *, host=None):
+            problem = real(attempt, host=host)
             self.release("go")
             self.wait(lambda: LocalAttemptHost(self.root).probe(run.attempt_id) == "exited")
             return problem
