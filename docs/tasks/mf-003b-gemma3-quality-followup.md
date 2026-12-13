@@ -141,10 +141,20 @@ Changed files:
 
 No GPU, SSH, asset download, recipe, lock, or catalog change was made.
 
-## Remaining uncertainty and next action
+## Expanded WSL GPU result
 
-The expanded benchmark has not been rendered by the pinned tokenizer or run on the GPU. Prompt length, reply
-limit behavior, and model scores on it are still unknown. The next step is to run `compare-expanded` on an
-idle GPU against the exact base and the same verified adapter, then record the expanded protocol fingerprint,
-per-group counts, paired changes, failures, and truncation. Until that evidence and the issue #28 checklist
-are reviewed, the catalog decision stays closed.
+The RTX 3070 Ti run at `5d05fc9a2e6f2282bc8a329890dc3607e0a6fe17` completed all 32 matched cases. The exact
+base scored **26/32** and the verified adapter scored **27/32**. Two issue-label cases improved (`:17`, `:21`)
+and one destination case with a system instruction regressed (`:31`). Neither target had failures or
+truncations. The adapter files were unchanged, and the original eight-case report matched its scratch copy.
+
+| Group | Base | Adapter |
+| --- | ---: | ---: |
+| Destination, no system turn | 8/8 | 8/8 |
+| Numeric reference | 8/8 | 8/8 |
+| Issue label | 4/8 | 6/8 |
+| Destination, with system turn | 6/8 | 5/8 |
+
+Protocol SHA-256: `92fecb67b547e68e8b98f00e7e057346d66ef8dd897c9a39c14bae4053d4642c`. The one-case net
+gain is specific to this synthetic suite, not a general quality claim. Catalog selection remains gated on
+review of the supported capabilities and the issue #28 checklist.
