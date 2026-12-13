@@ -34,6 +34,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from modelforge import install_launch_evidence as evidence
 from modelforge.install_launch_evidence import MAX_RECORD, EvidenceError, LaunchPins, confirm, write_exit, write_launch
@@ -248,6 +249,24 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(self.check(), ("exited", 0))
                 break_it()
                 self.assertEqual(self.check(), ("unknown", None))
+
+    def test_launch_reader_refuses_ambiguous_json_and_schema_types(self):
+        self.plant()
+        path = self.records / f"{JOB}.started"
+        original = path.read_bytes()
+        parsed = json.loads(original)
+        for invalid in (
+            json.dumps(parsed | {"schema": True}).encode(),
+            json.dumps(parsed | {"schema": 1.0}).encode(),
+            b'{"schema": 1, ' + original[1:],
+        ):
+            with self.subTest(raw=invalid):
+                path.write_bytes(invalid)
+                self.assertIsNone(evidence.load_launch(self.records, JOB))
+                self.assertEqual(self.check(), ("unknown", None))
+        path.write_bytes(original)
+        with patch.object(evidence.json, "loads", side_effect=RecursionError):
+            self.assertEqual(self.check(), ("unknown", None))
 
     def test_writes_never_overwrite_and_leave_no_drafts(self):
         self.plant(code=5)

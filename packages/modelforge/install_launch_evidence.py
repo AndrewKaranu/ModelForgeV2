@@ -142,13 +142,23 @@ def _read_private(path: Path) -> bytes | None:
     return raw if len(raw) <= MAX_RECORD else None
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate evidence field")
+        fields[key] = value
+    return fields
+
+
 def _load(path: Path, keys: set) -> dict | None:
     raw = _read_private(path)
     try:
-        body = json.loads(raw) if raw is not None else None
-    except ValueError:
+        body = json.loads(raw, object_pairs_hook=_unique_fields) if raw is not None else None
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(body, dict) or set(body) != keys or body["schema"] != SCHEMA:
+    if (not isinstance(body, dict) or set(body) != keys
+            or type(body["schema"]) is not int or body["schema"] != SCHEMA):
         return None
     try:
         LaunchPins(*(body[k] for k in ("job_id", "launch_id", "boot_id", "plan_sha", "lock_dev", "lock_ino")))
