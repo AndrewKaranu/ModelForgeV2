@@ -38,6 +38,6 @@ The full CPU suite ran 846 tests with 789 passing and five skipped. The other 52
 
 ## Implementation handoff
 
-Before catalog promotion, reproduce the tool round-trip with the locked tokenizer and confirm the supervision boundaries with real token offsets. Resolve the reproduced multi-turn prefix instability before collecting GPU training, checkpoint and reload evidence.
+Before catalog promotion, reproduce the tool round-trip with the locked tokenizer and confirm the supervision boundaries with real token offsets. Resolve the reproduced multi-turn prefix instability before collecting GPU training, checkpoint and reload evidence. The opt-in CPU [prefix diagnostic](mf-003b-qwen3-prefix-diagnostic.md) used eight revision-verified tokenizer files and selected the standalone template on WSL. Single-turn supervision passed. With `enable_thinking=False`, the empty thinking block disappears from an earlier assistant reply after another turn is appended, and the shared encoder refuses the row. Keep the candidate unselectable until that failure is resolved with real token-offset evidence.
 
 For Gemma 3, reuse the metadata checks and synthetic prefix cases with Gemma's own pinned model and tokenizer. Establish its accepted roles, tool behavior and special-token boundaries before choosing capability flags and collecting its own GPU evidence.
