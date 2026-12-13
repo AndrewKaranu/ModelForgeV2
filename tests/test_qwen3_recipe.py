@@ -551,7 +551,7 @@ class Qwen3TokenizerPrefixDiagnosticTests(TestCase):
 
     def test_a_single_turn_generation_prompt_and_reply_supervision_match(self):
         try:
-            self.assert_supervised_replies(make_row(user("First?"), assistant("Yes.")), [("Yes.", 2)])
+            self.assert_supervised_replies(make_row(user("First?"), assistant("Yes.")), [("Yes.", 1)])
         except RenderError as error:
             self.fail(
                 "Qwen3 prefix diagnostic: the single-turn render is not prefix-stable in the "
@@ -561,7 +561,7 @@ class Qwen3TokenizerPrefixDiagnosticTests(TestCase):
     def test_earlier_assistant_supervision_and_an_appended_turn(self):
         row = make_row(user("First?"), assistant("Yes."), user("Second?"), assistant("No."))
         try:
-            self.assert_supervised_replies(row, [("Yes.", 2), ("No.", 4)])
+            self.assert_supervised_replies(row, [("Yes.", 1), ("No.", 3)])
         except RenderError as error:
             if error.reason != "prefix_unstable":
                 raise
@@ -574,7 +574,7 @@ class Qwen3TokenizerPrefixDiagnosticTests(TestCase):
             raise SkipTest(report) from None
 
     def assert_supervised_replies(self, row, turns):
-        """Verify that encode_row supervises each reply and its end token, with real offsets."""
+        """Verify each (reply, zero-based assistant index) and its end token using real offsets."""
         full = render_chat(self.tokenizer, self.recipe, row.messages)
         try:
             reference = self.tokenizer(full, add_special_tokens=False, return_offsets_mapping=True)

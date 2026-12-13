@@ -46,7 +46,7 @@ The prior WSL probe saw `prefix_unstable` on the first reply with the empty thin
 
 The real CPU run used Transformers `5.17.0` on WSL with Hugging Face offline mode enabled and CUDA hidden. The eight staged files matched the exact revision's published Git blob IDs or LFS SHA-256 before conversion to the [per-file SHA-256 pin set](evidence/qwen3-tokenizer-pins.json). Tokenizer files and model weights are not checked in.
 
-The locked loader selected the standalone `chat_template.jinja`. With `enable_thinking=False`, the single-turn case failed because the generation prompt was not a prefix of the completed turn. The appended-turn case reported that the shared encoder refused the row because rendering changed earlier text at message 2. The run had 26 passes, one failure, and one diagnostic skip that recorded the appended-turn refusal. Neither result supports promotion. Next, isolate the exact render divergence, then verify one-turn, appended-turn and tool-call supervision by real token offsets before running training.
+The locked loader selected the standalone `chat_template.jinja`. After correcting an off-by-one in the diagnostic's assistant index, the single-turn case passed. The WSL run had 27 passes and one diagnostic skip that recorded the appended-turn refusal. With `enable_thinking=False`, both the generation prompt and the completed final reply contain an empty `<think>` block; the same reply loses that block when a later turn is appended, so the shared encoder refuses the row at message 2. Keep Qwen3 unselectable until a fix preserves correct supervision with real token offsets, including the tool-call case.
 
 ## Run commands
 
