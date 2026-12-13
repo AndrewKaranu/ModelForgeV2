@@ -786,7 +786,9 @@ class JobLedger:
     def mark_launched(self, attempt: AttemptOwner, worker_id: str) -> None:
         """Record a launch before it happens, so a stopped controller can't forget the process."""
         with self._write() as db:
-            self._active(db, attempt)
+            row = self._active(db, attempt)
+            if row["worker_id"] is not None and row["worker_id"] != worker_id:
+                raise JobError("stale_attempt", "This execution attempt is assigned to another worker.")
             db.execute("""
                 UPDATE run_attempts SET worker_id = ?, launched_at = COALESCE(launched_at, ?) WHERE attempt_id = ?
             """, (worker_id, _now(), attempt.attempt_id))

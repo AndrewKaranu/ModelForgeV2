@@ -390,6 +390,15 @@ class JournalTests(TestCase):
         self.assertTrue(self.ledger.claim_training())
         self.assertEqual(self.ledger.get(second.run_id).state, "validating")
 
+    def test_launch_cannot_reassign_an_attempt_to_a_different_worker(self):
+        self.ledger.mark_launched(self.attempt, "ssh-1")
+        restarted = JobLedger(self.store)
+        with self.assertRaises(JobError) as refused:
+            restarted.mark_launched(self.attempt, "ssh-2")
+        self.assertEqual(refused.exception.code, "stale_attempt")
+        (saved,) = restarted.training_attempts()
+        self.assertEqual(saved.worker_id, "ssh-1")
+
     def test_training_needs_a_saved_config_to_be_queued(self):
         with self.assertRaises(JobError) as refused:
             self.ledger.submit(REQUEST, "no config")
