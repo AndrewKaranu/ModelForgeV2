@@ -32,7 +32,7 @@ and completes the fields the runtime trial previously supplied only in scratch s
 | `max_seq_length_limit` | `1024` | Long-context WSL evidence at `max_seq_length=1024`, batch 1, accumulation 1, 3 steps |
 | `runtime_id` | `mf-unsloth-2026.11.12-lock-c09710a61d0d` | `gemma3_trial.runtime_id` of the locked runtime |
 | Default `max_steps`, batch, accumulation, sequence length | `12`, `1`, `4`, `256` | Main WSL smoke run: batch 1, accumulation 4, limit 256, 12 optimizer steps |
-| Other defaults (`learning_rate` 0.0002, `warmup_steps` 3, LoRA 16/16/0, `seed` 3407, `loss_target: assistant_only`, `eval_every_steps` 10, `save_every_steps` 10, `keep_checkpoints` 3) | trial defaults actually read during the WSL smoke run | [GPU trial](mf-003b-gemma3-gpu-trial.md) |
+| Other defaults (`learning_rate` 0.0002, `warmup_steps` 3, LoRA 16/16/0, `seed` 3407, `loss_target: assistant_only`, `eval_every_steps` 10, `save_every_steps` 10, `keep_checkpoints` 3) | defaults carried over from the scratch trial harness | [GPU trial](mf-003b-gemma3-gpu-trial.md) |
 
 The checks in `tests/test_gemma3_test_recipe.py` read the recorded GPU notes, compare the
 documented smoke/context settings with the recipe, and rebuild the expanded benchmark's fixed
@@ -88,7 +88,10 @@ uv run --locked --offline python -B -m unittest discover -s tests -p 'test_gemma
 uv run --locked --offline python -B -m unittest discover -s tests -p 'test_gemma3_recipe.py' -v
 ```
 
-### Isolated WSL browser acceptance
+### Recorded isolated WSL browser rehearsal
+
+The matching benchmark fingerprint above describes the protocol, not dataset compatibility.
+The isolated browser recipe rejects system messages and cannot run that benchmark unchanged.
 
 Run `a211184f49c64396b8225cec665cab68` submitted through Chromium against a loopback WSL
 controller with only the test recipe installed. It trained on 48 synthetic user/assistant rows
