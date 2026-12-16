@@ -43,6 +43,18 @@ class ReconcileFixture(Fixture):
 
 
 class IntentLogTests(TestCase):
+    def test_shared_or_linked_intent_directory_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            public = root / "public"
+            public.mkdir(mode=0o755)
+            public.chmod(0o755)
+            alias = root / "alias"
+            alias.symlink_to(public, target_is_directory=True)
+            for directory in (public, alias):
+                with self.assertRaises(rec.IntentError):
+                    PayloadIntentLog(directory)
+
     def test_record_is_private_replayable_and_binds_the_exact_values(self):
         f = ReconcileFixture(self)
         path = f.dir / "intents" / f"{ID}.json"
@@ -157,6 +169,13 @@ class ReconcileTests(TestCase):
         self.assertTrue((draft / "uv.lock").exists())
         missing_parent = f.reconcile(releases_root=f.dir / "no-such-folder")
         self.assertEqual(missing_parent.state, "absent")
+
+    def test_member_disappearing_during_verification_is_not_an_absent_release(self):
+        f = ReconcileFixture(self)
+        f.run()
+        for error in (runtime_payload.PayloadMissingError("pinned member missing"), FileNotFoundError()):
+            with patch.object(rec, "recover_runtime_payload", side_effect=error):
+                self.assertEqual(f.reconcile().state, "corrupt")
 
     def test_damage_is_corrupt_never_verified_and_never_repaired(self):
         edits = {

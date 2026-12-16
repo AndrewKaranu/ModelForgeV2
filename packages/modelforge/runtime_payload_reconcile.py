@@ -123,6 +123,9 @@ class PayloadIntentLog:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = self.root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise IntentError("intent log must be a private directory owned by this user")
 
     def _path(self, intent_id: str) -> Path:
         return self.root / f"{intent_id}.json"
@@ -174,14 +177,17 @@ def _outcome(raw: bytes, intent: PayloadIntent, releases_root: Path) -> str:
     destination = releases_root / intent.release_name
     try:
         recover_runtime_payload(raw, intent.payload_sha256, intent.bundle_sha256, destination)
-    except PayloadMissingError:
-        return "absent"
+    except (PayloadMissingError, FileNotFoundError):
+        try:
+            destination.lstat()
+        except FileNotFoundError:
+            return "absent"
+        return "corrupt"  # The release exists; a missing member does not make it safe to republish.
     except PayloadDurabilityUnconfirmed:
         return "durability_unconfirmed"
     except PayloadError:
         return "corrupt"
-    except FileNotFoundError:
-        return "absent"  # the releases folder itself does not exist, so nothing was published there
+
     return "verified"
 
 
