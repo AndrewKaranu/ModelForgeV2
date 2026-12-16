@@ -32,7 +32,7 @@ from modelforge.chat_rendering import (
     template_arguments,
 )
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow
-from modelforge.sft_preflight import prepare_split
+from modelforge.sft_preflight import pinned_candidate_encoder, prepare_split
 from modelforge.training_contracts import (
     SETTING_FIELDS,
     ArtifactFile,
@@ -206,8 +206,10 @@ def trained_prompt(tokenizer: Any, recipe: ModelRecipe) -> dict[str, Any]:
     Inference encodes the prompt on its own. If it doesn't get these tokens, the model would be
     served something that it wasn't trained on.
     """
+    # The same selection as prepare_split, so this check sees the masks that training rows get.
+    encoder = pinned_candidate_encoder(recipe) or encode_row
     try:
-        encoded = encode_row(tokenizer, recipe, example_row(recipe))
+        encoded = encoder(tokenizer, recipe, example_row(recipe))
         prompt = served_prompt(tokenizer, recipe)
     except RenderError:
         raise StageError(
