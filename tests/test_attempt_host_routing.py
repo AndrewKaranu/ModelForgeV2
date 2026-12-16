@@ -138,3 +138,85 @@ class PinnedHostRoutingTests(TestCase):
     def test_hosts_are_optional_and_the_local_default_is_unchanged(self):
         training = SftCoordinator(self.ledger, self.store, self.launch_host, {RECIPE.recipe_id: RECIPE})
         self.assertEqual(training.hosts, {})
+
+
+class PreUploadAssignmentTests(TestCase):
+    """An explicit assignment is saved before any worker is touched. A missing target is refused, never replaced."""
+
+    def setUp(self):
+        self.store = DatasetStore(Path(self.enterContext(TemporaryDirectory())))
+        self.ledger = JobLedger(self.store.artifacts)
+        self.ledger.migrate()
+        self.request = make_request(self.store)
+        self.launch_host, self.remote = fake_host("fake"), fake_host("ssh-1")
+        self.training = self.coordinator()
+        self.run = self.training.submit(self.request, "first")
+        self.assertTrue(self.training.tick())
+        (self.attempt,) = self.ledger.training_attempts()
+
+    def coordinator(self, hosts="default", launch_host="default"):
+        return SftCoordinator(
+            self.ledger, self.store, self.launch_host if launch_host == "default" else launch_host,
+            {RECIPE.recipe_id: RECIPE}, hosts={"ssh-1": self.remote} if hosts == "default" else hosts,
+        )
+
+    def assert_only_housekeeping(self, host):
+        housekeeping = {"supports", "attempts_to_clean"}
+        self.assertEqual([call for call in host.mock_calls if call[0] not in housekeeping], [])
+
+    def test_an_unassigned_run_still_prepares_and_launches_on_the_launch_host(self):
+        self.training.tick()
+        self.launch_host.prepare.assert_called_once()
+        self.assertEqual(self.ledger.training_attempts()[0].worker_id, "fake")
+        self.assertEqual(self.remote.mock_calls, [])
+
+    def test_an_assignment_to_the_launch_host_uses_it(self):
+        self.ledger.assign_worker(self.attempt, "fake")
+        self.training.tick()
+        self.launch_host.prepare.assert_called_once()
+        self.assertEqual(self.ledger.training_attempts()[0].worker_id, "fake")
+        self.assertEqual(self.remote.mock_calls, [])
+
+    def test_an_assignment_to_another_worker_is_refused_without_preparing_anywhere(self):
+        self.ledger.assign_worker(self.attempt, "ssh-1")
+        waiting = self.training.submit(self.request, "second")
+        for training in (self.training, self.coordinator(), self.coordinator(hosts={}), self.coordinator(launch_host=None)):
+            training.tick()
+        self.assert_only_housekeeping(self.remote)
+        self.assert_only_housekeeping(self.launch_host)
+        self.launch_host.prepare.assert_not_called()
+        current = self.ledger.get(self.run.run_id)
+        self.assertEqual((current.state, current.worker_active), ("validating", False))
+        self.assertEqual(self.ledger.training_attempts()[0].worker_id, "ssh-1")
+        self.assertIsNone(self.ledger.attempt(self.run.run_id, self.run.attempt_id).launched_at)
+        self.assertEqual(self.ledger.get(waiting.run_id).state, "queued")
+
+    def test_a_missing_assigned_launch_host_does_not_fall_back_to_anything(self):
+        self.ledger.assign_worker(self.attempt, "fake")
+        for training in (self.coordinator(launch_host=None), self.coordinator(launch_host=fake_host("other"))):
+            training.tick()
+        self.launch_host.prepare.assert_not_called()
+        self.assertEqual(self.remote.mock_calls, [])
+        self.assertIsNone(self.ledger.attempt(self.run.run_id, self.run.attempt_id).launched_at)
+
+    def test_a_cancel_before_launch_cannot_start_an_assigned_attempt(self):
+        self.ledger.assign_worker(self.attempt, "fake")
+        cancel(self.ledger, self.run.run_id)
+        self.training.tick()
+        self.launch_host.prepare.assert_not_called()
+        self.launch_host.launch.assert_not_called()
+        self.assertEqual(self.ledger.get(self.run.run_id).state, "cancelled")
+        self.assertEqual(self.ledger.training_attempts(), ())
+
+    def test_refusing_one_assigned_attempt_never_touches_hosts_for_another(self):
+        self.ledger.assign_worker(self.attempt, "ssh-1")
+        cancel(self.ledger, self.run.run_id)
+        self.training.tick()
+        other = self.training.submit(self.request, "second")
+        self.assertTrue(self.training.tick())
+        (second,) = self.ledger.training_attempts()
+        self.assertEqual(second.run_id, other.run_id)
+        self.ledger.assign_worker(second, "ssh-1")
+        self.training.tick()
+        self.assertEqual(self.remote.mock_calls, [])
+        self.launch_host.discard_files.assert_not_called()
