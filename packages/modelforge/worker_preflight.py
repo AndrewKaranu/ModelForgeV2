@@ -32,7 +32,10 @@ RUNTIME_PACKAGES = (
 # Source that decides how the model is trained, along with the runtime's STAGE_FILE. The runtime ID
 # covers only the lockfile, and ModelForge is an editable install, so a change here must block resume.
 _PACKAGE = Path(__file__).resolve().parent
-TRAINER_SOURCES = tuple(_PACKAGE / name for name in ("chat_rendering.py", "sft_preflight.py", "unsloth_loading.py"))
+TRAINER_SOURCES = tuple(
+    _PACKAGE / name
+    for name in ("chat_rendering.py", "qwen3_mask_encoder.py", "sft_preflight.py", "unsloth_loading.py")
+)
 STAGE_FILE = "sft_stage.py"
 _COMPILE_SECONDS = 60
 

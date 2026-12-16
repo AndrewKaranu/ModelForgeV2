@@ -783,10 +783,27 @@ class JobLedger:
             return False
         return manifest.runtime == runtime and can_resume(manifest, config, runtime)
 
+    def assign_worker(self, attempt: AttemptOwner, worker_id: str) -> None:
+        """Save which worker an attempt must use, before anything is prepared on any worker.
+
+        An assignment isn't a launch: it leaves `launched_at` empty. It's kept in the attempt's
+        worker ID, so a restart chooses the same target and a launch can only confirm it.
+        """
+        if not worker_id.strip():
+            raise JobError("invalid_request", "A worker assignment needs a worker ID.")
+        with self._write() as db:
+            row = self._active(db, attempt)
+            if row["worker_id"] is not None and row["worker_id"] != worker_id:
+                raise JobError("stale_attempt", "This execution attempt is assigned to another worker.")
+            # A launch always saves its worker ID, so a launched attempt can't be assigned elsewhere.
+            db.execute("UPDATE run_attempts SET worker_id = ? WHERE attempt_id = ?", (worker_id, attempt.attempt_id))
+
     def mark_launched(self, attempt: AttemptOwner, worker_id: str) -> None:
         """Record a launch before it happens, so a stopped controller can't forget the process."""
         with self._write() as db:
-            self._active(db, attempt)
+            row = self._active(db, attempt)
+            if row["worker_id"] is not None and row["worker_id"] != worker_id:
+                raise JobError("stale_attempt", "This execution attempt is assigned to another worker.")
             db.execute("""
                 UPDATE run_attempts SET worker_id = ?, launched_at = COALESCE(launched_at, ?) WHERE attempt_id = ?
             """, (worker_id, _now(), attempt.attempt_id))

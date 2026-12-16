@@ -329,7 +329,9 @@ test('a late reply never clears a newer request, or opens its own run', { timeou
   await until(() => sent === 1, 'request A to be sent');
   // Leave while A is waiting, come back, dismiss it, and send B.
   await page.goto(`${origin}/#/runs`);
+  await page.getByRole('heading', { name: 'Runs', exact: true }).waitFor();
   await page.goto(`${origin}/#/runs/new`);
+  await page.getByRole('heading', { name: 'Start a run', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Dismiss it' }).click();
   await review(page, { label: 'B' });
   await page.getByRole('button', { name: 'Start run' }).click();
@@ -399,7 +401,9 @@ test('a refusal for a page that was left never removes a resend of the same requ
   const key = await saved();
   // Leave, come back, and send the same request and key again.
   await page.goto(`${origin}/#/runs`);
+  await page.getByRole('heading', { name: 'Runs', exact: true }).waitFor();
   await page.goto(`${origin}/#/runs/new`);
+  await page.getByRole('heading', { name: 'Start a run', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Send it again' }).click();
   await until(() => sent === 2, 'the resend');
   // The refusal for the page that was left arrives while the resend is still waiting.

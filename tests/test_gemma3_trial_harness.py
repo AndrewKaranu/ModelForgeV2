@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -325,6 +325,157 @@ class CompareTests(Scratch):
                 trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
         run.assert_not_called()
 
+    def fake_expanded_evaluation(self, layout, python, name, timeout, *, folder=None, stage_file=None):
+        self.assertEqual(name, "evaluate")
+        self.assertEqual(stage_file, trial.EVAL_STAGE_FILE)
+        spec = trial.EvalAttemptSpec.model_validate_json((folder / trial.SPEC).read_bytes())
+        protocol = trial.EvalProtocol.model_validate_json((folder / trial.CONFIG).read_bytes())
+        self.assertEqual(protocol, spec.config.protocol(protocol.precision))
+        rows = trial.expanded_held_out_text_rows()
+        wrong = spec.config.model.kind == "base"
+        lines = []
+        for row in rows:
+            expected = row.messages[-1].content
+            raw = trial.EvalRawCase(
+                row_id=row.row_id, prompt_sha256=hashlib.sha256(row.row_id.encode("utf-8")).hexdigest(),
+                prompt_tokens=5, output_tokens=3, output="wrong" if wrong else expected, finish="stop",
+            )
+            lines.append(raw.model_dump_json())
+        data = ("\n".join(lines) + "\n").encode("utf-8")
+        self.assertTrue((folder / trial.OUTBOX).is_dir())
+        (folder / trial.OUTBOX / trial.EVAL_OUTPUT).write_bytes(data)
+        return {
+            "messages": [trial.EvaluationDone(output=trial.ArtifactFile(
+                path=trial.EVAL_OUTPUT, artifact=trial.ArtifactRef.from_bytes(data)))],
+            "returncode": 0, "timed_out": False, "elapsed_seconds": 0.1, "vram_nvidia_smi": {},
+        }
+
+    def test_compare_expanded_scores_all_32_in_a_fresh_result_location(self):
+        config, runtime, manifest, manifest_raw = self.prepared()
+        original_train = self.layout.report("train").read_bytes()
+        specs = []
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            specs.append((folder, trial.EvalAttemptSpec.model_validate_json(
+                (folder / trial.SPEC).read_bytes())))
+            return self.fake_expanded_evaluation(layout, python, name, timeout, folder=folder, stage_file=stage_file)
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            summary = trial.phase_compare_expanded(self.layout, Path("/usr/bin/python3"), 1, 64)
+
+        self.assertEqual([folder for folder, _ in specs], [
+            self.layout.expanded_eval_folder("base"), self.layout.expanded_eval_folder("adapter")])
+        base_spec, adapter_spec = specs[0][1], specs[1][1]
+        self.assertEqual((base_spec.config.model.kind, adapter_spec.config.model.kind), ("base", "adapter"))
+        self.assertFalse(base_spec.adapter_files)
+        self.assertEqual(len(adapter_spec.adapter_files), len(manifest.files))
+        self.assertEqual(base_spec.config.protocol(config.precision).fingerprint(),
+                         adapter_spec.config.protocol(config.precision).fingerprint())
+        self.assertEqual((base_spec.config.case_count, adapter_spec.config.case_count), (32, 32))
+        self.assertEqual((base_spec.config.request.suite.dataset_id, base_spec.config.request.suite.version_id),
+                         (trial.EXPANDED_SUITE_ID, trial.EXPANDED_SUITE_VERSION))
+        self.assertEqual((base_spec.config.protocol(config.precision).decoding,
+                          base_spec.config.protocol(config.precision).max_new_tokens), ("greedy", 64))
+        self.assertEqual(adapter_spec.config.overlap, 0)
+
+        base = json.loads(self.layout.expanded_report("eval-base").read_bytes())
+        adapter = json.loads(self.layout.expanded_report("eval-adapter").read_bytes())
+        self.assertEqual(len(base["results"]), 32)
+        self.assertEqual((base["metrics"]["overall"]["correct"], adapter["metrics"]["overall"]["correct"]), (0, 32))
+        self.assertEqual(base["protocol_sha256"], adapter["protocol_sha256"])
+        self.assertEqual(summary["phase"], "compare-expanded")
+        self.assertEqual(summary["held_out_rows"], 32)
+        self.assertEqual(summary["result_location"], "expanded/reports")
+        self.assertEqual(summary["suite"]["version_id"], trial.EXPANDED_SUITE_VERSION)
+        self.assertTrue(summary["adapter_files_unchanged"])
+        self.assertEqual(summary["adapter"]["files"], {file.path: file.artifact.sha256 for file in manifest.files})
+        self.assertEqual([group["group"] for group in summary["groups"]], list(trial.EXPANDED_GROUP_NAMES))
+        self.assertEqual([len(group["rows"]) for group in summary["groups"]], [8, 8, 8, 8])
+        self.assertEqual([group["paired"]["fixed"] for group in summary["groups"]], [8, 8, 8, 8])
+        self.assertEqual([row["change"] for row in summary["comparison"]["rows"]][:3], ["fixed"] * 3)
+        self.assertEqual(summary["errors"], [])
+        self.assertEqual(summary["truncation"], [])
+
+        # The eight-case evidence and result folders are untouched.
+        self.assertEqual(self.layout.report("train").read_bytes(), original_train)
+        self.assertFalse(self.layout.report("eval-base").exists())
+        self.assertFalse(self.layout.report("eval-adapter").exists())
+        self.assertFalse(self.layout.report("compare").exists())
+        self.assertFalse(self.layout.eval_folder("base").exists())
+        self.assertFalse(self.layout.eval_folder("adapter").exists())
+
+    def test_compare_expanded_keeps_the_existing_eight_case_comparison_and_adapter_unchanged(self):
+        self.prepared()
+        with patch.object(trial, "run_stage", side_effect=self.fake_evaluation):
+            trial.phase_compare(self.layout, Path("/usr/bin/python3"), 1, 16)
+        paths = [self.layout.report(name) for name in ("eval-base", "eval-adapter", "compare")]
+        before = {path: path.read_bytes() for path in paths}
+        attempt_before = trial.attempt_sha256(self.layout.folder)
+
+        with patch.object(trial, "run_stage", side_effect=self.fake_expanded_evaluation):
+            summary = trial.phase_compare_expanded(self.layout, Path("/usr/bin/python3"), 1, 64)
+
+        self.assertEqual({path: path.read_bytes() for path in paths}, before)
+        self.assertEqual(trial.attempt_sha256(self.layout.folder), attempt_before)
+        self.assertTrue(summary["adapter_files_unchanged"])
+        self.assertEqual(summary["held_out_rows"], 32)
+
+    def test_compare_expanded_records_per_group_errors_and_truncation(self):
+        self.prepared()
+
+        def run(layout, python, name, timeout, *, folder=None, stage_file=None):
+            result = self.fake_expanded_evaluation(layout, python, name, timeout, folder=folder, stage_file=stage_file)
+            spec = trial.EvalAttemptSpec.model_validate_json((folder / trial.SPEC).read_bytes())
+            raw = [json.loads(line) for line in
+                   (folder / trial.OUTBOX / trial.EVAL_OUTPUT).read_text(encoding="utf-8").splitlines()]
+            if spec.config.model.kind == "base":
+                raw[0].update(output_tokens=64, finish="length")
+                raw[9].update(output="", output_tokens=0, finish="error", error_code="generation_failed")
+            else:
+                raw[17].update(output_tokens=64, finish="length")
+            data = ("\n".join(json.dumps(item) for item in raw) + "\n").encode("utf-8")
+            (folder / trial.OUTBOX / trial.EVAL_OUTPUT).write_bytes(data)
+            result["messages"] = [trial.EvaluationDone(output=trial.ArtifactFile(
+                path=trial.EVAL_OUTPUT, artifact=trial.ArtifactRef.from_bytes(data)))]
+            return result
+
+        with patch.object(trial, "run_stage", side_effect=run):
+            summary = trial.phase_compare_expanded(self.layout, Path("/usr/bin/python3"), 1, 64)
+
+        base, adapter = summary["groups"][0]["base"], summary["groups"][0]["adapter"]
+        self.assertEqual((base["truncated"], base["failed"], adapter["truncated"]), (1, 0, 0))
+        self.assertEqual(summary["groups"][1]["base"]["failed"], 1)
+        self.assertEqual(summary["groups"][2]["adapter"]["truncated"], 1)
+        self.assertEqual(summary["groups"][1]["errors"]["base"], [
+            {"row_id": "gemma-expanded:10", "finish": "error", "error_code": "generation_failed"}])
+        self.assertEqual(summary["groups"][0]["truncation"]["base"], [
+            {"row_id": "gemma-expanded:1", "output_tokens": 64}])
+        self.assertEqual(summary["groups"][2]["truncation"]["adapter"], [
+            {"row_id": "gemma-expanded:18", "output_tokens": 64}])
+        self.assertEqual({item["target"] for item in summary["errors"]}, {"base"})
+        self.assertEqual({(item["target"], item["row_id"]) for item in summary["truncation"]},
+                         {("base", "gemma-expanded:1"), ("adapter", "gemma-expanded:18")})
+
+    def test_compare_expanded_refuses_a_changed_frozen_fixture_before_writing(self):
+        self.prepared()
+        with tempfile.TemporaryDirectory() as temporary:
+            changed = Path(temporary) / "gemma3-expanded-heldout-text.rows.jsonl"
+            changed.write_bytes(b'{"row_id":"gemma-expanded:1"}\n')
+            with patch.object(trial, "EXPANDED_FIXTURE", changed):
+                with patch.object(trial, "run_stage") as run:
+                    with self.assertRaisesRegex(SystemExit, "pinned"):
+                        trial.phase_compare_expanded(self.layout, Path("/usr/bin/python3"), 1, 64)
+            run.assert_not_called()
+        self.assertFalse(self.layout.expanded.exists())
+
+    def test_compare_expanded_reports_are_never_overwritten(self):
+        self.prepared()
+        trial.write_json_new(self.layout.expanded_report("compare"), {"passed": True})
+        with patch.object(trial, "run_stage") as run:
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                trial.phase_compare_expanded(self.layout, Path("/usr/bin/python3"), 1, 64)
+        run.assert_not_called()
+
 
 class CompareInvocationTests(TestCase):
     def test_compare_is_an_opt_in_cli_command_with_a_deterministic_reply_limit(self):
@@ -347,6 +498,33 @@ class CompareInvocationTests(TestCase):
             self.assertEqual(seen, {
                 "scratch": scratch, "python": Path(sys.executable), "timeout": 12.0, "max_new_tokens": 32,
             })
+
+    def test_compare_expanded_is_an_opt_in_cli_command_with_no_suite_selector(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary) / "scratch"
+            scratch.mkdir()
+            seen = {}
+
+            def compare_expanded(layout, python, timeout, max_new_tokens):
+                seen.update(scratch=layout.scratch, python=python, timeout=timeout, max_new_tokens=max_new_tokens)
+                return {"passed": True}
+
+            with patch.object(trial, "phase_compare_expanded", side_effect=compare_expanded):
+                with redirect_stdout(io.StringIO()):
+                    status = trial.main([
+                        "compare-expanded", "--scratch", str(scratch), "--python", sys.executable,
+                        "--timeout", "12", "--max-new-tokens", "64",
+                    ])
+            self.assertEqual(status, 0)
+            self.assertEqual(seen, {
+                "scratch": scratch, "python": Path(sys.executable), "timeout": 12.0, "max_new_tokens": 64,
+            })
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    trial.main([
+                        "compare-expanded", "--scratch", str(scratch), "--python", sys.executable,
+                        "--suite", str(scratch / "suite.jsonl"),
+                    ])
 
 
 class ResumeTests(Scratch):

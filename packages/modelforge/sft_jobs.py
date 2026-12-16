@@ -360,8 +360,13 @@ class SftCoordinator:
                 self._manage_observed(attempt, observer)
             return
         if not attempt.launched:
-            if self.host is not None:
+            # An unassigned attempt takes the original path. An explicit assignment is never replaced:
+            # only the launch host may prepare it, and any other target is refused untouched until a
+            # later slice can scope remote preparation and its cleanup.
+            if self.host is not None and attempt.worker_id in (None, self.host.worker_id):
                 self._start(attempt)
+            elif attempt.worker_id is not None:
+                self._refuse_assignment(attempt)
             return
         # A launch saved its worker ID before it happened. That worker owns the attempt from then on.
         host = self._pinned_host(attempt)
@@ -393,6 +398,12 @@ class SftCoordinator:
             self._refused.add(attempt.attempt_id)
             _LOGGER.warning("No host is configured for a launched training attempt's worker; leaving it alone")
         return None
+
+    def _refuse_assignment(self, attempt: TrainingAttempt) -> None:
+        """Leave an assigned, unlaunched attempt owned. Nothing is prepared, written or cleaned anywhere."""
+        if attempt.attempt_id not in self._refused:
+            self._refused.add(attempt.attempt_id)
+            _LOGGER.warning("No usable host for an assigned training attempt's worker; leaving it alone")
 
     def _manage_observed(self, attempt: TrainingAttempt, observer: SshAttemptObserver) -> None:
         state = observer.probe()

@@ -251,7 +251,7 @@ class RuntimeTests(TestCase):
 
     def test_trainer_hash_covers_names_and_content_but_not_line_endings(self):
         self.assertEqual({path.name for path in TRAINER_SOURCES}, {
-            "chat_rendering.py", "sft_preflight.py", "unsloth_loading.py"})
+            "chat_rendering.py", "qwen3_mask_encoder.py", "sft_preflight.py", "unsloth_loading.py"})
         self.assertEqual(STAGE_FILE, "sft_stage.py")
         self.assertTrue(all(path.is_file() for path in (*TRAINER_SOURCES, RUNTIME / STAGE_FILE)))
         directory = Path(self.enterContext(TemporaryDirectory()))
