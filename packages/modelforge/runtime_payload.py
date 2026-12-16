@@ -271,3 +271,118 @@ def materialize_runtime_payload(
     except OSError as exc:
         raise PayloadDurabilityUnconfirmed("Runtime payload published; durability unconfirmed") from exc
     return destination
+
+
+# Recovery: a separate, read-only verifier for "renamed, but the parent sync was interrupted". It takes no store and has
+# no write, repair, replace or activate path. Absence, damage and anything unexpected are refusals, never success.
+
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK  # NONBLOCK: a planted FIFO must not hang the verifier
+_REFUSED_OPEN = (errno.ELOOP, errno.ENOTDIR, errno.EISDIR, errno.ENXIO, errno.EMLINK)
+
+
+class PayloadMissingError(PayloadError):
+    """The destination or a pinned member is absent. That is not a verified payload."""
+
+
+def _open_entry(parent_fd: int, name: str, flags: int) -> int:
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError as exc:
+        raise PayloadMissingError(f"{name} is missing") from exc
+    except OSError as exc:
+        if exc.errno in _REFUSED_OPEN:
+            raise PayloadError(f"{name} is not the plain entry the payload requires") from exc
+        raise
+
+
+def _open_private_dir(parent_fd: int, name: str) -> int:
+    descriptor = _open_entry(parent_fd, name, _DIR_FLAGS)
+    info = os.fstat(descriptor)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(descriptor)
+        raise PayloadError(f"{name} must be a folder owned by this user with mode 0700")
+    return descriptor
+
+
+def _same_names(dir_fd: int, expected: set[str]) -> None:
+    found = set(os.listdir(dir_fd))
+    if found != expected:
+        raise PayloadError(f"payload folder has {sorted(found - expected)} unexpected and {sorted(expected - found)} missing entries")
+
+
+def _verify_file(dir_fd: int, name: str, ref: ArtifactRef, rel: str) -> None:
+    descriptor = _open_entry(dir_fd, name, _FILE_FLAGS)
+    try:
+        before = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid()
+            or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size != ref.size_bytes
+        ):
+            raise PayloadError(f"payload member {rel!r} is not a private single-link file of the pinned size")
+        digest, total = hashlib.sha256(), 0
+        while True:
+            chunk = os.read(descriptor, min(CHUNK, ref.size_bytes - total + 1))  # never more than one byte past the pin
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > ref.size_bytes:
+                break
+            digest.update(chunk)
+        after = os.fstat(descriptor)
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+            raise PayloadError(f"payload member {rel!r} changed while it was read")
+        if total != ref.size_bytes or digest.hexdigest() != ref.sha256:
+            raise PayloadError(f"payload member {rel!r} does not match its pinned digest")
+    finally:
+        os.close(descriptor)
+
+
+def recover_runtime_payload(raw: bytes, trusted_sha256: str, trusted_bundle_sha256: str, destination: Path) -> Path:
+    """Verify an already published destination against the trusted manifest, then sync it and its parent.
+
+    Only for finishing a materialization whose process stopped after the rename and before the parent sync. It never
+    writes, repairs, replaces or activates. Raises `PayloadError` (`PayloadMissingError` when absent) when the
+    destination is not exactly the pinned payload, and `PayloadDurabilityUnconfirmed` when it verified but a sync failed.
+    """
+    refs = _parse_manifest(raw, trusted_sha256, trusted_bundle_sha256)
+    destination = _check_destination(destination)
+    name = destination.name
+    top = {rel: ref for rel, ref in refs.items() if "/" not in rel}
+    recipes = {PurePosixPath(rel).name: (rel, ref) for rel, ref in refs.items() if "/" in rel}
+    parent_fd = os.open(destination.parent, _DIR_FLAGS)
+    folders: list[int] = []
+    try:
+        _check_parent(parent_fd)
+        dest_fd = _open_private_dir(parent_fd, name)
+        folders.append(dest_fd)
+        _same_names(dest_fd, set(top) | ({"recipes"} if recipes else set()))
+        for rel, ref in top.items():
+            _verify_file(dest_fd, rel, ref, rel)
+        if recipes:
+            recipes_fd = _open_private_dir(dest_fd, "recipes")
+            folders.append(recipes_fd)
+            _same_names(recipes_fd, set(recipes))
+            for member, (rel, ref) in recipes.items():
+                _verify_file(recipes_fd, member, ref, rel)
+            _same_names(recipes_fd, set(recipes))
+            linked_recipes, pinned_recipes = os.lstat("recipes", dir_fd=dest_fd), os.fstat(recipes_fd)
+            if (linked_recipes.st_dev, linked_recipes.st_ino) != (pinned_recipes.st_dev, pinned_recipes.st_ino):
+                raise PayloadError("recipe folder was replaced during verification")
+        _same_names(dest_fd, set(top) | ({"recipes"} if recipes else set()))  # nothing was added while reading
+        linked, pinned = os.lstat(name, dir_fd=parent_fd), os.fstat(dest_fd)
+        if (linked.st_dev, linked.st_ino) != (pinned.st_dev, pinned.st_ino):
+            raise PayloadError("destination was replaced during verification")
+        current, held = os.stat(destination.parent), os.fstat(parent_fd)
+        if (current.st_dev, current.st_ino) != (held.st_dev, held.st_ino):
+            raise PayloadError("destination parent was replaced during verification")
+        try:
+            for descriptor in reversed(folders):  # recipes, then the destination
+                os.fsync(descriptor)
+            os.fsync(parent_fd)
+        except OSError as exc:
+            raise PayloadDurabilityUnconfirmed("Runtime payload verified; durability unconfirmed") from exc
+    finally:
+        for descriptor in folders:
+            os.close(descriptor)
+        os.close(parent_fd)
+    return destination
