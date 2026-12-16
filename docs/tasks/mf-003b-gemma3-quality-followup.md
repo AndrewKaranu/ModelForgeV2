@@ -1,19 +1,19 @@
 # MF-003b Gemma 3 catalog decision and expanded held-out benchmark
 
-Status: Review. The CPU check is implemented; the expanded benchmark has not run on a GPU.
+Status: Review. The CPU check and the opt-in expanded comparison path are implemented; the expanded benchmark has not run on a GPU.
 [Issue #28](https://github.com/AndrewKaranu/ModelForgeV2/issues/28)
 
 Implementation: OpenCode. Verification: locked offline test suite.
 Milestone: second and third model family verification.
 Dependencies: [scored trial](mf-003b-gemma3-gpu-trial.md), [resume and long-context evidence](mf-003b-gemma3-gpu-trial.md#checkpoint-resume-opt-in).
-Base commit: `5948cdaa8829c28d468c1f19baf58509c78cb282`.
-Branch: `gemma-quality-followup`.
+Base commit: `160df0bf7b09fd8040c9184e8a6ddd0442f5c976`.
+Branch: `gemma-expanded-gpu-harness`.
 
 ## Outcome
 
 The Gemma 3 candidate stays `unverified` and outside the selectable catalog. This change records how to read
-the eight-case score without overclaiming, adds a larger deterministic synthetic held-out benchmark that is
-test-only for now, and makes the CPU-side benchmark and exact-score checks repeatable. It changes no recipe,
+the eight-case score without overclaiming, adds a larger deterministic synthetic held-out benchmark, and makes
+the CPU-side benchmark, exact-score, and separate expanded comparison checks repeatable. It changes no recipe,
 lock, runtime stage, catalog entry, or existing score artifact.
 
 ## Current evidence and what the 5/8 vs 4/8 result means
@@ -33,9 +33,9 @@ The existing eight rows, suite IDs, protocol hash, and report evidence remain as
 ## Expanded held-out benchmark
 
 The benchmark is `tests/fixtures/gemma3-expanded-heldout-text.rows.jsonl`: 32 synthetic text-only cases,
-four times the current suite. It is test data, not a runtime suite, and the opt-in harness does not read it.
-Wiring it into the existing comparison would change the recorded eight-case protocol, so a future GPU run
-needs a separate suite reference and a fresh scratch folder.
+four times the current suite. Its SHA-256 is pinned in the runtime harness. There is no command-line suite
+path: the opt-in `compare-expanded` command reads only this fixture, pins it under
+`$SCRATCH/expanded/datasets`, and leaves the eight-case suite and protocol untouched.
 
 | Group | Rows | What is scored |
 | --- | --- | --- |
@@ -63,6 +63,32 @@ decoding, scorer, and runtime. Scoring trims outer whitespace only; a changed an
 limit is incorrect. The CPU check builds the protocol twice and asserts the same fingerprint and a base-only
 request, but it does not claim a model score.
 
+## Opt-in expanded comparison
+
+`compare-expanded` runs after `verify` in a scratch folder that already has the published adapter. It
+reuses the same exact pinned base, the same independently reloaded and manifest-checked adapter, the same
+greedy decoding, the same 64-token reply limit, and the same `SCORER_VERSION` scorer as `compare`. It
+scores every one of the 32 frozen cases and writes nothing to the eight-case paths:
+
+- `$SCRATCH/expanded/datasets/held-out-expanded/` pins the 32-case shard and manifest.
+- `$SCRATCH/expanded/evals/base/` and `$SCRATCH/expanded/evals/adapter/` hold the two evaluation attempts.
+- `$SCRATCH/expanded/reports/eval-base.json`, `eval-adapter.json`, and `compare.json` hold the reports.
+
+From `runtimes/unsloth`, after `verify` passed in the same scratch folder:
+
+```sh
+uv run --locked --offline python gemma3_trial.py compare-expanded \
+  --scratch "$SCRATCH" --python .venv/bin/python --max-new-tokens 64
+```
+
+The command refuses a fixture whose bytes differ from the pinned SHA-256, a missing or changed adapter
+manifest, any overlap with the fixtures, an out-of-order or token-inconsistent evaluation, and an existing
+expanded result. It never writes to the source attempt or to `reports/`, `evals/`, or `datasets/` used by
+the eight-case comparison. The compact report records the protocol hash, per-group counts for both targets,
+paired changes (`fixed`, `regressed`, `still_correct`, `still_wrong`), and the row IDs and output-token counts
+for errors and truncation. The four groups are the destination, numeric-reference, and issue-label suites
+without a system turn, then the destination suite with eight system instructions.
+
 ## Catalog promotion gate
 
 The candidate remains outside `runtimes/unsloth/recipes` and keeps `status: unverified`.
@@ -71,9 +97,10 @@ The candidate remains outside `runtimes/unsloth/recipes` and keeps `status: unve
    passed on WSL. The eight-case comparison verified scoring but did not show an improvement.
 2. **Benchmark construction and scoring:** the CPU check in this change must pass. This is necessary but not
    sufficient.
-3. **Expanded GPU evidence:** run the exact base and adapter on the 32-case benchmark in a fresh scratch folder
-   under one pinned protocol. Record per-group counts, paired changes, failures, truncation, and the protocol
-   fingerprint. A single better or worse count still does not promote the candidate.
+3. **Expanded GPU evidence:** run the exact base and adapter on the 32-case benchmark through
+   `compare-expanded` in a fresh expanded result location under one pinned protocol. Record per-group counts,
+   paired changes, failures, truncation, and the protocol fingerprint. A single better or worse count still
+   does not promote the candidate.
 4. **Issue #28 acceptance:** template, tools, special tokens, architecture, measurements, artifacts, and
    generation-config items must be recorded as supported or explicitly unsupported, then independently
    reviewed. Only that gate can change the catalog, and this change does not open it.
@@ -89,29 +116,45 @@ uv run --locked --offline python -m unittest discover -s tests -p 'test_gemma3_t
 
 The first command runs six CPU-only checks: fixture reproducibility, size and balance, zero training overlap,
 exact scoring, fixed base protocol construction, and preservation of the current eight-case evidence and
-catalog state. The second confirms the ordinary trial harness tests still pass. Neither command loads a model,
-tokenizer, GPU, network, or remote host, and neither writes outside a temporary folder.
+catalog state. The second confirms the ordinary trial harness tests, including the expanded comparison path,
+still pass. Neither command loads a model, tokenizer, GPU, network, or remote host, and neither writes outside
+a temporary folder.
 
 Observed on this macOS checkout with the locked offline environment: the new file passed 6 tests, the trial
-harness passed 49 tests, and the Gemma recipe file passed 4 tests with its two opt-in classes skipped. Before
-the fixture was written, the reproducibility test failed on the missing file; after it was written, every
-check passed.
+harness passed 55 tests, and the Gemma recipe file passed 4 tests with its two opt-in classes skipped. Before
+the expanded path was written, its six new harness checks failed on the missing fixture constant, report
+location, and command; after the implementation they passed. Before the fixture was written, the
+reproducibility test failed on the missing file; after it was written, every check passed.
 
 ## Implementation handoff
 
 Changed files:
 
+- `runtimes/unsloth/gemma3_trial.py` adds the fixed-fixture `compare-expanded` path and its separate result
+  location; the existing `compare` behavior is unchanged.
+- `tests/test_gemma3_trial_harness.py` adds the six CPU checks for the expanded path, including the frozen
+  fixture, fresh paths, per-group pairing, errors, truncation, overwrite refusal, and CLI suite restriction.
 - `tests/test_gemma3_quality_benchmark.py` builds and checks the expanded benchmark and exact scoring.
 - `tests/fixtures/gemma3-expanded-heldout-text.rows.jsonl` is the checked-in 32-case benchmark.
-- `docs/tasks/mf-003b-gemma3-quality-followup.md` records the interpretation and gate.
+- `docs/tasks/mf-003b-gemma3-quality-followup.md` records the interpretation, path, and gate.
 - `docs/tasks/mf-003b-gemma3-gpu-trial.md` links here without changing its recorded scores.
 
 No GPU, SSH, asset download, recipe, lock, or catalog change was made.
 
-## Remaining uncertainty and next action
+## Expanded WSL GPU result
 
-The expanded benchmark has not been rendered by the pinned tokenizer or run on the GPU. Prompt length, reply
-limit behavior, and model scores on it are still unknown. The next step is a reviewed follow-up that adds an
-opt-in harness path for a separate suite and fresh scratch folder, then runs it on an idle GPU against the
-exact base and adapter. Until that evidence and the issue #28 checklist are reviewed, the catalog decision
-stays closed.
+The RTX 3070 Ti run at `5d05fc9a2e6f2282bc8a329890dc3607e0a6fe17` completed all 32 matched cases. The exact
+base scored **26/32** and the verified adapter scored **27/32**. Two issue-label cases improved (`:17`, `:21`)
+and one destination case with a system instruction regressed (`:31`). Neither target had failures or
+truncations. The adapter files were unchanged, and the original eight-case report matched its scratch copy.
+
+| Group | Base | Adapter |
+| --- | ---: | ---: |
+| Destination, no system turn | 8/8 | 8/8 |
+| Numeric reference | 8/8 | 8/8 |
+| Issue label | 4/8 | 6/8 |
+| Destination, with system turn | 6/8 | 5/8 |
+
+Protocol SHA-256: `92fecb67b547e68e8b98f00e7e057346d66ef8dd897c9a39c14bae4053d4642c`. The one-case net
+gain is specific to this synthetic suite, not a general quality claim. Catalog selection remains gated on
+review of the supported capabilities and the issue #28 checklist.
