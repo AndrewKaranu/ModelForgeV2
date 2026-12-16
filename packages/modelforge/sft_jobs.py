@@ -328,6 +328,22 @@ class SftCoordinator:
             include_eval=self.evaluation_available, include_sft=self.available,
         )
 
+    def claim_assigned(self, run_id: str, attempt_id: str, worker_id: str) -> TrainingAttempt:
+        """Claim one exact queued attempt for a configured target, saving the target with the claim.
+
+        Internal, for trusted controller code only. The target must be this coordinator's launch
+        host or an injected host that supports the run's kind. Otherwise nothing changes and the
+        run stays queued. A refusal is never a reason to start the attempt anywhere else.
+        """
+        host = self.host if self.host is not None and worker_id == self.host.worker_id else self.hosts.get(worker_id)
+        kind = self.ledger.get(run_id).kind
+        if host is None or kind not in ("sft", "eval") or not host.supports(kind) or (kind == "sft" and not self.recipes):
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        # The ledger checks the run, attempt, idle worker and cancel ordering in the same transaction.
+        return self.ledger.claim_assigned_training(
+            run_id, attempt_id, worker_id, include_sft=kind == "sft", include_eval=kind == "eval",
+        )
+
     def _clean_finished(self) -> None:
         """Retry cleanup that a stopped controller or a storage error left unfinished."""
         if self.host is None or time.monotonic() < self._next_cleanup:
