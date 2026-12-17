@@ -14,6 +14,12 @@ from .training_contracts import ModelRecipe, RunError
 
 # Weights, tokenizer, and config files only. This leaves out pickled weights and Python code.
 _FILES = ("*.json", "*.safetensors", "*.jinja", "*.model", "*.txt")
+HUB_ENDPOINT = "https://huggingface.co"
+LOCAL_MODEL_FILES = (
+    "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+    "special_tokens_map.json", "added_tokens.json", "chat_template.jinja", "tokenizer.model",
+    "vocab.json", "merges.txt", "model.safetensors", "model.safetensors.index.json", "model-*-of-*.safetensors",
+)
 _WEIGHTS = "model.safetensors"
 _WEIGHTS_INDEX = "model.safetensors.index.json"
 
@@ -34,7 +40,7 @@ def _hub_snapshot(**arguments) -> str:
     return snapshot_download(**arguments)
 
 
-def _is_complete(folder: Path) -> bool:
+def _is_complete(folder: Path, *, strict: bool = False) -> bool:
     """Check the files needed for loading.
 
     Building masks needs token positions, so the tokenizer must be a fast one, which is
@@ -46,27 +52,36 @@ def _is_complete(folder: Path) -> bool:
     try:
         if (folder / _WEIGHTS_INDEX).is_file():
             shards = set(json.loads((folder / _WEIGHTS_INDEX).read_text(encoding="utf-8"))["weight_map"].values())
-            if not shards or any(PurePosixPath(shard).name != shard for shard in shards):
+            if not shards or any(
+                PurePosixPath(shard).name != shard or (strict and not shard.endswith(".safetensors"))
+                for shard in shards
+            ):
                 return False
             names.extend(shards)
         else:
             names.append(_WEIGHTS)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    return all((folder / name).is_file() for name in names)
+    return all((folder / name).is_file() for name in names) and (
+        not strict or not (folder / "adapter_config.json").is_file()
+    )
 
 
-def _snapshot(recipe: ModelRecipe, download: Callable[..., str], *, local_files_only: bool) -> Path:
+def _snapshot(
+    recipe: ModelRecipe, download: Callable[..., str], *, local_files_only: bool, hf_token: str | None = None,
+) -> Path:
     template_arguments(recipe)  # Refuse an unusable recipe before downloading anything.
     base = recipe.base_model
     if recipe.tokenizer_revision != base.revision:
         raise RecipeRefusedError("Recipes with different model and tokenizer revisions aren't supported yet.")
+    local = recipe.recipe_id.startswith("local-hf-")
     name = f"{base.repo_id} at {base.revision[:12]}"
     try:
-        # The first recipe is public, so never send a saved Hugging Face token.
+        arguments = {"endpoint": HUB_ENDPOINT} if local and not local_files_only else {}
         found = download(
-            repo_id=base.repo_id, revision=base.revision, allow_patterns=list(_FILES),
-            local_files_only=local_files_only, token=False,
+            repo_id=base.repo_id, revision=base.revision, allow_patterns=list(LOCAL_MODEL_FILES if local else _FILES),
+            local_files_only=local_files_only, token=hf_token if local and not local_files_only and hf_token else False,
+            **arguments,
         )
         # Follow links, so a link to another revision's folder is refused.
         folder = Path(found).resolve(strict=True)
@@ -77,7 +92,7 @@ def _snapshot(recipe: ModelRecipe, download: Callable[..., str], *, local_files_
     repository = "models--" + base.repo_id.replace("/", "--")
     if (folder.name, folder.parent.name, folder.parent.parent.name) != (base.revision, "snapshots", repository):
         raise BaseModelUnavailableError(f"The files found aren't {name}. Check the Hugging Face cache, then retry.")
-    if not _is_complete(folder):
+    if not _is_complete(folder, strict=local):
         raise BaseModelUnavailableError(f"The download of {name} is incomplete. Run preflight again, then retry.")
     return folder
 
@@ -85,6 +100,13 @@ def _snapshot(recipe: ModelRecipe, download: Callable[..., str], *, local_files_
 def download_base_snapshot(recipe: ModelRecipe, *, download: Callable[..., str] = _hub_snapshot) -> Path:
     """Download the pinned base model if needed, and return its folder. Only preflight uses the network."""
     return _snapshot(recipe, download, local_files_only=False)
+
+
+def download_local_snapshot(recipe: ModelRecipe, *, hf_token: str | None = None) -> Path:
+    """Explicit local-recipe provisioning; no credentials outside this Hub download."""
+    if not recipe.recipe_id.startswith("local-hf-"):
+        raise ValueError("Only local recipes use this provisioning path")
+    return _snapshot(recipe, _hub_snapshot, local_files_only=False, hf_token=hf_token)
 
 
 def find_base_snapshot(recipe: ModelRecipe, *, download: Callable[..., str] = _hub_snapshot) -> Path:

@@ -8,7 +8,7 @@ they are not chained or repeated.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
@@ -128,6 +128,7 @@ def _includes(rendered: str, text: str) -> bool:
 
 def _check_content(
     tokenizer: Any, recipe: ModelRecipe, row: ConversationRow, full: str, spans: dict[int, tuple[int, int]],
+    *, final_reply_only: bool = False,
 ) -> None:
     """Catch text, tool calls, or tools that the template silently leaves out.
 
@@ -146,6 +147,8 @@ def _check_content(
 
     for index, message in enumerate(row.messages):
         is_assistant = isinstance(message, AssistantMessage)
+        if final_reply_only and is_assistant and index not in spans:
+            continue  # Each earlier reply is checked in its own inference context.
         # Compare an assistant message without later ones, which may depend on its calls.
         start, end = spans.get(index, (0, len(full)))
         following = () if is_assistant else row.messages[index + 1:]
@@ -223,3 +226,53 @@ def encode_row(tokenizer: Any, recipe: ModelRecipe, row: ConversationRow) -> Enc
         for position in supervised:
             labels[position] = input_ids[position]
     return EncodedRow(row_id=row.row_id, input_ids=input_ids, labels=tuple(labels))
+
+
+def encode_reply_rows(tokenizer: Any, recipe: ModelRecipe, row: ConversationRow) -> tuple[EncodedRow, ...]:
+    """Render each reply against exactly the prompt used when serving that reply."""
+    examples = []
+    for index, message in enumerate(row.messages):
+        if not isinstance(message, AssistantMessage):
+            continue
+        prefix = render_chat(tokenizer, recipe, row.messages[:index], row.tools, add_generation_prompt=True)
+        turn = row.model_copy(update={"messages": row.messages[:index + 1]})
+        full = render_chat(tokenizer, recipe, turn.messages, row.tools)
+        if not prefix or not full.startswith(prefix) or full == prefix:
+            raise RenderError("prefix_unstable", f"Message {index + 1} doesn't follow its inference prompt.")
+        start, end = len(prefix), len(full)
+        _check_content(tokenizer, recipe, turn, full, {index: (start, end)}, final_reply_only=True)
+        try:
+            encoded = tokenizer(full, add_special_tokens=False, return_offsets_mapping=True)
+            ids = tuple(encoded["input_ids"])
+            offsets = tuple(encoded["offset_mapping"])
+            prompt_ids = tuple(tokenizer(prefix, add_special_tokens=False, return_offsets_mapping=True)["input_ids"])
+            boundary = len(prompt_ids)
+            if not 0 < boundary < len(ids) or ids[:boundary] != prompt_ids or len(offsets) != len(ids):
+                raise ValueError("Prompt tokens must be an exact, nonempty prefix")
+            if any(not 0 <= lower < upper <= (start if n < boundary else end) or (
+                n >= boundary and lower < start
+            ) for n, (lower, upper) in enumerate(offsets)):
+                raise ValueError("A token straddles the reply boundary or has no source text")
+        except Exception:
+            raise RenderError("span_mismatch", f"Message {index + 1} can't be separated at a token boundary.") from None
+        if _decode(tokenizer, list(ids[boundary:])) != full[start:]:
+            raise RenderError("span_mismatch", f"Message {index + 1} doesn't decode to its rendered reply.")
+        examples.append(EncodedRow(row_id=row.row_id, input_ids=ids, labels=(IGNORED_LABEL,) * boundary + ids[boundary:]))
+    return tuple(examples)
+
+
+def encode_conversation(
+    tokenizer: Any, recipe: ModelRecipe, row: ConversationRow,
+    fast: Callable[[Any, ModelRecipe, ConversationRow], EncodedRow],
+    *, allow_split: bool = True,
+) -> tuple[EncodedRow, ...]:
+    """Prefer the cheaper full-row mask; never move a fallback example to a different split."""
+    try:
+        return (fast(tokenizer, recipe, row),)
+    except RenderError as error:
+        if (
+            not allow_split or error.reason not in ("prefix_unstable", "span_mismatch")
+            or sum(isinstance(message, AssistantMessage) for message in row.messages) < 2
+        ):
+            raise
+    return encode_reply_rows(tokenizer, recipe, row)

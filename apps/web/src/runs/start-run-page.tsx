@@ -10,6 +10,7 @@ import { versionPath } from '../data/dataset-ui';
 import { requestError } from '../requests';
 import { computePath } from '../settings/compute-data';
 import { runPath, runsPath, startPath } from './run-ui';
+import { AddLocalRecipe } from './local-recipe';
 import {
   advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, forgetRun, newKey, offered,
   outcome, pendingRun, rememberRun, withDatasets,
@@ -199,6 +200,8 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     </div>
   );
   const back = <a className="back-link" href={runsPath}>← Runs</a>;
+  const warnings = (loaded?.options as (TrainingOptions & { recipe_warnings?: string[] }) | undefined)?.recipe_warnings ?? [];
+  const addRecipe = <AddLocalRecipe errors={warnings} refresh={() => setReload(value => value + 1)} />;
   // A saved request can be sent again whatever else the page shows, even if training is no longer available.
   const messages = (
     <div ref={summary} tabIndex={-1} className="start-messages">
@@ -241,7 +244,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   if (!loaded.options.available) {
     return (
       <>
-        {back}{heading}{messages}
+        {back}{heading}{messages}{addRecipe}
         <section className="panel empty-state">
           <h2>Training isn’t available</h2>
           <p>This controller can’t start training. It needs the GPU training runtime, which runs on Linux or in WSL2. Existing runs can still be viewed.</p>
@@ -256,6 +259,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   return (
     <>
       {back}{heading}{messages}
+      {!review && addRecipe}
 
       {review ? (
         <section className="panel detail-panel start-review" aria-labelledby="review-heading">
@@ -319,7 +323,7 @@ export function TrainingControls({ recipes, form, problems, advancedOpen, onAdva
           if (chosen) choose(chosen);
         }}>
           {!form.recipeId && <option value="">Choose a recipe</option>}
-          {recipes.map(item => <option key={item.recipe_id} value={item.recipe_id}>{item.display_name}</option>)}
+          {recipes.map(item => <option key={item.recipe_id} value={item.recipe_id}>{item.display_name}{item.recipe_id.startsWith("local-hf-") ? " · tested on this machine" : ""}</option>)}
         </select>
       </Labelled>
       {recipe && <RecipeDetails recipe={recipe} />}

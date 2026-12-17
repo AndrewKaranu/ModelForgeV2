@@ -27,6 +27,8 @@ from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
+from .local_recipe_api import BrowserLocalRecipes, local_recipe_router
+from .local_recipes import load_recipe_catalog
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_recheck import ssh_recheck_router
@@ -45,6 +47,7 @@ def create_app(
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
     ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
+    local_recipes: BrowserLocalRecipes | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -62,6 +65,9 @@ def create_app(
         app.include_router(ssh_worker_router)
         app.include_router(ssh_recheck_router)
         app.include_router(ssh_enrollment_router)
+
+    app.state.local_recipes = local_recipes
+    app.include_router(local_recipe_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
@@ -92,7 +98,9 @@ def create_app(
 def local_app() -> FastAPI:
     """Training is available only when MODELFORGE_SFT_RUNTIME names an installed training runtime."""
     runtime = os.environ.get("MODELFORGE_SFT_RUNTIME")
-    return build_local_app(load_training_setup(Path(runtime).expanduser()) if runtime else None)
+    data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
+    setup = load_training_setup(Path(runtime).expanduser(), data_dir=data_dir) if runtime else None
+    return build_local_app(setup, data_dir=data_dir)
 
 
 def build_local_app(
@@ -114,6 +122,9 @@ def build_local_app(
     ) if os.name == "posix" else None
     training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
     deployment_exports = DeploymentExports(dataset_store.artifacts.root, ExportConfig(setup.command[0] if setup else None))
+    recipe_setup = BrowserLocalRecipes(setup, data_dir) if setup is not None and setup.runtime_dir is not None else None
+    if recipe_setup is not None:
+        training.recipe_catalog = lambda: load_recipe_catalog(recipe_setup.setup.runtime_dir, data_dir)
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.
     experiment_runner = ExperimentRunner(experiments, training.wake)
@@ -152,6 +163,6 @@ def build_local_app(
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
-                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
+                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))
