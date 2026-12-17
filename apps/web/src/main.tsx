@@ -5,6 +5,7 @@ import { createClient as createRunClient } from './api/generated/runs/client';
 import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
+import { BlindReview } from './evaluation/blind-review';
 import { ComparisonPage } from './evaluation/comparison-page';
 import { evaluatePath, parseEvaluationRoute } from './evaluation/evaluation-data';
 import { experimentsPath, newExperimentPath, parseExperimentRoute } from './experiments/experiment-data';
@@ -114,6 +115,7 @@ function App() {
             : runRoute?.page === 'start' ? <StartRun client={client} runClient={runClient} />
             : runRoute ? <RunNotFound message="This page doesn’t exist." />
             : evaluationRoute?.page === 'start' ? <StartEvaluation key={route} client={client} runClient={runClient} adapter={evaluationRoute.adapter} route={route} />
+            : evaluationRoute?.page === 'blind' ? <BlindReview key={route} client={client} runClient={runClient} base={evaluationRoute.base} tuned={evaluationRoute.tuned} />
             : evaluationRoute?.page === 'compare' ? <ComparisonPage key={route} client={client} runClient={runClient} base={evaluationRoute.base} tuned={evaluationRoute.tuned} />
             : evaluationRoute ? <RunNotFound message="This evaluation page doesn’t exist." />
             : experimentRoute?.page === 'list' ? <Experiments client={runClient} />

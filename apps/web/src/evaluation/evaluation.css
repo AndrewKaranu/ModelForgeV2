@@ -135,3 +135,25 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.blind-vote {
+  border: 1px solid var(--line);
+  border-radius: .375rem;
+  margin: 1rem 0;
+  min-width: 0;
+  padding: .65rem;
+}
+
+.blind-vote legend {
+  padding-inline: .25rem;
+}
+
+.blind-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.blind-tally {
+  margin-top: 1rem;
+}

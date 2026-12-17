@@ -175,6 +175,28 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByText(privateOutput, { exact: true }).waitFor();
   assert(!decodeURIComponent(page.url()).includes(privateOutput));
 
+  await page.getByRole('link', { name: 'Start blind review' }).click();
+  await page.getByRole('heading', { name: 'Blind review', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Response B', exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
+  assert.equal(await page.getByRole('table').count(), 0);
+  await page.getByRole('button', { name: 'Prefer A', exact: true }).click();
+  const identity = await page.getByRole('heading', { name: /^Response A \(/ }).innerText();
+  assert.match(identity, /^Response A \((?:base|tuned)\)$/);
+  await page.reload();
+  assert.equal(await page.getByRole('heading', { name: identity, exact: true }).innerText(), identity);
+  await page.getByRole('button', { name: 'Next case', exact: true }).click();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Neither is satisfactory', exact: true }).click();
+  await page.getByText('Vote recorded: Neither is satisfactory.', { exact: true }).waitFor();
+  await page.getByText(/Preference totals \(2 of 32 voted\)/).click();
+  assert.match(await page.getByText(/Base:.*Tuned:/).innerText(), /Neither: 1/);
+  const blindHref = new URL(page.url()).hash;
+  await page.goto(`${origin}${blindHref.replace(base, mismatch.run_id)}`);
+  await page.getByRole('alert').getByText('Blind review needs two compatible evaluation reports.', { exact: false }).waitFor();
+
   await page.goto(`${origin}/#/evaluations/compare/${mismatch.run_id}/${tuned}`);
   await page.getByRole('heading', { name: 'These evaluations can’t be compared' }).waitFor();
   assert.equal(await page.getByRole('table').count(), 0);
