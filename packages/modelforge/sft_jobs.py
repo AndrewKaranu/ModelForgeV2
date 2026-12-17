@@ -587,11 +587,26 @@ class SftCoordinator:
         except ArtifactIntegrityError:
             raise _InputError(_DATASET_DAMAGED) from None
 
+    def _require_current_local_evidence(self, recipe: ModelRecipe) -> None:
+        if not recipe.recipe_id.startswith("local-hf-"):
+            return
+        catalog, _ = self._recipe_catalog()
+        current = catalog.get(recipe.recipe_id)
+        identity = {"display_name"}
+        if (current is None or current.status != "verified" or current.local_worker_sha256 is None
+                or current.model_dump(exclude=identity) != recipe.model_dump(exclude=identity)):
+            raise _InputError(RunError(
+                code="config_invalid", retryable=False,
+                message="The local recipe's smoke-test evidence changed. Verify it and submit a new run.",
+            ))
+
     def _spec(self, attempt: TrainingAttempt) -> AttemptSpec | EvalAttemptSpec:
         """Build exactly what this attempt must do from the database and artifact store."""
         try:
             if attempt.kind == "eval":
-                return evaluation_spec(self.ledger, self.datasets, attempt)
+                spec = evaluation_spec(self.ledger, self.datasets, attempt)
+                self._require_current_local_evidence(spec.config.recipe)
+                return spec
             config = self.ledger.training_config(attempt)
         except FileNotFoundError:
             raise _InputError(_DATASET_UNAVAILABLE) from None
@@ -603,6 +618,7 @@ class SftCoordinator:
             raise _InputError(RunError(code="config_invalid", message=str(problem), retryable=False)) from None
         # A saved config doesn't go through the current recipes, so check it here too.
         template_arguments(config.recipe)
+        self._require_current_local_evidence(config.recipe)
         start = self.ledger.start_checkpoint(attempt)
         files = {}
         for split, dataset in _datasets(config):
