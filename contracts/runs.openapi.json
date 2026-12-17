@@ -1,6 +1,51 @@
 {
   "components": {
     "schemas": {
+      "AddLocalRecipe": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 193,
+            "minLength": 3,
+            "title": "Model Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id"
+        ],
+        "title": "AddLocalRecipe",
+        "type": "object"
+      },
+      "AddedLocalRecipe": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "model_id",
+          "revision",
+          "status"
+        ],
+        "title": "AddedLocalRecipe",
+        "type": "object"
+      },
       "ApproveExperimentStage": {
         "additionalProperties": false,
         "properties": {
@@ -1185,6 +1230,18 @@
             "pattern": "^[0-9a-f]{40}$",
             "title": "Tokenizer Revision",
             "type": "string"
+          },
+          "tool_format": {
+            "anyOf": [
+              {
+                "const": "qwen_json",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Format"
           }
         },
         "required": [
@@ -2163,6 +2220,19 @@
         "title": "GpuTestRunning",
         "type": "object"
       },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
       "HostInfo": {
         "additionalProperties": false,
         "properties": {
@@ -2911,6 +2981,18 @@
             "title": "Display Name",
             "type": "string"
           },
+          "local_worker_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Worker Sha256"
+          },
           "lora_target_modules": {
             "items": {
               "type": "string"
@@ -2967,6 +3049,18 @@
             "pattern": "^[0-9a-f]{40}$",
             "title": "Tokenizer Revision",
             "type": "string"
+          },
+          "tool_format": {
+            "anyOf": [
+              {
+                "const": "qwen_json",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Format"
           }
         },
         "required": [
@@ -4866,12 +4960,20 @@
       },
       "TrainingOptions": {
         "additionalProperties": false,
-        "description": "What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.",
+        "description": "What this controller can train without checking the GPU.",
         "properties": {
           "available": {
             "description": "Whether this controller can start training. It's false when no loaded recipe can be used. Preflight still checks the GPU and the datasets when each run starts.",
             "title": "Available",
             "type": "boolean"
+          },
+          "recipe_warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipe Warnings",
+            "type": "array"
           },
           "recipes": {
             "description": "The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always refuses aren't listed. Empty when training isn't available.",
@@ -4914,6 +5016,46 @@
           "headline"
         ],
         "title": "TrainingStatus",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
         "type": "object"
       },
       "WorkerContact": {
@@ -6075,6 +6217,47 @@
         "summary": "Revise Experiment",
         "tags": [
           "experiments"
+        ]
+      }
+    },
+    "/api/local-recipes": {
+      "post": {
+        "operationId": "addLocalRecipe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddLocalRecipe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedLocalRecipe"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Local Recipe",
+        "tags": [
+          "local-recipes"
         ]
       }
     },
