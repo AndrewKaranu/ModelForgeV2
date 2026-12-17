@@ -383,6 +383,8 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
       <section className="panel detail-panel evaluation-panel" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading">Comparison by suite</h2>
         <div role="status">
+          {comparisons?.some(suite => suite.status === 'comparable' && !!suite.comparison?.tuned_overlap) &&
+            <span className="visually-hidden">Training or validation overlap detected. Scores may be inflated.</span>}
           {compared.problem && (comparisons
             ? <OutdatedNotice problem={compared.problem} loadedAt={loadedAt} />
             : <p className="notice" data-testid="comparisons-problem">{compared.problem.message} Trying again automatically.</p>)}

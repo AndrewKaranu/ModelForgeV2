@@ -182,10 +182,28 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.reload();
   const historical = page.getByRole('note', { name: 'Training or validation overlap' });
   await historical.waitFor();
+  await page.getByRole('status').filter({ hasText: 'Scores may be inflated' }).waitFor();
   assert.match(await historical.innerText(), /2 suite cases exactly match a turn/);
   assert.match(await historical.innerText(), /scores below are unchanged/);
   assert.match(await historical.innerText(), /can miss other contamination/);
   await page.unroute(comparisonRequest);
+
+  await page.route(comparisonRequest, async route => {
+    const rows = Array.from({ length: 1001 }, (_, i) => ({ row_id: `failed-${i}`, change: 'not_paired', kind: 'text' }));
+    await route.fulfill({ json: { ...compared, rows, tuned_overlap: null } });
+  });
+  await page.reload();
+  const pages = page.getByRole('navigation', { name: 'Not scored by both models cases' });
+  await pages.waitFor();
+  const toggles = page.locator('.evaluation-changes .evaluation-case-toggle');
+  assert.equal(await toggles.count(), 50);
+  await pages.getByRole('button', { name: 'Next' }).click();
+  assert.match(await toggles.first().innerText(), /failed-50/);
+  await pages.getByRole('button', { name: 'Previous' }).click();
+  assert.match(await toggles.first().innerText(), /failed-0/);
+  await page.getByText(/overlap was not reported/).waitFor();
+  await page.unroute(comparisonRequest);
+  await page.reload();
 
   await page.getByRole('heading', { name: 'Not scored by both models (1)', exact: true }).waitFor();
   assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*31\s+31\s*\/\s*31\s+\+1\s+31\s*\/\s*32\s+1\s*\/\s*0/u);
