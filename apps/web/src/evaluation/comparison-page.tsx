@@ -43,6 +43,8 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
             <>
               <h2>Compatible evaluations</h2>
               <p><a className="button button-secondary" href={blindReviewPath(base, tuned)}>Start blind review</a></p>
+              <p className="detail-note">Start blind review before exposing the labeled case outputs below.
+                Skip any case where you already know which model wrote an answer.</p>
               <p className="detail-note">Both evaluations used the same suite and protocol. Changes are counts of correct cases, and these scores apply to this suite.</p>
               <div className="table-scroll">
                 <table>

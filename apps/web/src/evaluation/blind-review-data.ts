@@ -30,21 +30,81 @@ export function voteKey(base: EvalReport, tuned: EvalReport, pair: BlindPair) {
   ]);
 }
 
-export function readBlindVote(key: string, storage: () => StorageAccess = browserStorage): BlindVote | null {
+type BallotState = { aIsBase: boolean; choice?: Preference };
+type Lock = <T>(key: string, work: () => T) => Promise<T>;
+const browserLock: Lock = async (key, work) => {
+  if (!navigator.locks) throw new Error('Browser locks are unavailable.');
+  return navigator.locks.request(key, work);
+};
+
+function readBlindBallot(key: string, storage: () => StorageAccess): BallotState | null {
   try {
     const saved = JSON.parse(storage().getItem(key) ?? 'null');
-    return typeof saved?.aIsBase === 'boolean' && ['a', 'b', 'tie', 'neither'].includes(saved.choice) ? saved : null;
+    return typeof saved?.aIsBase === 'boolean'
+      && (saved.choice === undefined || ['a', 'b', 'tie', 'neither'].includes(saved.choice)) ? saved : null;
   } catch {
     return null;
   }
 }
 
-export function saveBlindVote(key: string, vote: BlindVote, storage: () => StorageAccess = browserStorage) {
+export function readBlindVote(key: string, storage: () => StorageAccess = browserStorage): BlindVote | null {
+  const ballot = readBlindBallot(key, storage);
+  return ballot?.choice ? { aIsBase: ballot.aIsBase, choice: ballot.choice } : null;
+}
+
+function saveBallot(key: string, ballot: BallotState, storage: () => StorageAccess) {
   try {
-    storage().setItem(key, JSON.stringify(vote));
+    storage().setItem(key, JSON.stringify(ballot));
     return true;
   } catch {
     return false;
+  }
+}
+
+export function saveBlindVote(key: string, vote: BlindVote, storage: () => StorageAccess = browserStorage) {
+  return saveBallot(key, vote, storage);
+}
+
+function stableBaseFirst(key: string) {
+  // Stable fallback when storage or cross-tab locks are unavailable. The paired
+  // run IDs already contain random bytes; nothing from the response text is used.
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i += 1) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+  return (hash & 1) === 0;
+}
+
+export async function exposeBallot(key: string, storage = browserStorage, lock = browserLock, randomly = randomBaseFirst):
+  Promise<{ ballot: BallotState; persisted: boolean }> {
+  const expose = (random: () => boolean) => {
+    const saved = readBlindBallot(key, storage);
+    if (saved) return { ballot: saved, persisted: true };
+    const ballot = { aIsBase: random() };
+    return saveBallot(key, ballot, storage)
+      ? { ballot, persisted: true }
+      : { ballot: { aIsBase: stableBaseFirst(key) }, persisted: false };
+  };
+  try {
+    return await lock(key, () => expose(randomly));
+  } catch {
+    return expose(() => stableBaseFirst(key));
+  }
+}
+
+export async function submitBlindVote(key: string, vote: BlindVote, storage = browserStorage, lock = browserLock) {
+  const submit = () => {
+    const previous = readBlindVote(key, storage);
+    if (previous) return { vote: previous, alreadyVoted: true, persisted: true };
+    const ballot = readBlindBallot(key, storage);
+    // If storage lifetime differs between tabs, preserve the choice's meaning.
+    const flipped = ballot && ballot.aIsBase !== vote.aIsBase;
+    const choice = flipped && (vote.choice === 'a' || vote.choice === 'b') ? vote.choice === 'a' ? 'b' : 'a' : vote.choice;
+    const placed = { choice, aIsBase: ballot?.aIsBase ?? vote.aIsBase };
+    return { vote: placed, alreadyVoted: false, persisted: saveBlindVote(key, placed, storage) };
+  };
+  try {
+    return await lock(key, submit);
+  } catch {
+    return submit();
   }
 }
 
