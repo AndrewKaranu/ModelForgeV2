@@ -221,6 +221,12 @@ export type ComparableEval = {
      * Rows
      */
     rows: Array<EvalRowChange>;
+    /**
+     * Tuned Overlap
+     *
+     * Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.
+     */
+    tuned_overlap?: number | null;
 };
 
 /**

@@ -1,9 +1,21 @@
 import type { ComparableEval } from '../api/generated/runs';
 import { kindNames } from './evaluation-data';
 
-export function PairedResultsTable({ counts, caption }: { counts: ComparableEval['counts']; caption: string }) {
+export function PairedResultsTable({ comparison, caption }: { comparison: ComparableEval; caption: string }) {
+  const { counts, tuned_overlap: overlap } = comparison;
   return (
     <>
+      {typeof overlap === 'number' && overlap > 0 ? (
+        <aside className="notice evaluation-overlap" role="note" aria-label="Training or validation overlap">
+          <p><strong>Exact training or validation overlap detected</strong></p>
+          <p>{overlap} suite {overlap === 1 ? 'case exactly matches' : 'cases exactly match'} a turn in the tuned model’s
+            training or validation data. The scores below are unchanged and may be inflated.
+            Don’t treat this comparison as evidence of performance on unseen data.</p>
+          <p>This check counts exact matches only and can miss other contamination.</p>
+        </aside>
+      ) : <p className="detail-note">{overlap === 0
+        ? 'No exact training or validation matches were recorded. This does not rule out other contamination.'
+        : 'Exact training or validation overlap was not reported. The suite may still contain familiar cases.'}</p>}
       <p className="detail-note">Changes count only cases scored by both models. Failed cases are shown separately.</p>
       <div className="table-scroll">
         <table>

@@ -26,7 +26,7 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
-      <div className="page-heading"><div><h1>Compare evaluations</h1><p>See which held-out cases changed after training.</p></div></div>
+      <div className="page-heading"><div><h1>Compare evaluations</h1><p>See which evaluation cases changed after training.</p></div></div>
       <section className="panel detail-panel evaluation-panel">
         <div className="evaluation-run-links">
           <a href={runPath(base, 'results')}>Base results · <code title={base}>{base.slice(0, 8)}</code></a>
@@ -44,7 +44,7 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
             <>
               <h2>Compatible evaluations</h2>
               <p><a className="button button-secondary" href={blindReviewPath(base, tuned)}>Start blind review</a></p>
-              <PairedResultsTable counts={answer.counts} caption="Paired evaluation results" />
+              <PairedResultsTable comparison={answer} caption="Paired evaluation results" />
             </>
           )}
       </section>

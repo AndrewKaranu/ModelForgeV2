@@ -18,6 +18,7 @@ from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetMa
 from modelforge.dataset_jsonl import ParsedDataset, validate_jsonl
 from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
 from modelforge.evaluation_contracts import (
+    ComparableEval,
     EvalAdapterModel,
     EvalBaseModel,
     EvalComparison,
@@ -436,6 +437,21 @@ class ReportTests(TestCase):
                 "recipe": RECIPE.ref.model_copy(update={"recipe_version": 999}),
             })})
 
+
+    def test_comparison_reports_exact_overlap_without_changing_historical_metrics(self):
+        base, adapter = self.report(), self.report(adapter=True)
+        recorded = adapter.model_copy(update={"overlap": 2})
+        restored = EvalReport.model_validate_json(recorded.model_dump_json())
+        clean_result = compare_reports(base, adapter)
+        historical_result = compare_reports(base, restored)
+        self.assertIsInstance(historical_result, ComparableEval)
+        self.assertEqual(clean_result.tuned_overlap, 0)
+        self.assertEqual(historical_result.tuned_overlap, 2)
+        self.assertEqual(historical_result.counts, clean_result.counts)
+        self.assertEqual(historical_result.rows, clean_result.rows)
+        self.assertEqual(restored.metrics, adapter.metrics)
+        old_response = historical_result.model_dump(mode="json", exclude={"tuned_overlap"})
+        self.assertIsNone(ComparableEval.model_validate_json(json.dumps(old_response)).tuned_overlap)
 
     def test_failed_outputs_are_not_paired_or_counted_as_changes(self):
         def fail(report, adapter, indices):

@@ -329,6 +329,19 @@
             },
             "title": "Rows",
             "type": "array"
+          },
+          "tuned_overlap": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.",
+            "title": "Tuned Overlap"
           }
         },
         "required": [

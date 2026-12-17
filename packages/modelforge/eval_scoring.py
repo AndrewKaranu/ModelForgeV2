@@ -348,4 +348,4 @@ def compare_reports(base: EvalReport, tuned: EvalReport) -> EvalComparison:
             paired_total=counts["total"], paired_base_correct=counts["base"],
             paired_tuned_correct=counts["tuned"], paired_delta_correct=counts["tuned"] - counts["base"],
         ))
-    return ComparableEval(counts=tuple(compared), rows=tuple(rows))
+    return ComparableEval(counts=tuple(compared), rows=tuple(rows), tuned_overlap=tuned.overlap)

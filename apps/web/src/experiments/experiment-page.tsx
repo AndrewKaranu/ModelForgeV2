@@ -478,7 +478,7 @@ function SuiteResult({ suite, name }: { suite: SuiteComparison; name: string }) 
       <h3 id={id}>{name} <code title={suite.suite.version_id}>{suite.suite.version_id.slice(0, 8)}</code> <Badge {...suiteStatus[suite.status]} /></h3>
       {suite.status === 'comparable' && suite.comparison ? (
         <>
-          <PairedResultsTable counts={suite.comparison.counts} caption={`Paired results on ${name}`} />
+          <PairedResultsTable comparison={suite.comparison} caption={`Paired results on ${name}`} />
           {suite.base_run_id && suite.tuned_run_id && (
             <p><a href={comparePath(suite.base_run_id, suite.tuned_run_id)}>See the changed cases →</a></p>
           )}

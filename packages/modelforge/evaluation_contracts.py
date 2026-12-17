@@ -349,6 +349,11 @@ class ComparableEval(_Contract):
     comparable: Literal[True] = True
     counts: tuple[EvalCountDelta, ...]
     rows: tuple[EvalRowChange, ...]
+    tuned_overlap: NonNegativeInt | None = Field(
+        default=None,
+        description="Exact suite turns matching training or validation, as recorded in the adapter report. "
+                    "Null means unknown. Not a guarantee against other contamination, and does not change the scores.",
+    )
 
 
 class IncomparableEval(_Contract):

@@ -171,6 +171,22 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(compared.counts[0].delta_correct, 2);
   assert.equal(compared.counts[0].paired_total, 31);
   assert.equal(compared.counts[0].paired_delta_correct, 1);
+  assert.equal(compared.tuned_overlap, 0);
+  await page.getByText('No exact training or validation matches were recorded.', { exact: false }).waitFor();
+  const comparisonRequest = /\/api\/evaluations\/compare\?/;
+  await page.route(comparisonRequest, async route => {
+    const response = await route.fetch();
+    const saved = await response.json();
+    await route.fulfill({ response, json: { ...saved, tuned_overlap: 2 } });
+  });
+  await page.reload();
+  const historical = page.getByRole('note', { name: 'Training or validation overlap' });
+  await historical.waitFor();
+  assert.match(await historical.innerText(), /2 suite cases exactly match a turn/);
+  assert.match(await historical.innerText(), /scores below are unchanged/);
+  assert.match(await historical.innerText(), /can miss other contamination/);
+  await page.unroute(comparisonRequest);
+
   await page.getByRole('heading', { name: 'Not scored by both models (1)', exact: true }).waitFor();
   assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*31\s+31\s*\/\s*31\s+\+1\s+31\s*\/\s*32\s+1\s*\/\s*0/u);
   await page.locator('.evaluation-changes').filter({ has: page.getByRole('heading', { name: 'Improved (1)', exact: true }) })
