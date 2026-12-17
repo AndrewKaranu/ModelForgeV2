@@ -1549,11 +1549,11 @@ class ApiTests(TrainingTestCase):
         with TestClient(build_local_app(setup(self.control))) as client:
             options = client.get("/api/training/options")
             self.assertEqual(options.status_code, 200, options.text)
-            self.assertEqual(options.json(), {"available": True, "recipes": [RECIPE.model_dump(mode="json")]})
+            self.assertEqual(options.json(), {"available": True, "recipes": [RECIPE.model_dump(mode="json")], "workers": []})
             # It's a separate route, so it never reaches the run routes.
             self.assertEqual(client.get("/api/runs/options").json()["code"], "run_not_found")
         with TestClient(build_local_app(None)) as client:
-            self.assertEqual(client.get("/api/training/options").json(), {"available": False, "recipes": []})
+            self.assertEqual(client.get("/api/training/options").json(), {"available": False, "recipes": [], "workers": []})
 
     def test_a_normal_install_cannot_start_training(self):
         self.plan(train={"kill": True})
