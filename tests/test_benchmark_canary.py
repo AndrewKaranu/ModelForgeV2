@@ -70,6 +70,12 @@ class CaseProtocolTests(TestCase):
             self.assertEqual(len({key for _, key in pairs}), 32)
             self.assertEqual(pairs, tuple(sorted(pairs)))
 
+    def test_arc_punctuation_is_preserved_as_source_identity(self):
+        self.assertEqual(canary._source_id("arc_challenge", {"id": "Corpus_RC&EA_1+2"}), "Corpus_RC&EA_1+2")
+        for key in ("id/path", "id\nwith_break", "id with whitespace", "id:other", "id?query"):
+            with self.subTest(key=key), self.assertRaises(canary.CanaryRefused):
+                canary._source_id("arc_challenge", {"id": key})
+
     def test_deterministic_freeze_order_and_duplicate_refusal(self):
         rows = [{"key": x} for x in range(36)]
         chosen = sorted(sorted(range(36), key=lambda n: canary._rank("ifeval", str(n)))[:32])

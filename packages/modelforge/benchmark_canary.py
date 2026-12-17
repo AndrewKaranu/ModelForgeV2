@@ -67,10 +67,13 @@ def pinned_bytes(path: Path, pin: Pin) -> bytes:
 def _arc_rows(raw: bytes) -> list[dict]:
     try:
         from pyarrow import BufferReader
-        from pyarrow.parquet import read_table
+        from pyarrow.parquet import ParquetFile
     except ImportError:
         raise CanaryRefused("The optional canary environment needs pyarrow to read the pinned ARC Parquet.") from None
-    return read_table(BufferReader(raw), columns=["id", "question", "choices", "answerKey"]).to_pylist()
+    # The file is already in memory and small. Synchronous reads also avoid
+    # leaving dataset scanner threads to be torn down during interpreter exit.
+    parquet = ParquetFile(BufferReader(raw))
+    return parquet.read(columns=["id", "question", "choices", "answerKey"], use_threads=False).to_pylist()
 
 
 def _rank(task: str, key: str) -> bytes:
@@ -80,7 +83,7 @@ def _rank(task: str, key: str) -> bytes:
 def _source_id(task: str, row: dict) -> str:
     if task == "arc_challenge":
         value = row.get("id")
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_&+-]{1,96}", value):
             raise CanaryRefused("A pinned ARC row has no supported source ID.")
         return value
     value = row.get("key")
