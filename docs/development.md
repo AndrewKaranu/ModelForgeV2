@@ -147,6 +147,10 @@ Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller i
 
 If the runtime isn't complete, the controller stops and says what to fix. Without this setting, the app works as usual, but training requests return `training_unavailable`. Preflight downloads the pinned model on the first run and tells you how to fix any worker problems. Keep the controller on loopback, because training output can include dataset text and local paths.
 
+### Export a trained model for local inference
+
+Open the completed run’s **Model** tab to download the adapter ZIP or build a deployment export. See [local deployment exports](tasks/local-deployment-exports.md) for merged Safetensors, GGUF and local Ollama setup.
+
 ### Open the app from another machine or port
 
 The controller only accepts requests for `localhost`, `127.0.0.1`, or `[::1]`, on any port. In the browser, use one of those names, not a machine name or network address. Keep `--host 127.0.0.1`. The [local request checks](architecture.md#local-request-checks) aren't authentication, and they don't make it safe to listen on other network interfaces.

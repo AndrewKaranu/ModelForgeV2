@@ -651,6 +651,28 @@ test('training that continues without its controller is shown correctly', { time
   assert.equal(download.suggestedFilename(), `modelforge-${runId}.zip`);
   assert.deepEqual(await readFile(await download.path()), bytes);
 
+  // Exercise the actual Model tab’s deploy controls with a deterministic local Ollama stand-in.
+  const deploymentPath = `/api/runs/${runId}/deployment-exports`;
+  const deployment = page.getByRole('region', { name: 'Deployment exports' });
+  const deploymentPosts = [];
+  const idle = { state: 'idle' };
+  const name = 'modelforge-0123456789abcdef01234567';
+  await page.route(url => url.pathname === deploymentPath, async route => {
+    if (route.request().method() === 'POST') {
+      deploymentPosts.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { state: 'running' } });
+    }
+    return route.fulfill({ json: {
+      merged: idle, gguf: deploymentPosts.length ? { state: 'ready', download: true } : idle,
+      ollama: deploymentPosts.length ? { state: 'ready', ollama_model: name } : idle,
+    } });
+  });
+  await page.reload();
+  await deployment.getByRole('button', { name: 'Import into local Ollama' }).click();
+  await deployment.getByText(`ollama run ${name}`, { exact: true }).waitFor();
+  assert.deepEqual(deploymentPosts, [{ target: 'ollama' }]);
+  assert.match(await deployment.getByRole('link', { name: 'Download GGUF' }).getAttribute('href'), /deployment-exports\/gguf$/);
+
   // The worker did write this output, but nothing on these pages requests or saves it.
   assert((await api(`/runs/${runId}/attempts/${attemptId}/output`)).text.includes(privateText));
   const requests = [];
