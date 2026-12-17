@@ -136,7 +136,7 @@ class LocalDatasetImportService:
             _LOGGER.warning("Could not persist import validation state (%s)", type(error).__name__)
 
     async def inspect_file(self, file: UploadFile) -> SourceInspection:
-        return await run_in_threadpool(inspect_source, file.file, self.max_upload_bytes)
+        return await run_in_threadpool(inspect_source, file.file, self.max_upload_bytes, file.filename)
 
     async def prepare_remote_source(
         self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,

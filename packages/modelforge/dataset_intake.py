@@ -3,6 +3,8 @@
 import csv
 import io
 import json
+import math
+import re
 from collections.abc import Iterator
 from itertools import islice
 from typing import Any, BinaryIO, TextIO
@@ -30,15 +32,66 @@ def _reject_number(value: str) -> None:
     raise ValueError("Non-finite JSON number")
 
 
+def _finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        _reject_number(value)
+    return parsed
+
+
 def _decode(text: str) -> Any:
-    return json.loads(text, parse_constant=_reject_number, object_pairs_hook=_unique)
+    return json.loads(text, parse_constant=_reject_number, parse_float=_finite_float, object_pairs_hook=_unique)
 
 
-def _headers(names: list[str]) -> None:
-    if not names or any(not key.strip() or len(key) > 256 or not key.isprintable() for key in names):
+_JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
+_ARRAY_LIMIT = 8 * 1024 * 1024
+
+
+def _headers(names: list[str], *, table: bool = False) -> None:
+    def printable(name: str) -> bool:
+        return all(character.isprintable() or (table and character in "\r\n") for character in name)
+
+    if not names or any(not key.strip() or len(key) > 256 or not printable(key) for key in names):
         raise SourceError("Use non-empty, printable column names up to 256 characters.")
     if len(names) > 128 or len(set(names)) != len(names):
         raise SourceError("Use at most 128 columns with distinct names.")
+
+
+def _delimiter(container: SourceContainer) -> str:
+    return "," if container == "csv" else "\t"
+
+
+def _table_header(rows: Iterator[list[str]]) -> list[str]:
+    return next((row for row in rows if row), [])
+
+
+def _table_container(stream: TextIO, first: str, filename: str | None) -> SourceContainer:
+    # Inspect a complete logical header, not the first physical line: separators inside a
+    # quoted multiline name must not decide the delimiter. A filename breaks real ambiguity
+    # or identifies a single-column table, which has no separator to detect.
+    suffix = (filename or "").lower()
+    hint: SourceContainer | None = "csv" if suffix.endswith(".csv") else "tsv" if suffix.endswith(".tsv") else None
+    detected = []
+    for container in ("csv", "tsv"):
+        stream.seek(0)
+        try:
+            picked = _table_header(csv.reader(stream, delimiter=_delimiter(container), strict=True))
+        except csv.Error:
+            continue
+        if len(picked) > 1:
+            detected.append(container)
+    if len(detected) == 1:
+        return detected[0]
+    if hint:
+        return hint
+    if len(detected) > 1:
+        raise SourceError("The table separator is ambiguous. Save the file with a .csv or .tsv extension.")
+    if "\t" in first:
+        return "tsv"
+    if "," in first:
+        return "csv"
+    # JSONL may start with a malformed record. Preserve it for row review.
+    return "jsonl"
 
 
 def _table(stream: TextIO, container: SourceContainer) -> Iterator[tuple[int, str, Any]]:
@@ -50,10 +103,10 @@ def _table(stream: TextIO, container: SourceContainer) -> Iterator[tuple[int, st
             lines.append(line)
             yield line
 
-    rows = csv.reader(capture(), delimiter="," if container == "csv" else "\t", strict=True)
+    rows = csv.reader(capture(), delimiter=_delimiter(container), strict=True)
     try:
-        header = next((row for row in rows if row), [])
-        _headers(header)
+        header = _table_header(rows)
+        _headers(header, table=True)
         while True:
             start = rows.line_num + 1
             lines.clear()
@@ -69,22 +122,46 @@ def _table(stream: TextIO, container: SourceContainer) -> Iterator[tuple[int, st
         raise SourceError(f"Check quotes and field lengths around line {rows.line_num}.") from None
 
 
+def _array(stream: TextIO) -> Iterator[tuple[int, str, Any]]:
+    text = stream.read(_ARRAY_LIMIT + 1)
+    if len(text.encode("utf-8")) > _ARRAY_LIMIT:
+        raise SourceError("JSON arrays are limited to 8 MiB. Use JSONL for larger datasets.")
+    error = "Provide a valid JSON array without duplicate keys or non-finite numbers."
+
+    def skip(offset: int) -> int:
+        return _JSON_WHITESPACE.match(text, offset).end()
+
+    opening = skip(0)
+    if text[opening:opening + 1] != "[":
+        raise SourceError("Expected a JSON array of objects.")
+    start = skip(opening + 1)
+    if text[start:start + 1] == "]" and skip(start + 1) == len(text):
+        return
+    decoder = json.JSONDecoder(parse_constant=_reject_number, parse_float=_finite_float, object_pairs_hook=_unique)
+    index = 1
+    while start < len(text):
+        try:
+            row, end = decoder.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            raise SourceError(error) from None
+        following = skip(end)
+        delimiter = text[following:following + 1]
+        if delimiter == "]" and skip(following + 1) == len(text):
+            yield index, text[start:end], row
+            return
+        if delimiter != ",":
+            break
+        yield index, text[start:end], row
+        start = skip(following + 1)
+        index += 1
+    raise SourceError(error)
+
+
 def records(stream: TextIO, container: SourceContainer) -> Iterator[tuple[int, str, Any]]:
     if container in ("csv", "tsv"):
         yield from _table(stream, container)
     elif container == "json_array":
-        # Unlike JSONL, an array needs a complete parse. Bound it independently.
-        text = stream.read(8 * 1024 * 1024 + 1)
-        if len(text.encode("utf-8")) > 8 * 1024 * 1024:
-            raise SourceError("JSON arrays are limited to 8 MiB. Use JSONL for larger datasets.")
-        try:
-            rows = _decode(text)
-        except (ValueError, RecursionError):
-            raise SourceError("Provide a valid JSON array without duplicate keys or non-finite numbers.") from None
-        if not isinstance(rows, list):
-            raise SourceError("Expected a JSON array of objects.")
-        for index, row in enumerate(rows, 1):
-            yield index, json.dumps(row, ensure_ascii=True), row
+        yield from _array(stream)
     else:
         for number, line in enumerate(stream, 1):
             if line.strip():
@@ -95,7 +172,7 @@ def records(stream: TextIO, container: SourceContainer) -> Iterator[tuple[int, s
                 yield number, line.rstrip("\r\n"), row
 
 
-def inspect_source(file: BinaryIO, limit: int) -> SourceInspection:
+def inspect_source(file: BinaryIO, limit: int, filename: str | None = None) -> SourceInspection:
     if file.seek(0, 2) > limit:
         raise DatasetImportError("payload_too_large", f"Choose a file no larger than {limit} bytes.")
     file.seek(0)
@@ -108,14 +185,24 @@ def inspect_source(file: BinaryIO, limit: int) -> SourceInspection:
             container: SourceContainer = "json_array"
         elif first.startswith("{"):
             container = "jsonl"
-        elif "\t" in first:
-            container = "tsv"
-        elif "," in first:
-            container = "csv"
         else:
-            # JSONL may start with a malformed record. Preserve it for row review.
-            container = "jsonl"
+            container = _table_container(stream, first, filename)
         stream.seek(0)
+        if container in ("csv", "tsv"):
+            header_reader = csv.reader(stream, delimiter=_delimiter(container), strict=True)
+            try:
+                header = _table_header(header_reader)
+            except csv.Error:
+                raise SourceError(f"Check quotes and field lengths around line {header_reader.line_num}.") from None
+            _headers(header, table=True)
+            stream.seek(0)
+            with_rows = records(stream, container)
+            try:
+                if next(with_rows, None) is None:
+                    raise SourceError("The file has column headers but no data rows. Add at least one row before importing.")
+            finally:
+                with_rows.close()
+            return SourceInspection(container=container, columns=tuple(header))
         columns: dict[str, None] = {}
         for _, _, row in islice(records(stream, container), 100):
             if isinstance(row, dict):
@@ -148,7 +235,9 @@ def map_record(row: Any, plan: ColumnMapping) -> dict:
         raise BadRecord("Each row must be an object.")
     if plan.messages:
         chats = row.get(plan.messages)
-        tools = row.get("tools", [])
+        tools = row.get("tools")
+        if tools is None or (isinstance(tools, str) and not tools.strip()):
+            tools = []
         try:
             if isinstance(chats, str):
                 chats = _decode(chats)
