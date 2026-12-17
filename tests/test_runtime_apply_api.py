@@ -55,7 +55,7 @@ class ApplyApi(TestCase):
 
     def consent(self, proposal, **changes):
         keys = ("confirmation_id", "plan_digest", "bundle_digest", "descriptor_sha256")
-        return {**{k: proposal[k] for k in keys}, "confirmed": True, **changes}
+        return {**{k: proposal[k] for k in keys}, "confirmed": True, "operation": "install", **changes}
 
     def install(self):
         proposal = self.proposal()
@@ -95,7 +95,7 @@ class DefaultOff(ApplyApi):
                 self.assertEqual((response.status_code, response.json()["code"]), (503, "apply_unavailable"))
                 body = self.consent({"confirmation_id": "a" * 32, "plan_digest": "1" * 64, "bundle_digest": "2" * 64, "descriptor_sha256": "3" * 64})
                 self.assertEqual(client.post(f"{BASE}/install", json=body).json()["code"], "apply_unavailable")
-                self.assertEqual(client.post(f"{BASE}/activate", json=body).json()["code"], "apply_unavailable")
+                self.assertEqual(client.post(f"{BASE}/activate", json={**body, "operation": "activate"}).json()["code"], "apply_unavailable")
         self.assertEqual(len(self.runner.started), 1)
 
     def test_a_release_whose_bundle_the_orchestrator_does_not_trust_is_unavailable(self):
@@ -153,7 +153,7 @@ class Consent(ApplyApi):
     def test_an_install_consent_cannot_activate_a_job_that_did_not_install(self):
         proposal, status = self.install()
         self.assertEqual((status["install"], status["installed"]), ("running", False))
-        response = self.client.post(f"{BASE}/activate", json=self.consent(proposal))
+        response = self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate"))
         self.assertEqual((response.status_code, response.json()["code"]), (409, "not_installed"))
         self.assert_old_untouched(self.before)
 
@@ -170,7 +170,7 @@ class Lifecycle(ApplyApi):
         self.assertEqual((status["install"], status["installed"], status["activated"]), (SUCCEEDED, True, False))
         self.assertEqual(self.act.pointer()[0], "releases/r1")  # installed is not activated
 
-        response = self.client.post(f"{BASE}/activate", json=self.consent(proposal))
+        response = self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate"))
         self.assertEqual(response.status_code, 200, response.text)
         status = response.json()
         self.assertEqual((status["installed"], status["activation"], status["activated"]), (True, "active", True))
@@ -178,16 +178,38 @@ class Lifecycle(ApplyApi):
         for state in (status, self.client.get(f"{BASE}/{job_id}").json()):
             self.assertEqual((state["gpu_verification"], state["takes_effect"]), ("not_verified", "after_controller_restart"))
 
+    def test_install_confirmation_cannot_be_replayed_on_activation(self):
+        proposal, _ = self.install()
+        self.finish_install(proposal)
+        response = self.client.post(f"{BASE}/activate", json=self.consent(proposal))
+        self.assertEqual((response.status_code, response.json()["code"]), (409, "consent_mismatch"))
+        self.assert_old_untouched(self.before)
+
+    def test_changing_release_descriptor_cannot_reuse_an_install_with_the_same_bundle(self):
+        from modelforge.release_binding import encode_descriptor
+        from test_runtime_payload_proof import payload_manifest
+
+        proposal, _ = self.install()
+        self.finish_install(proposal)
+        changed = payload_manifest({**self.members, "sft_stage.py": b"alternate signed stage"}, act.sha(self.bundle))
+        descriptor = encode_descriptor(act.sha(self.bundle), act.sha(changed))
+        other = TrustedRelease(self.source, act.NAME, act.ReleaseInputs(descriptor, act.sha(descriptor), self.bundle, changed))
+        client = TestClient(create_app(runtime_apply=RuntimeApplyService(self.orch, other)))
+        status = client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate",
+                                                                    descriptor_sha256=act.sha(descriptor)))
+        self.assertEqual((status.status_code, status.json()["code"]), (409, "consent_mismatch"))
+        self.assert_old_untouched(self.before)
+
     def test_replay_launches_and_activates_nothing_twice(self):
         proposal, first = self.install()
         again = self.client.post(f"{BASE}/install", json=self.consent(proposal)).json()
         self.assertEqual(again, first)
         self.assertEqual([j for j, _ in self.runner.started].count(proposal["confirmation_id"]), 1)
         self.finish_install(proposal)
-        one = self.client.post(f"{BASE}/activate", json=self.consent(proposal)).json()
+        one = self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate")).json()
         pointer = self.act.pointer()
         records = sorted(p.name for p in self.act.state.glob("*.json"))
-        self.assertEqual(self.client.post(f"{BASE}/activate", json=self.consent(proposal)).json(), one)
+        self.assertEqual(self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate")).json(), one)
         self.assertEqual((self.act.pointer(), sorted(p.name for p in self.act.state.glob("*.json"))), (pointer, records))
 
     def test_a_failed_install_is_never_activatable(self):
@@ -195,14 +217,14 @@ class Lifecycle(ApplyApi):
         self.runner.status = base.exited(3)
         status = self.client.get(f"{BASE}/{proposal['confirmation_id']}").json()
         self.assertEqual((status["install"], status["installed"]), ("failed", False))
-        self.assertEqual(self.client.post(f"{BASE}/activate", json=self.consent(proposal)).json()["code"], "not_installed")
+        self.assertEqual(self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate")).json()["code"], "not_installed")
         self.assert_old_untouched(self.before)
 
     def test_a_tampered_release_leaves_the_old_runtime_and_reports_failed_not_activated(self):
         proposal, _ = self.install()
         self.finish_install(proposal)
         self.tamper()
-        status = self.client.post(f"{BASE}/activate", json=self.consent(proposal)).json()
+        status = self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate")).json()
         self.assertEqual((status["installed"], status["activation"], status["activation_reason"], status["activated"]),
                          (True, "failed", "payload_corrupt", False))
         self.assert_old_untouched(self.before)
@@ -210,7 +232,7 @@ class Lifecycle(ApplyApi):
     def test_a_pointer_moved_by_someone_else_is_reported_unknown_not_active(self):
         proposal, _ = self.install()
         self.finish_install(proposal)
-        self.client.post(f"{BASE}/activate", json=self.consent(proposal))
+        self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate"))
         os.symlink("releases/external", self.act.root / ".third")
         os.replace(self.act.root / ".third", self.act.active)
         status = self.client.get(f"{BASE}/{proposal['confirmation_id']}").json()

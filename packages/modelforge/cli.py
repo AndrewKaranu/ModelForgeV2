@@ -16,7 +16,7 @@ import socket
 import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from .api import build_local_app
 from .compute_inventory import COMFORTABLE_TRAINING_BYTES, GIB, MIN_FREE_BYTES
+from .runtime_launch import APPLY_CONFIG_ENV, DESCRIPTOR_PIN_ENV, RuntimeConfigError, read_runtime_config
 from .sft_jobs import load_training_setup
 from .ssh_enrollment import EnrollmentError, enroll_ssh_worker
 from .ssh_worker import SshIdentityError, SshProtocolError, SshTimedOut, SshWorkerConfig, SshWorkerError
@@ -108,7 +109,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--runtime", metavar="DIR",
             help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
-                 "Without one, only CPU test runs work.",
+                 "Without one, use a verified active managed release if enabled, or CPU test runs only.",
         )
     worker = commands.add_parser("worker", help="Manage SSH worker enrollment.")
     worker_commands = worker.add_subparsers(required=True)
@@ -455,8 +456,21 @@ def main(
     if options.command == "worker":
         return _enroll(options, environ, out, sys.stderr if stderr is None else stderr)
     settings = _settings(options, environ)
-    report = diagnose(settings)
     is_start = options.command == "start"
+    try:
+        installer = read_runtime_config(environ, settings.data_dir)
+        active = installer.active_runtime() if installer and settings.runtime is None else None
+    except RuntimeConfigError as error:
+        print(f"Runtime installer configuration: {error}", file=out)
+        print(f"To turn managed runtime Apply off, unset {APPLY_CONFIG_ENV} and {DESCRIPTOR_PIN_ENV}.", file=out)
+        if is_start:
+            print("ModelForge did not start.", file=out)
+        return 1
+    if active is not None:
+        settings = replace(settings, runtime=active.path, runtime_source="the pinned managed release")
+    report = diagnose(settings)
+    if installer is not None:
+        report.controller.append(Finding("ok", "Browser Apply: operator-pinned Linux release configured; GPU verification is separate."))
     if not is_start:
         print("ModelForge check\n", file=out)
     _print_report(report, out, only_problems=is_start)
@@ -472,8 +486,13 @@ def main(
     if not is_start:
         return 0
 
-    setup = load_training_setup(report.runtime) if report.runtime is not None else None
-    app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist)
+    try:
+        setup = load_training_setup(report.runtime) if report.runtime is not None else None
+        apply = {"runtime_apply": installer.service(active)} if installer is not None else {}
+        app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist, **apply)
+    except (RuntimeConfigError, OSError):
+        print("ModelForge did not start. Check the runtime directory and private installer storage.", file=out)
+        return 1
     url = f"http://{HOST}:{settings.port}"
     # This only says what is about to happen. The data folder's lock and the port are taken after it.
     print(

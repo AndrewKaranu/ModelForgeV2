@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -25,10 +27,14 @@ from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
+from .runtime_launch import read_runtime_config
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
-from .runtime_apply_api import RuntimeApplyService, runtime_apply_router
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_recheck import ssh_recheck_router
+
+
+if TYPE_CHECKING:
+    from .runtime_apply_api import RuntimeApplyService
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,8 +68,10 @@ def create_app(
         app.include_router(ssh_recheck_router)
         app.include_router(ssh_enrollment_router)
 
-    # Browser Apply preview: no route exists unless the operator's own code passes a configured service.
+    # Browser Apply is opt-in. Do not import the Linux-only payload modules on the disabled path.
     if runtime_apply is not None:
+        from .runtime_apply_api import runtime_apply_router
+
         app.state.runtime_apply = runtime_apply
         app.include_router(runtime_apply_router)
 
@@ -91,9 +99,14 @@ def create_app(
 
 
 def local_app() -> FastAPI:
-    """Training is available only when MODELFORGE_SFT_RUNTIME names an installed training runtime."""
+    """ASGI factory equivalent of the normal launcher, with an explicitly configured pinned managed release."""
     runtime = os.environ.get("MODELFORGE_SFT_RUNTIME")
-    return build_local_app(load_training_setup(Path(runtime).expanduser()) if runtime else None)
+    data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
+    installer = read_runtime_config(os.environ, data_dir)
+    active = installer.active_runtime() if installer and not runtime else None
+    selected = Path(runtime).expanduser() if runtime else active.path if active else None
+    setup = load_training_setup(selected) if selected is not None else None
+    return build_local_app(setup, data_dir=data_dir, runtime_apply=installer.service(active) if installer else None)
 
 
 def build_local_app(
@@ -128,6 +141,8 @@ def build_local_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            if runtime_apply is not None:
+                await run_in_threadpool(runtime_apply.startup)
             # Upgrade run metadata under the lock this controller keeps until it stops.
             await run_in_threadpool(ledger.migrate)
             # The lock guarantees that no other controller is staging artifacts here.
@@ -148,7 +163,11 @@ def build_local_app(
                     await asyncio.gather(advancer, runner, trainer)
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
-                    await service.finish_pending()
+                    try:
+                        await service.finish_pending()
+                    finally:
+                        if runtime_apply is not None:
+                            await run_in_threadpool(runtime_apply.shutdown)
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan,

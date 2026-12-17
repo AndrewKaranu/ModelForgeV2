@@ -23,16 +23,19 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Callable
 
+from modelforge.artifact_store import ArtifactIntegrityError
 from modelforge.install_job_journal import SUCCEEDED
 from modelforge.install_runner import InstallOrchestrator, NotActivatable
 from modelforge.process_lock import try_lock
 from modelforge.release_binding import DescriptorError, bind_release
+from modelforge.runtime_payload import PayloadError
 from modelforge.runtime_payload_reconcile import (
     RELEASE_NAME, PayloadIntent, PayloadIntentLog, reconcile_payload_publication,
 )
 from modelforge.sft_jobs import load_training_setup
-from modelforge.worker_protocol import sync_directory, write_new
+from modelforge.worker_protocol import UnsafeFileError, sync_directory, write_new
 
 ACTIVATION_ID = re.compile(r"^[0-9a-f]{32}$")
 TERMINAL = ("active", "failed", "unknown")
@@ -109,7 +112,8 @@ class RuntimeActivator:
         return descriptor
 
     # -- activation ----------------------------------------------------------------------------------------------
-    def activate(self, activation_id: str, job_id: str, release_name: str, inputs: ReleaseInputs) -> dict:
+    def activate(self, activation_id: str, job_id: str, release_name: str, inputs: ReleaseInputs, *,
+                 prepare_payload: Callable[[], None] | None = None) -> dict:
         """Returns the settled record: `active` or `failed(reason)`. Raises ActivationRefused/NotActivatable first."""
         if not isinstance(activation_id, str) or not ACTIVATION_ID.fullmatch(activation_id):
             raise ActivationRefused("activation ID must be 32 lowercase hex characters")
@@ -151,6 +155,11 @@ class RuntimeActivator:
                     bound.bundle_manifest_sha256, self.releases,
                 )
 
+            if prepare_payload is not None:
+                try:
+                    prepare_payload()
+                except (ArtifactIntegrityError, PayloadError, UnsafeFileError, OSError):
+                    return failed("payload_unavailable")
             first = reconcile()
             if not first.verified:
                 return failed(f"payload_{first.state}")

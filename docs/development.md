@@ -110,6 +110,10 @@ The response holds states, fixed text, relative commands and sizes. It leaves ou
 
 **Next step, not built:** an app-managed install that runs the runtime install from the browser. It needs its own review before anything is exposed: how the app asks for consent and shows progress, how a job runs `uv sync --locked` in `runtimes/unsloth` as a durable job that survives a browser refresh and can be cancelled, and how it reports a half-finished install. It also needs a real `CommandRunner` that is bounded like the GPU test (own process group, time limit, no shell, fixed environment), an apply route that takes only a plan ID or hash of the plan the user saw (never a command or path), and the Python and cache sizes from uv itself instead of "Unknown". Keep system packages (a driver or compiler) and administrator rights out of it. The page should keep showing the command for those, because ModelForge must not change system dependencies or escalate privileges.
 
+#### Optional: enable the Linux managed runtime installer
+
+Browser Apply is off by default. To use an independently pinned release with the normal Linux launcher, follow [Configure Linux Browser Apply](tasks/linux-runtime-apply.md). Installing, activating for a restart, and verifying GPU training are separate.
+
 #### Start without training
 
 `start` refuses to run if the runtime you name is missing or incomplete, instead of quietly starting without training. That includes a stale `MODELFORGE_SFT_RUNTIME` left in your shell or profile. To start with CPU test runs only, unset the variable for that command and don't pass `--runtime`.

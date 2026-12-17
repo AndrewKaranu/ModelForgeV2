@@ -88,7 +88,7 @@ export function RuntimeApplyPanel() {
       const options: RequestInit = { signal: abort.signal };
       if (operation !== 'status') Object.assign(options, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmation_id, plan_digest, bundle_digest, descriptor_sha256, confirmed: true }),
+        body: JSON.stringify({ confirmation_id, plan_digest, bundle_digest, descriptor_sha256, confirmed: true, operation }),
       });
       const next = await requestStatus(`${path}/${operation === 'status' ? confirmation_id : operation}`, confirmation_id, options);
       if (!abort.signal.aborted) setStatus(next);

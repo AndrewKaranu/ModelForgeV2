@@ -1,12 +1,12 @@
-"""Server boundary for the Linux Browser Apply opt-in preview (#69). Off unless an operator builds and passes a service.
+"""Server boundary for operator-configured Linux Browser Apply (#69). No routes are mounted by default.
 
 What the browser can and cannot do:
 - It cannot name a path, a digest to trust, a command, an environment or a release. The release (bundle source, release
   name, descriptor, descriptor pin, both manifests) is `TrustedRelease`, built by the operator in code and handed to
   `create_app(runtime_apply=...)`. Without that argument no route exists, so the default is closed.
-- It can only agree to exactly what the server shows it. A consent is four values the server recomputes and compares:
-  the confirmation ID (the job ID), the digest of the plan this machine would run for that ID, the trusted bundle
-  manifest digest, and the pinned descriptor digest. Any difference is refused before anything is written.
+- It can only agree to exactly what the server shows it and must name the requested operation. The server matches the
+  confirmation ID, plan digest, trusted bundle manifest digest and pinned descriptor digest. The install records the
+  descriptor separately so the same bundle cannot confer consent for another descriptor's payload.
 - Install is the existing durable lifecycle (`InstallOrchestrator`). Activation is a second consent and the existing
   `RuntimeActivator`. The activation ID is derived from the job and the descriptor, so a replay is the same activation.
 
@@ -20,7 +20,10 @@ This module starts no process itself. The runner lives in the orchestrator the o
 import asyncio
 import hashlib
 import hmac
+import json
+import platform
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
@@ -34,13 +37,14 @@ from starlette.concurrency import run_in_threadpool
 
 from .dataset_contracts import _Contract
 from .install_job_journal import (
-    JOBS, RUNNING, SUCCEEDED, ConfirmationMismatch, InvalidInput, JournalError, UnknownJob,
+    RUNNING, SUCCEEDED, ConfirmationMismatch, InvalidInput, JournalError, UnknownJob,
 )
 from .install_runner import Consent, InstallOrchestrator, LaunchRefused, NotActivatable, PlanMismatch
 from .release_binding import DescriptorError, bind_release
 from .release_bundle import BundleError
 from .runtime_activation import ActivationBusy, ActivationRefused, ReleaseInputs, RuntimeActivator
 from .runtime_payload_reconcile import RELEASE_NAME
+from .worker_protocol import UnsafeFileError, open_worker_file, sync_directory, write_new
 
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -70,6 +74,7 @@ class ApplyConsent(_Contract):
     bundle_digest: Hex64
     descriptor_sha256: Hex64
     confirmed: Literal[True]
+    operation: Literal["install", "activate"]
 
 
 class ApplyProposal(_Contract):
@@ -127,16 +132,27 @@ def _refusal(code: RefusalCode) -> JSONResponse:
 
 
 def _is_linux() -> bool:
-    return sys.platform.startswith("linux")  # the only platform the locked runtime supports
+    return sys.platform == "linux" and platform.machine() == "x86_64"
+
+
+def activation_id_for(job_id: str, descriptor_sha256: str) -> str:
+    return hashlib.sha256(f"activation:{job_id}:{descriptor_sha256}".encode()).hexdigest()[:32]
 
 
 class RuntimeApplyService:
     """Fails closed: any problem with the configuration makes every route refuse with `apply_unavailable`."""
 
-    def __init__(self, orchestrator: InstallOrchestrator, release: TrustedRelease) -> None:
+    def __init__(self, orchestrator: InstallOrchestrator, release: TrustedRelease, *,
+                 prepare_payload: Callable[[], None] | None = None,
+                 startup_activation: str | None = None, startup_check: Callable[[], None] | None = None) -> None:
         self._available = False
         self._gate = asyncio.Lock()
         self.orchestrator, self.release = orchestrator, release
+        self._prepare_payload = prepare_payload
+        self._startup_activation = startup_activation
+        self._startup_check = startup_check
+        self._started: set[str] = set()
+        self._consents = orchestrator.root / "apply-consents"
         try:
             if not _is_linux():
                 return
@@ -147,11 +163,12 @@ class RuntimeApplyService:
             if bound.bundle_manifest_sha256 != orchestrator._trusted_bundle_digest:
                 return  # the release the operator gave is not the bundle the orchestrator is configured to trust
             source = Path(release.source)
-            if source.is_symlink() or (source / "release-bundle.json").read_bytes() != inputs.bundle_manifest:
-                return
+            with open_worker_file(source, "release-bundle.json") as manifest:
+                if manifest.read(len(inputs.bundle_manifest) + 1) != inputs.bundle_manifest:
+                    return
             self.bound = bound
             self.activator = RuntimeActivator(orchestrator)
-        except (DescriptorError, OSError, ValueError):
+        except (DescriptorError, UnsafeFileError, OSError, ValueError):
             return
         self._available = True
 
@@ -161,7 +178,7 @@ class RuntimeApplyService:
             raise _Refused("apply_unavailable")
 
     def _activation_id(self, job_id: str) -> str:
-        return hashlib.sha256(f"activation:{job_id}:{self.bound.descriptor_sha256}".encode()).hexdigest()[:32]
+        return activation_id_for(job_id, self.bound.descriptor_sha256)
 
     def _expected(self, job_id: str) -> tuple[str, str, str]:
         return self.orchestrator.plan_for(job_id)[1], self.bound.bundle_manifest_sha256, self.bound.descriptor_sha256
@@ -175,11 +192,12 @@ class RuntimeApplyService:
             release_name=self.release.release_name, summary=_SUMMARY,
         )
 
-    def _check(self, consent: ApplyConsent) -> str:
+    def _check(self, consent: ApplyConsent, operation: Literal["install", "activate"]) -> str:
         self._require()
         job_id = consent.confirmation_id
         got = (consent.plan_digest, consent.bundle_digest, consent.descriptor_sha256)
-        if not all(hmac.compare_digest(a.encode(), b.encode()) for a, b in zip(got, self._expected(job_id))):
+        if (consent.operation != operation
+                or not all(hmac.compare_digest(a.encode(), b.encode()) for a, b in zip(got, self._expected(job_id)))):
             raise _Refused("consent_mismatch")
         return job_id
 
@@ -206,17 +224,64 @@ class RuntimeApplyService:
             takes_effect="after_controller_restart",
         )
 
+    @property
+    def available(self) -> bool:
+        return self._available
+
+    def startup(self) -> None:
+        if not self._available:
+            return
+        if self._startup_check is not None:
+            self._startup_check()
+        self.orchestrator.recover()
+        if self._startup_activation is not None:
+            record = self.activator.recover(self._startup_activation, self.release.inputs)
+            if record.get("state") != "active":
+                raise RuntimeError("The interrupted managed runtime activation could not be verified.")
+
+    def shutdown(self) -> None:
+        # A normal shutdown can stop only children this instance attempted to start.
+        # The runner never signals any process inferred from saved evidence.
+        for job in sorted(self._started):
+            try:
+                if self.orchestrator.refresh(job).state == RUNNING:
+                    self.orchestrator.cancel(job)
+            except (JournalError, OSError):
+                pass  # A missing/unconfirmed process remains refused on the next startup.
+
     # -- writes ------------------------------------------------------------------------------------------------------
+    def _record_consent(self, consent: ApplyConsent) -> None:
+        body = self._consent_bytes(consent)
+        self._consents.mkdir(mode=0o700, exist_ok=True)
+        path = self._consents / f"{consent.confirmation_id}.json"
+        try:
+            with open_worker_file(self._consents, path.name) as stream:
+                if stream.read(len(body) + 1) != body:
+                    raise _Refused("consent_mismatch")
+        except UnsafeFileError:
+            # Missing is the only acceptable case; a link/unreadable existing record is never replaced.
+            if path.exists() or path.is_symlink():
+                raise _Refused("consent_mismatch") from None
+            write_new(path, body)
+            sync_directory(self._consents)
+
+    def _consent_bytes(self, consent: ApplyConsent) -> bytes:
+        # The install journal already binds the plan/bundle. Record the release pin too, so a new
+        # descriptor that happens to share a bundle cannot activate an old browser confirmation.
+        return (json.dumps({"descriptor_sha256": consent.descriptor_sha256, "bundle_digest": consent.bundle_digest,
+                            "plan_digest": consent.plan_digest, "release_name": self.release.release_name},
+                           sort_keys=True) + "\n").encode()
+
     def _other_install_running(self, job_id: str) -> bool:
-        for path in sorted((self.orchestrator.journal.root / JOBS).glob("*.json")):
-            if path.stem != job_id and self.orchestrator.journal.get(path.stem).state == RUNNING:
-                return True
-        return False
+        # Settle any prior completion even if the original browser closed and stopped polling.
+        return any(job.job_id != job_id and job.state == RUNNING for job in self.orchestrator.recover())
 
     def _apply(self, job_id: str, consent: ApplyConsent) -> ApplyStatus:
         if self._other_install_running(job_id):
             raise _Refused("busy")
         try:
+            self._record_consent(consent)
+            self._started.add(job_id)
             self.orchestrator.start(Consent(job_id, consent.plan_digest, consent.bundle_digest), self.release.source)
         except LaunchRefused:
             raise _Refused("launch_failed") from None
@@ -226,9 +291,19 @@ class RuntimeApplyService:
             raise _Refused("install_refused") from None
         return self.status(job_id)
 
-    def _activate(self, job_id: str) -> ApplyStatus:
+    def _activate(self, job_id: str, consent: ApplyConsent) -> ApplyStatus:
         try:
-            self.activator.activate(self._activation_id(job_id), job_id, self.release.release_name, self.release.inputs)
+            if self.orchestrator.journal.get(job_id).state != SUCCEEDED:
+                raise _Refused("not_installed")
+            body = self._consent_bytes(consent)
+            try:
+                with open_worker_file(self._consents, f"{job_id}.json") as stream:
+                    if stream.read(len(body) + 1) != body:
+                        raise _Refused("consent_mismatch")
+            except UnsafeFileError:
+                raise _Refused("consent_mismatch") from None
+            self.activator.activate(self._activation_id(job_id), job_id, self.release.release_name, self.release.inputs,
+                                    prepare_payload=self._prepare_payload)
         except NotActivatable:
             raise _Refused("not_installed") from None
         except ActivationBusy:
@@ -246,12 +321,12 @@ class RuntimeApplyService:
             return await run_in_threadpool(work, *args)
 
     async def apply(self, consent: ApplyConsent) -> ApplyStatus:
-        job_id = self._check(consent)
+        job_id = self._check(consent, "install")
         return await self._locked(self._apply, job_id, consent)
 
     async def activate(self, consent: ApplyConsent) -> ApplyStatus:
-        job_id = self._check(consent)
-        return await self._locked(self._activate, job_id)
+        job_id = self._check(consent, "activate")
+        return await self._locked(self._activate, job_id, consent)
 
 
 # ==================== Routes ====================
