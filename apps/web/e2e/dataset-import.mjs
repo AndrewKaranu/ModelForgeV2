@@ -222,11 +222,26 @@ test('Hugging Face: explicit sample selection, mapping, save, restart, and pinne
     await page.getByText(/Found fixture\/dolly at/).waitFor();
   }
 
+  await page.getByLabel('Source type').selectOption('hugging_face');
+  await page.getByLabel('Dataset ID').fill('https://huggingface.co/datasets/fixture/dolly');
+  await page.getByRole('button', { name: 'Find dataset' }).click();
+  await page.getByRole('alert').filter({ hasText: 'not a URL' }).waitFor();
+  await page.getByLabel('Dataset ID').fill('fixture/dolly');
+  await page.getByLabel('Revision (optional)').fill('../main');
+  await page.getByRole('button', { name: 'Find dataset' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Enter a supported revision' }).waitFor();
+  await page.getByLabel('Revision (optional)').fill('');
   await findDataset();
+  await page.getByLabel('Configuration').fill('   ');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Enter a Dataset Viewer configuration' }).waitFor();
   await page.getByLabel('Configuration').fill('fixture-config');
   await page.getByLabel('Split', { exact: true }).fill('test');
-  await page.getByLabel('Starting row (zero-based)').fill('24');
   await page.getByLabel('Rows to fetch').fill('2');
+  await page.getByLabel('Starting row (zero-based)').fill('25');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Import an original file instead' }).waitFor();
+  await page.getByLabel('Starting row (zero-based)').fill('24');
   await page.getByRole('button', { name: 'Fetch for review' }).click();
   await page.getByText('Map columns · JSONL').waitFor();
   assert.equal(await page.getByLabel('Context (optional)').inputValue(), 'context');
@@ -252,6 +267,8 @@ test('Hugging Face: explicit sample selection, mapping, save, restart, and pinne
   await findDataset();
   await page.getByLabel('Import selection').selectOption('file');
   assert.equal(await page.getByRole('combobox', { name: 'Original file' }).inputValue(), 'fixture/dolly.jsonl');
+  await page.getByRole('combobox', { name: 'Original file' }).selectOption({ label: 'Enter another file path' });
+  await page.getByLabel('Exact repository file path').fill('fixture/z-original.jsonl');
   await page.getByRole('button', { name: 'Fetch for review' }).click();
   await page.getByRole('button', { name: 'Validate source' }).click();
   await page.getByRole('heading', { name: 'Row preview' }).waitFor();
