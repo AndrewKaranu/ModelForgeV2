@@ -58,9 +58,14 @@ class ExperimentMigrationTests(TestCase):
         saved = self.rows(RUN_TABLES)
         self.assertTrue(saved["runs"] and saved["run_events"] and saved["run_attempts"])
         ledger = self.upgrade()
-        self.assertEqual(self.snapshot()[0], 3)
-        self.assertEqual(job_migrations.LEDGER_VERSION, 3)
-        self.assertEqual(self.rows(RUN_TABLES), saved)
+        self.assertEqual(self.snapshot()[0], job_migrations.LEDGER_VERSION)
+        self.assertEqual(job_migrations.LEDGER_VERSION, 4)
+        # Version 4 adds one empty column to runs, so compare the rows saved before it.
+        upgraded = self.rows(RUN_TABLES)
+        self.assertEqual([row[:-1] for row in upgraded["runs"]], saved["runs"])
+        self.assertEqual([row[-1] for row in upgraded["runs"]], [None] * len(saved["runs"]))
+        self.assertEqual({t: upgraded[t] for t in RUN_TABLES if t != "runs"},
+                         {t: saved[t] for t in RUN_TABLES if t != "runs"})
         self.assertEqual(self.rows(EXPERIMENT_TABLES), {table: [] for table in EXPERIMENT_TABLES})
         with self.connect() as db:
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -68,7 +73,7 @@ class ExperimentMigrationTests(TestCase):
         self.assertEqual(len(ledger.list(0, 100).runs), len(saved["runs"]))
 
     def test_a_failure_at_any_step_of_version_3_leaves_version_2_unchanged(self):
-        first, second, third = job_migrations._MIGRATIONS
+        first, second, third, _fourth = job_migrations._MIGRATIONS
         for step in range(len(third) + 1):
             failing = (first, second, (*third[:step], "SELECT injected_failure()", *third[step:]))
             with self.subTest(step=step):
@@ -77,7 +82,7 @@ class ExperimentMigrationTests(TestCase):
                         self.upgrade()
                 self.assertEqual(self.snapshot(), self.version_2)
         self.upgrade()
-        self.assertEqual(self.snapshot()[0], 3)
+        self.assertEqual(self.snapshot()[0], job_migrations.LEDGER_VERSION)
 
     def test_a_fresh_database_matches_an_upgraded_version_2_database(self):
         self.upgrade()
@@ -93,7 +98,7 @@ class ExperimentMigrationTests(TestCase):
         with self.connect() as upgraded, closing(sqlite3.connect(fresh.database_path)) as created:
             for query in (schema, columns):
                 self.assertEqual([tuple(row) for row in upgraded.execute(query)], created.execute(query).fetchall())
-            self.assertEqual(created.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(created.execute("PRAGMA user_version").fetchone()[0], job_migrations.LEDGER_VERSION)
 
     def test_reopening_changes_nothing_and_version_2_refuses_the_upgraded_database(self):
         self.upgrade()

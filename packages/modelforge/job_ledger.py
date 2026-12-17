@@ -1,5 +1,6 @@
 """SQLite ledger for local execution attempts and their durable events."""
 
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -296,7 +297,9 @@ class JobLedger:
     def _transition(row: sqlite3.Row, state: RunState, error: RunError | None = None) -> StateChanged:
         return StateChanged(type="state_changed", from_state=row["state"], to_state=state, error=error)
 
-    def _submitted(self, db: sqlite3.Connection, request: RunRequest, key: str) -> JobRun | None:
+    def _submitted(
+        self, db: sqlite3.Connection, request: RunRequest, key: str, worker_id: str | None = None,
+    ) -> JobRun | None:
         prior = db.execute(f"{_RUNS} WHERE runs.submit_key = ?", (key,)).fetchone()
         if prior is None:
             return None
@@ -304,23 +307,52 @@ class JobLedger:
         # A request this version cannot read never matches, but it still owns its key.
         if self._request(prior) != request:
             raise JobError("idempotency_conflict", "This key is already associated with a different run request.")
+        # The target is part of the submission. A replay naming another target, or none, is a conflict,
+        # so it can never be answered with a run bound elsewhere, or with a local one.
+        if prior["requested_worker_id"] != worker_id:
+            raise JobError("idempotency_conflict", "This key is already associated with a different worker.")
         return self._run(prior)
 
-    def find_submission(self, request: RunRequest, key: str) -> JobRun | None:
+    def find_submission(
+        self, request: RunRequest, key: str, worker_id: str | None = None,
+    ) -> JobRun | None:
         """Return the run this key already created, before checking recipes or datasets."""
         with self._connection() as db:
-            return self._submitted(db, request, key)
+            return self._submitted(db, request, key, worker_id)
 
-    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
-        """Queue a run. GPU jobs save their submission-time config with the request."""
+    def requested_worker(self, run_id: str) -> str | None:
+        """The worker the run's submission asked for, or None if it asked for none.
+
+        It never changes. An attempt's own worker ID is where that attempt was reserved or observed.
+        """
+        with self._connection() as db:
+            return self._row(db, run_id)["requested_worker_id"]
+
+    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None,
+               *, worker_id: str | None = None) -> JobRun:
+        """Queue a run. GPU jobs save their submission-time config with the request.
+
+        With `worker_id`, the target is saved with the run and its first attempt is reserved for it
+        in the same transaction. Internal, for trusted controller code.
+        """
         with self._write() as db:
-            return self.submit_in(db, request, key, config)
+            return self.submit_in(db, request, key, config, worker_id=worker_id)
 
     def submit_in(self, db: sqlite3.Connection, request: RunRequest, key: str,
-                  config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
-        """`submit` inside the caller's write transaction."""
-        if (prior := self._submitted(db, request, key)) is not None:
+                  config: ResolvedSftConfig | ResolvedEvalConfig | None = None,
+                  *, worker_id: str | None = None) -> JobRun:
+        """`submit` inside the caller's write transaction.
+
+        A targeted submission has no moment at which it is queued without its reservation, so the local
+        queue can never take it. A key that already saved a run answers only for the same request and
+        the same target. Nothing here falls back to another worker.
+        """
+        if worker_id is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", worker_id) is None:
+            raise JobError("invalid_request", "A worker assignment needs a valid worker ID.")
+        if (prior := self._submitted(db, request, key, worker_id)) is not None:
             return prior
+        if worker_id is not None and request.kind not in ("sft", "eval"):
+            raise JobError("invalid_transition", "Only training and evaluation runs can target a worker.")
         if not isinstance(request, CpuJobRequest) and config is None:
             raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
         if isinstance(request, EvalRequest) and (not isinstance(config, ResolvedEvalConfig) or request != config.request):
@@ -330,14 +362,15 @@ class JobLedger:
         run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
         # A run can't be saved without its current attempt, so the attempt goes first.
         db.execute("""
-            INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
-        """, (attempt_id, run_id, now))
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, worker_id) VALUES (?, ?, 1, ?, ?)
+        """, (attempt_id, run_id, now, worker_id))
         db.execute("""
             INSERT INTO runs (
-                run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json,
+                requested_worker_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (run_id, key, request.model_dump_json(), attempt_id, fence, now, now, request.kind,
-              config.model_dump_json() if config is not None else None))
+              config.model_dump_json() if config is not None else None, worker_id))
         row = self._row(db, run_id)
         self._append(db, row, self._transition(row, "queued"))
         return self._run(self._row(db, run_id))
@@ -633,9 +666,9 @@ class JobLedger:
             raise JobError("run_changed", RUN_CHANGED)
         checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
         db.execute("""
-            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id))
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id, worker_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id, row["requested_worker_id"]))
         db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (attempt_id, uuid4().hex, run_id))
         row = self._row(db, run_id)
         self._append(db, row, self._transition(row, "queued"))
@@ -664,6 +697,18 @@ class JobLedger:
             active=bool(row["active"]), launched=row["launched_at"] is not None,
             journal_position=row["journal_position"], kind=row["kind"], worker_id=row["worker_id"],
         ) for row in rows)
+
+    def next_reserved_training(self, worker_id: str) -> tuple[str, str] | None:
+        """Find the oldest SFT reservation for this exact worker; claiming rechecks it."""
+        with self._connection() as db:
+            row = db.execute("""
+                SELECT runs.run_id, runs.attempt_id FROM runs
+                JOIN run_attempts AS attempt ON attempt.attempt_id = runs.attempt_id
+                WHERE runs.state = 'queued' AND runs.kind = 'sft'
+                    AND runs.requested_worker_id = ? AND attempt.worker_id = ?
+                ORDER BY runs.created_at, runs.rowid LIMIT 1
+            """, (worker_id, worker_id)).fetchone()
+        return (row["run_id"], row["attempt_id"]) if row is not None else None
 
     def claim_training(self, *, include_eval: bool = True, include_sft: bool = True) -> bool:
         """Claim the oldest runnable GPU job while the worker is idle."""

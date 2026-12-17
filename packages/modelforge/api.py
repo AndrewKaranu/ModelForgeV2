@@ -27,6 +27,9 @@ from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
+from .ssh_launch_preview import ENV as SSH_LAUNCH_PREVIEW_ENV, load_ssh_launch_preview
+from .ssh_preparation_client import PreparationTransport
+from .ssh_read_client import ReadTransport
 from .ssh_recheck import ssh_recheck_router
 
 
@@ -92,8 +95,14 @@ def local_app() -> FastAPI:
 
 def build_local_app(
     setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
+    ssh_launch_preview: str | None = None, ssh_preparation: PreparationTransport | None = None,
+    ssh_reads: ReadTransport | None = None,
 ) -> FastAPI:
-    """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST."""
+    """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST.
+
+    The SSH launch preview is off unless `ssh_launch_preview` or MODELFORGE_SSH_LAUNCH_PREVIEW lists worker IDs.
+    The transports are for tests. They default to the pinned SSH client.
+    """
     if web_dist is None and (configured := os.environ.get("MODELFORGE_WEB_DIST")):
         web_dist = Path(configured)
     if data_dir is None:
@@ -104,10 +113,19 @@ def build_local_app(
     jobs = CpuJobCoordinator(ledger)
     # Training needs POSIX locks and process groups, so Windows uses it through WSL2.
     host = LocalAttemptHost(
-        dataset_store.artifacts.root, setup.command if setup is not None else None,
+        dataset_store.artifacts.root, (setup.command or None) if setup is not None else None,
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
-    training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
+    preview = load_ssh_launch_preview(
+        data_dir, ssh_launch_preview if ssh_launch_preview is not None else os.environ.get(SSH_LAUNCH_PREVIEW_ENV),
+        preparation=ssh_preparation, reads=ssh_reads,
+    )
+    training = SftCoordinator(
+        ledger, dataset_store, host, setup.recipes if setup is not None else None,
+        hosts=preview.hosts if preview is not None else None,
+        remote_ready=preview.ready if preview is not None else None,
+        remote_grant=preview.grant if preview is not None else None,
+    )
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.
     experiment_runner = ExperimentRunner(experiments, training.wake)
@@ -147,4 +165,4 @@ def build_local_app(
                       experiment_runner=experiment_runner, lifespan=lifespan,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
                       compute=ComputeInventoryService(
-                          data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))
+                          data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

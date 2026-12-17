@@ -152,10 +152,11 @@ class AtomicClaimTests(TestCase):
         self.training = self.coordinator()
         self.run = self.training.submit(self.request, "first")
 
-    def coordinator(self, hosts="default"):
+    def coordinator(self, hosts="default", remote_ready=lambda host: True):
         return SftCoordinator(
             self.ledger, self.store, self.launch_host, {RECIPE.recipe_id: RECIPE},
             hosts={"ssh-1": self.remote} if hosts == "default" else hosts,
+            remote_ready=remote_ready,
         )
 
     def saved(self):
@@ -167,14 +168,16 @@ class AtomicClaimTests(TestCase):
         self.assertEqual(refused.exception.code, code)
         self.assertEqual(self.saved(), ("queued", None))
 
-    def test_a_targeted_attempt_is_never_started_locally_by_the_next_tick(self):
+    def test_a_targeted_attempt_is_prepared_and_launched_once_on_its_own_host_and_never_locally(self):
         self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
         self.assertEqual(self.saved(), ("validating", "ssh-1"))
+        # A second coordinator with the host, and one without it, see an attempt that is already launched.
         for training in (self.training, self.coordinator(), self.coordinator(hosts={})):
             training.tick()
         self.launch_host.prepare.assert_not_called()
         self.launch_host.launch.assert_not_called()
-        self.remote.prepare.assert_not_called()
+        self.remote.prepare.assert_called_once()
+        self.remote.launch.assert_called_once()
         self.assertEqual(self.saved(), ("validating", "ssh-1"))
 
     def test_the_launch_host_can_be_the_target(self):
@@ -182,6 +185,22 @@ class AtomicClaimTests(TestCase):
         self.training.tick()
         self.launch_host.prepare.assert_called_once()
         self.assertEqual(self.saved(), ("validating", "fake"))
+
+    def test_a_reserved_remote_run_waits_for_positive_readiness_without_falling_back(self):
+        self.ledger.reserve_queued_worker(self.run.run_id, self.run.attempt_id, "ssh-1")
+        before = self.ledger.get(self.run.run_id)
+        for readiness in (None, lambda host: False):
+            training = self.coordinator(remote_ready=readiness)
+            with self.assertRaises(JobError) as refused:
+                training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
+            self.assertEqual(refused.exception.code, "training_unavailable")
+            self.assertFalse(training.tick())
+            self.assertEqual(self.ledger.get(self.run.run_id), before)
+            self.assertEqual(self.saved(), ("queued", "ssh-1"))
+        self.launch_host.prepare.assert_not_called()
+        self.remote.prepare.assert_not_called()
+        training = self.coordinator(remote_ready=lambda host: host is self.remote)
+        self.assertEqual(training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1").worker_id, "ssh-1")
 
     def test_an_unknown_or_unsupported_target_is_refused_before_anything_changes(self):
         self.assert_refused("training_unavailable", "ssh-9")

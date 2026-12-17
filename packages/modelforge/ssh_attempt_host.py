@@ -1,0 +1,225 @@
+"""Controller-side `AttemptHost` for one pinned SSH worker (#71).
+
+This only composes the existing fixed operations: `SshPreparationClient` (put_spec, put_input,
+publish), `SshWorkerTransport` (probe, request_stop, launch) and `SshAttemptJournal`
+(read_journal, read_artifact). It adds no wire operation and no authority.
+
+Rules this adapter keeps:
+
+* An unverified `probe` is `unknown`, never `not_started` or `exited`. A lost reply is not evidence.
+* Identity is saved before anything is sent: worker, run, attempt, fence and the exact spec digest.
+  A restarted controller rebuilds every later request from that record and never from whatever
+  host happens to be configured. The record lives in a controller-private directory, because the
+  ledger has no column for the digest and this slice does not change the schema.
+* Failures raise `ConnectionError` subclasses. The coordinator retries the same operation.
+
+The remote agent owns its processes, so `is_starting` and `kill_launched` have nothing to say,
+and the wire has no kill, heartbeat, terminal output or cleanup operation yet. See the gaps in
+`docs/tasks/remote-runner-design.md`, Part K.
+"""
+
+import json
+import os
+import stat
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+from typing import BinaryIO
+
+from .artifact_store import ArtifactIntegrityError
+from .attempt_host import OutputChunk, ProcessState, SpecChangedError
+from .dataset_contracts import ArtifactRef
+from .ssh_preparation_client import PreparationTransport, SshPreparationClient
+from .ssh_read_client import ReadTransport, SshAttemptJournal, exchange_spooled
+from .ssh_worker import _TOKEN, SshUnavailable, SshWorkerConfig, SshWorkerError, SshWorkerTransport
+from .training_contracts import ArtifactFile, RunKind
+from .worker_protocol import (
+    START_CHECKPOINT, AttemptSpec, EvalAttemptSpec, UnsafeFileError, WorkerMessage, write_new,
+)
+
+_SHA256_LENGTH = 64
+
+
+@dataclass(frozen=True)
+class SavedAttempt:
+    """What a restarted controller needs to talk to the same attempt on the same worker."""
+
+    worker_id: str
+    run_id: str
+    attempt_id: str
+    fence: str
+    spec_sha256: str
+
+
+class SshAttemptHost:
+    def __init__(
+        self, config: SshWorkerConfig, *, state_dir: Path, preparation: PreparationTransport,
+        reads: ReadTransport = exchange_spooled,
+    ) -> None:
+        if not state_dir.is_absolute():
+            raise ValueError("The attempt record directory must be an absolute path")
+        self._config = config
+        self._state_dir = state_dir
+        self._preparation = preparation
+        self._reads = reads
+        self._worker = SshWorkerTransport(config)
+        # The last verified process state per attempt. `has_started` answers from it, so the
+        # coordinator must probe first, as it does.
+        self._seen_started: set[str] = set()
+
+    @property
+    def worker_id(self) -> str:
+        return self._config.host_id
+
+    def supports(self, kind: RunKind) -> bool:
+        return kind == "sft"
+
+    # ==================== Saved identity ====================
+
+    def _path(self, attempt_id: str) -> Path:
+        if not _TOKEN.fullmatch(attempt_id):
+            raise ValueError("Invalid attempt ID")
+        return self._state_dir / f"{attempt_id}.json"
+
+    def _remember(self, spec: AttemptSpec, content: bytes) -> SavedAttempt:
+        """Save the attempt's identity durably before the first request. A repeat must match exactly."""
+        wanted = SavedAttempt(
+            self.worker_id, spec.run_id, spec.attempt_id, spec.fence, sha256(content).hexdigest(),
+        )
+        path = self._path(spec.attempt_id)
+        if os.path.lexists(path):
+            if self._load(spec.attempt_id) != wanted:
+                raise SpecChangedError("The saved identity of this attempt is different")
+            return wanted
+        self._state_dir.mkdir(mode=0o700, exist_ok=True)
+        info = self._state_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise UnsafeFileError("The attempt record directory must be private")
+        try:
+            write_new(path, json.dumps(asdict(wanted), sort_keys=True).encode("utf-8"))
+        except FileExistsError:
+            if self._load(spec.attempt_id) != wanted:
+                raise SpecChangedError("The saved identity of this attempt is different") from None
+        return wanted
+
+    def _load(self, attempt_id: str) -> SavedAttempt:
+        path = self._path(attempt_id)
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise UnsafeFileError("The saved attempt record must be private")
+            fields = json.loads(stream.read(4097))
+        saved = SavedAttempt(**fields)
+        if (
+            saved.attempt_id != attempt_id or saved.worker_id != self.worker_id
+            or not _TOKEN.fullmatch(saved.fence) or len(saved.spec_sha256) != _SHA256_LENGTH
+        ):
+            raise ValueError("The saved attempt record does not belong to this worker")
+        return saved
+
+    def _journal(self, attempt_id: str) -> SshAttemptJournal:
+        saved = self._load(attempt_id)
+        return SshAttemptJournal(
+            self._config, attempt_id=attempt_id, fence=saved.fence, spec_sha256=saved.spec_sha256,
+            transport=self._reads,
+        )
+
+    # ==================== Preparation and launch ====================
+
+    def prepare(
+        self, spec: AttemptSpec | EvalAttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
+        open_checkpoint: Callable[[ArtifactFile], BinaryIO],
+    ) -> None:
+        """Send the spec and every declared input, then publish. Each step is safe to repeat."""
+        if not isinstance(spec, AttemptSpec):
+            raise ValueError("SSH workers run only training attempts")
+        content = spec.encode()
+        self._remember(spec, content)
+        client = SshPreparationClient(self._config, transport=self._preparation)
+        client.put_spec(attempt_id=spec.attempt_id, fence=spec.fence, spec=content)
+        for file in (*spec.train, *spec.validation):
+            self._send_input(client, spec, file.path, file.artifact, open_input(file.artifact))
+        if spec.start_checkpoint is not None:
+            for file in spec.start_checkpoint.files:
+                self._send_input(
+                    client, spec, f"{START_CHECKPOINT}/{file.path}", file.artifact, open_checkpoint(file),
+                )
+        client.publish(attempt_id=spec.attempt_id, fence=spec.fence)
+
+    @staticmethod
+    def _send_input(
+        client: SshPreparationClient, spec: AttemptSpec, path: str, ref: ArtifactRef, source: BinaryIO,
+    ) -> None:
+        with source:
+            content = source.read(ref.size_bytes + 1)
+        if ArtifactRef.from_bytes(content) != ref:
+            raise ArtifactIntegrityError("A local input does not match its declared size or digest")
+        client.put_input(attempt_id=spec.attempt_id, fence=spec.fence, path=path, content=content)
+
+    def launch(self, spec: AttemptSpec | EvalAttemptSpec) -> None:
+        """Ask the agent to launch the saved digest. A lost reply raises; repeating it is safe."""
+        saved = self._load(spec.attempt_id)
+        if sha256(spec.encode()).hexdigest() != saved.spec_sha256 or spec.fence != saved.fence:
+            raise SpecChangedError("The attempt's spec is not the one that was sent")
+        self._worker.launch(spec.attempt_id, fence=saved.fence, spec_sha256=saved.spec_sha256)
+
+    # ==================== Observation ====================
+
+    def probe(self, attempt_id: str) -> ProcessState:
+        try:
+            saved = self._load(attempt_id)
+            state = self._worker.probe(attempt_id, fence=saved.fence)
+        except (OSError, ValueError, TypeError, UnsafeFileError, SshWorkerError):
+            # A missing or unreadable local record, or no verified answer. None of this says the attempt ended.
+            return "unknown"
+        if state == "not_started":
+            self._seen_started.discard(attempt_id)
+        else:
+            self._seen_started.add(attempt_id)
+        return state
+
+    def has_started(self, attempt_id: str) -> bool:
+        return attempt_id in self._seen_started
+
+    def is_starting(self, attempt_id: str) -> bool:
+        return False
+
+    def kill_launched(self, attempt_id: str) -> None:
+        """The remote agent owns its processes."""
+
+    def request_stop(self, attempt_id: str) -> None:
+        """Return only after the agent acknowledges the fenced stop. Anything else raises."""
+        try:
+            saved = self._load(attempt_id)
+        except (OSError, ValueError, TypeError, UnsafeFileError):
+            raise SshUnavailable("No saved identity for this attempt, so no verified stop is possible") from None
+        self._worker.request_stop(attempt_id, fence=saved.fence)
+
+    def kill(self, attempt_id: str) -> None:
+        """No wire operation exists. The coordinator keeps probing and retrying the stop."""
+
+    def last_contact(self, attempt_id: str) -> datetime | None:
+        return None
+
+    def read_output(self, attempt_id: str, offset: int, *, final: bool) -> OutputChunk:
+        raise UnsafeFileError("Terminal output is not served over SSH yet")
+
+    def read_messages(self, attempt_id: str, after: int) -> Iterator[WorkerMessage]:
+        return self._journal(attempt_id).read_messages(attempt_id, after)
+
+    def open_output_file(self, attempt_id: str, file: ArtifactFile, folder: str = "") -> BinaryIO:
+        return self._journal(attempt_id).open_output_file(attempt_id, file, folder)
+
+    # ==================== Cleanup ====================
+
+    def discard_checkpoint(self, attempt_id: str, step: int) -> None:
+        """No wire operation exists, so the worker keeps its copy."""
+
+    def discard_files(self, attempt_id: str) -> None:
+        """No wire operation exists, so the worker keeps its files."""
+
+    def attempts_to_clean(self) -> set[str]:
+        return set()

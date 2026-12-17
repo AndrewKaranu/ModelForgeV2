@@ -184,6 +184,16 @@ _MIGRATIONS = (
      _write_once("experiment_steps", "run_id"),
      "DROP TRIGGER run_events_ledger_version",
      _only_written_by(3)),
+    # Targeted submissions. The worker a submission asked for is saved with the run, once, and apart
+    # from the worker an attempt is later observed on. Runs saved earlier keep NULL: they asked for none.
+    ("""
+        ALTER TABLE runs ADD COLUMN requested_worker_id TEXT
+    """, """
+        CREATE TRIGGER runs_requested_worker_id_frozen BEFORE UPDATE OF requested_worker_id ON runs
+        WHEN NEW.requested_worker_id IS NOT OLD.requested_worker_id
+        BEGIN SELECT RAISE(ABORT, 'runs.requested_worker_id cannot be changed'); END
+    """, "DROP TRIGGER run_events_ledger_version",
+     _only_written_by(4)),
 )
 LEDGER_VERSION = len(_MIGRATIONS)
 

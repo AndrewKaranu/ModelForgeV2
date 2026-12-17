@@ -113,6 +113,26 @@ function watchSubmissions(page) {
   return sent;
 }
 
+test('Start Run sends the reviewed SSH worker ID and no connection settings', { timeout: 120000 }, async t => {
+  const { api, open } = await start(t);
+  await publish(api, 'Training');
+  const page = await open('#/runs');
+  const options = await api('/training/options');
+  await page.route('**/api/training/options', route => route.fulfill({ json: {
+    ...options, workers: [{ worker_id: 'wsl-test' }],
+  } }));
+  await page.route('**/api/runs', route => route.request().method() === 'POST' ? route.abort() : route.fallback());
+  await page.getByRole('link', { name: '+ Start a run' }).click();
+  await page.getByLabel('Training worker').selectOption('wsl-test');
+  await review(page);
+  await page.locator('.start-review').getByText('wsl-test', { exact: true }).waitFor();
+  const sent = watchSubmissions(page);
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await until(() => sent.length === 1, 'one targeted submission');
+  assert.equal(sent[0].body.worker_id, 'wsl-test');
+  assert.deepEqual(Object.keys(sent[0].body).sort(), ['kind', 'sft', 'worker_id']);
+});
+
 test('a run can be started from the browser alone, with only the changed settings', { timeout: 120000 }, async t => {
   const { origin, api, open, errors } = await start(t);
   const train = await publish(api, 'Training');

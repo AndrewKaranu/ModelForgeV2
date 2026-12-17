@@ -2594,6 +2594,22 @@
           }
         ]
       },
+      "LaunchTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_id": {
+            "description": "The ID to send as `worker_id` when submitting a run.",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "title": "LaunchTarget",
+        "type": "object"
+      },
       "LogLine": {
         "additionalProperties": false,
         "properties": {
@@ -3850,6 +3866,19 @@
           },
           "sft": {
             "$ref": "#/components/schemas/SftRequest"
+          },
+          "worker_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional. One of the worker IDs listed by the training options. The run is reserved for that worker and never starts anywhere else. Leave it out to train on this machine. It is not saved in the request: the ledger saves it as the run's requested worker.",
+            "title": "Worker Id"
           }
         },
         "required": [
@@ -4792,6 +4821,15 @@
               "$ref": "#/components/schemas/ModelRecipe"
             },
             "title": "Recipes",
+            "type": "array"
+          },
+          "workers": {
+            "default": [],
+            "description": "SSH workers this controller's operator configured as launch targets, sorted by ID. Empty unless the operator enabled the SSH launch preview. A listed worker is configured, not shown to be reachable, and a reserved run waits until the operator grants it.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchTarget"
+            },
+            "title": "Workers",
             "type": "array"
           }
         },

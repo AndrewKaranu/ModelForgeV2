@@ -60,6 +60,7 @@ export type StartForm = {
   /** Empty for none. */
   validationId: string;
   recipeId: string;
+  workerId?: string;
   acknowledged: boolean;
   length: Length;
   /** What the user typed for each advanced setting. A missing setting uses the recipe's default. */
@@ -160,6 +161,7 @@ export function buildRequest(form: StartForm, recipe: ModelRecipe, { sameDataset
     problems, changed,
     request: Object.keys(problems).length ? null : {
       kind: 'sft',
+      ...(form.workerId ? { worker_id: form.workerId } : {}),
       sft: {
         schema_version: 1, method: 'sft_lora', output_label: label || null,
         recipe: { recipe_id: recipe.recipe_id, recipe_version: recipe.recipe_version },

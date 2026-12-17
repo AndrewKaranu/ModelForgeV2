@@ -9,7 +9,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +28,7 @@ from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_eva
 from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import LocalAttemptHost, input_files
-from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
+from .run_contracts import JobRun, LaunchTarget, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
 from .ssh_attempt_observer import SshAttemptObserver
 from .sft_preflight import check_row_support
 from .training_contracts import (
@@ -60,6 +60,7 @@ from .worker_protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 0.5
+_CHOOSE_WORKER = "Choose one of the workers listed by the training options, or leave the worker out."
 # How long an attempt has to stop before all of its processes are killed. The supervisor
 # itself gives a stage 10 seconds to exit.
 _KILL_SECONDS = 30.0
@@ -150,6 +151,8 @@ class SftCoordinator:
         recipes: Mapping[str, ModelRecipe] | None = None,
         *, observers: Mapping[str, SshAttemptObserver] | None = None,
         hosts: Mapping[str, AttemptHost] | None = None,
+        remote_ready: Callable[[AttemptHost], bool] | None = None,
+        remote_grant: Callable[[str, str], bool] | None = None,
     ):
         """Inject remote observers by attempt ID and pinned hosts by worker ID.
 
@@ -159,6 +162,9 @@ class SftCoordinator:
         self.ledger, self.datasets, self.host = ledger, datasets, host
         self._observers = dict(observers or {})
         self.hosts = dict(hosts or {})
+        self._remote_ready = remote_ready
+        # Operator-managed, per attempt: (worker ID, attempt ID) -> whether this one attempt may start there.
+        self._remote_grant = remote_grant
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
             raise ValueError("SSH observers must have a different worker ID from local and launch hosts")
@@ -192,8 +198,15 @@ class SftCoordinator:
 
     def options(self) -> TrainingOptions:
         """The recipes a new run can use. None are listed when training can't start."""
-        usable = [self.recipes[key] for key in sorted(self.recipes) if self._usable(self.recipes[key])] if self.available else []
-        return TrainingOptions(available=bool(usable), recipes=tuple(usable))
+        usable = [self.recipes[key] for key in sorted(self.recipes) if self._usable(self.recipes[key])]
+        # Only injected, ready hosts are targets. This is configuration, not a reachability check.
+        workers = tuple(
+            LaunchTarget(worker_id=worker_id) for worker_id in sorted(self.hosts)
+            if usable and self.hosts[worker_id].supports("sft") and self._remote_ready is not None
+            and self._remote_ready(self.hosts[worker_id]) is True
+        )
+        available = bool(usable) and (self.available or bool(workers))
+        return TrainingOptions(available=available, recipes=tuple(usable) if available else (), workers=workers)
 
     @staticmethod
     def _usable(recipe: ModelRecipe) -> bool:
@@ -210,16 +223,33 @@ class SftCoordinator:
         if not self.available:
             raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
 
-    def submit(self, request: SftJobRequest, key: str) -> JobRun:
-        """Resolve and check a request, then queue it with its exact config."""
-        # Repeating a submission must work even if recipes or datasets have changed since.
-        if (prior := self.ledger.find_submission(request, key)) is not None:
-            return prior
-        return self.ledger.submit(request, key, self.resolve_training(request))
+    def submit(self, request: SftJobRequest, key: str, *, worker_id: str | None = None) -> JobRun:
+        """Resolve and check a request, then queue it with its exact config.
 
-    def resolve_training(self, request: SftJobRequest) -> ResolvedSftConfig:
+        The request's optional `worker_id` is the target. It is saved as the run's requested worker and
+        never in the stored request, so a replay is compared on both.
+        """
+        if worker_id is None:
+            worker_id = request.worker_id
+        elif request.worker_id not in (None, worker_id):
+            raise JobError("invalid_request", _CHOOSE_WORKER)
+        request = request.model_copy(update={"worker_id": None})
+        # Repeating a submission must work even if recipes or datasets have changed since.
+        if (prior := self.ledger.find_submission(request, key, worker_id=worker_id)) is not None:
+            return prior
+        return self.ledger.submit(request, key, self.resolve_training(request, worker_id=worker_id), worker_id=worker_id)
+
+    def resolve_training(self, request: SftJobRequest, *, worker_id: str | None = None) -> ResolvedSftConfig:
         """Check a new training request against this controller's recipes and saved datasets."""
-        self._check_available()
+        if worker_id is None:
+            self._check_available()
+        else:
+            host = self.hosts.get(worker_id)
+            if host is None:
+                # Not a configured target. Nothing is reserved, and nothing runs here instead.
+                raise JobError("invalid_request", _CHOOSE_WORKER)
+            if not host.supports("sft") or self._remote_ready is None or self._remote_ready(host) is not True:
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
         config = resolve_sft_request(request.sft, self.recipes)
         try:
             template_arguments(config.recipe)
@@ -231,8 +261,14 @@ class SftCoordinator:
         return config
 
     def retry(self, run_id: str, start: RetryRunRequest) -> JobRun:
+        target = self.ledger.requested_worker(run_id)
+        remote = self.hosts.get(target) if target is not None else None
+        available = self.available if target is None else (
+            remote is not None and remote.supports("sft") and self._remote_ready is not None
+            and self._remote_ready(remote) is True
+        )
         return self.ledger.retry(
-            run_id, start, training_available=self.available, evaluation_available=self.evaluation_available,
+            run_id, start, training_available=available, evaluation_available=self.evaluation_available,
         )
 
     def submit_evaluation(self, request: EvalRequest, key: str) -> JobRun:
@@ -322,6 +358,19 @@ class SftCoordinator:
                 # Storage may be unavailable. Training continues, and the next tick tries again.
                 _LOGGER.warning("Could not update a training attempt (%s)", type(error).__name__)
         self._clean_finished()
+        for worker_id in sorted(self.hosts):
+            if (queued := self.ledger.next_reserved_training(worker_id)) is None:
+                continue
+            try:
+                self.claim_assigned(*queued, worker_id)
+            except JobError as error:
+                if error.code not in {"training_unavailable", "worker_busy", "stale_attempt"}:
+                    raise
+            except ConnectionError:
+                # An unavailable remote cannot move its reservation into validating.
+                continue
+            else:
+                return True
         # A configured evaluation command can evaluate a saved adapter even when its old
         # recipe is no longer advertised by the controller.
         return (self.available or self.evaluation_available) and self.ledger.claim_training(
@@ -338,6 +387,13 @@ class SftCoordinator:
         host = self.host if self.host is not None and worker_id == self.host.worker_id else self.hosts.get(worker_id)
         kind = self.ledger.get(run_id).kind
         if host is None or kind not in ("sft", "eval") or not host.supports(kind) or (kind == "sft" and not self.recipes):
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        # Being injected for observation is not proof that a remote host is ready to launch.
+        # With no controller-owned readiness check, leave the reservation queued.
+        if host is not self.host and (self._remote_ready is None or self._remote_ready(host) is not True):
+            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        if host is not self.host and self._remote_grant is not None and not self._remote_grant(worker_id, attempt_id):
+            # No grant for this exact attempt. It stays queued and reserved.
             raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
         # The ledger checks the run, attempt, idle worker and cancel ordering in the same transaction.
         return self.ledger.claim_assigned_training(
@@ -377,10 +433,14 @@ class SftCoordinator:
             return
         if not attempt.launched:
             # An unassigned attempt takes the original path. An explicit assignment is never replaced:
-            # only the launch host may prepare it, and any other target is refused untouched until a
-            # later slice can scope remote preparation and its cleanup.
+            # only its own host may prepare it, and any other target is refused untouched.
             if self.host is not None and attempt.worker_id in (None, self.host.worker_id):
-                self._start(attempt)
+                self._start(attempt, self.host)
+            elif (remote := self.hosts.get(attempt.worker_id or "")) is not None and (
+                self._remote_ready is not None and self._remote_ready(remote) is True
+                and (self._remote_grant is None or self._remote_grant(remote.worker_id, attempt.attempt_id))
+            ):
+                self._start(attempt, remote)
             elif attempt.worker_id is not None:
                 self._refuse_assignment(attempt)
             return
@@ -392,7 +452,13 @@ class SftCoordinator:
         state = host.probe(attempt.attempt_id)
         if state == "unknown":
             return
-        problem = self._save_messages(attempt, host=host) if attempt.active else None
+        try:
+            problem = self._save_messages(attempt, host=host) if attempt.active else None
+        except ConnectionError as error:
+            # A journal or file that couldn't be fetched says nothing about the attempt. Even if the
+            # probe said `exited`, leave it owned and read again from the saved cursor next tick.
+            _LOGGER.warning("Could not read a pinned attempt's journal (%s)", type(error).__name__)
+            return
         self._save_contact(attempt, host)
         active = self._is_active(attempt)
         if active and problem is None:
@@ -497,9 +563,9 @@ class SftCoordinator:
 
     # ==================== Starting ====================
 
-    def _start(self, attempt: TrainingAttempt) -> None:
+    def _start(self, attempt: TrainingAttempt, host: AttemptHost) -> None:
         try:
-            available = self.evaluation_available if attempt.kind == "eval" else self.available
+            available = host.supports(attempt.kind) and (attempt.kind == "eval" or bool(self.recipes))
             if not available:
                 raise _InputError(_NO_WORKER)
             spec = self._spec(attempt)
@@ -507,21 +573,24 @@ class SftCoordinator:
             if start is not None:
                 # The worker checks the config, its own runtime, and its own copy of the files before training.
                 self.checkpoints.check(start)
-            self.host.prepare(
+            host.prepare(
                 spec, self._open_input, lambda file: self.checkpoints.open(start, file),
             )
-            self.ledger.mark_launched(attempt, self.host.worker_id)
+            self.ledger.mark_launched(attempt, host.worker_id)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
             # A checkpoint problem interrupts the run. Nothing else is used in its place.
             self._record(attempt, problem.error)
-            self.host.discard_files(attempt.attempt_id)
+            host.discard_files(attempt.attempt_id)
         except JobError as problem:
             if problem.code != "stale_attempt":
                 raise
             # A run cancelled before launch has no processes to stop.
-            self.host.discard_files(attempt.attempt_id)
+            host.discard_files(attempt.attempt_id)
+        except ConnectionError as error:
+            # Nothing is marked launched. Preparation is repeatable, so the next tick sends it again.
+            _LOGGER.warning("Could not prepare an attempt on its worker (%s)", type(error).__name__)
         else:
-            self._launch(attempt, "not_started")
+            self._launch(attempt, "not_started", host)
 
     def _launch(self, attempt: TrainingAttempt, state: ProcessState, host: AttemptHost | None = None) -> None:
         """Start the supervisor. A repeated launch is safe, but give up if it never starts."""
@@ -548,6 +617,11 @@ class SftCoordinator:
             self._launches[attempt_id] = launches + 1
             self._launched_at[attempt_id] = time.monotonic()
             host.launch(spec)
+        except ConnectionError as error:
+            # No verified reply is not evidence that nothing started. Repeat the same launch, which the
+            # worker acknowledges or refuses without starting a second one, and don't count it.
+            self._launches[attempt_id] = launches
+            _LOGGER.warning("Could not confirm an attempt launch (%s)", type(error).__name__)
         except SpecChangedError:
             self._finish(attempt, "not_started", _SPEC_CHANGED, host)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
