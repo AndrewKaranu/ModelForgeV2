@@ -299,7 +299,7 @@ export function ModelTab({ client, run, snapshot }: { client: Client; run: JobRu
             <AdapterDownload key={run.artifact?.sha256} client={client} runId={run.run_id} />
           </div>
         )}
-        {run.state === 'succeeded' && <DeploymentExports key={run.artifact?.sha256} client={client} runId={run.run_id} />}
+        {run.state === 'succeeded' && run.artifact && <DeploymentExports key={run.artifact?.sha256} client={client} runId={run.run_id} />}
         <h3 className="detail-subheading">Reload check</h3>
         <p className="detail-note">
           Passed <Time at={verification.verified_at} />. The saved files loaded cleanly and generated text. This shows the
