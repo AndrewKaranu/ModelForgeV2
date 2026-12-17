@@ -121,6 +121,8 @@ def load_training_setup(runtime_dir: Path, *, data_dir: Path | None = None) -> T
         raise RuntimeError(f"The training runtime isn't installed. In {runtime_dir}, run `uv sync --locked`.")
     recipes, warnings = load_recipe_catalog(runtime_dir, data_dir)
     for warning in warnings:
+        if warning.startswith("More than one"):
+            raise RuntimeError(warning)
         _LOGGER.warning("%s", warning)
     if not recipes:
         raise RuntimeError(f"{runtime_dir} doesn't have any training recipes.")

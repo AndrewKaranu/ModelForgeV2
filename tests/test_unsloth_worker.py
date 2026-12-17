@@ -904,7 +904,6 @@ class SetupTests(TestCase):
         recipe = self.runtime / "recipes/recipe.json"
         for change, message in (
             (lambda: (self.runtime / "recipes/second.json").write_text(RECIPE.model_dump_json()), "More than one"),
-            (lambda: (self.runtime / "recipes/second.json").write_text("{}"), "second.json can't be read"),
             (lambda: ((self.runtime / "recipes/second.json").unlink(), recipe.unlink()), "any training recipes"),
             (lambda: (self.runtime / ".venv/bin/python").unlink(), "uv sync --locked"),
             (lambda: (self.runtime / "uv.lock").unlink(), "isn't a ModelForge training runtime"),
@@ -912,6 +911,12 @@ class SetupTests(TestCase):
             change()
             with self.subTest(message), self.assertRaisesRegex(RuntimeError, message):
                 load_training_setup(self.runtime)
+
+    def test_a_malformed_recipe_is_logged_and_does_not_disable_other_recipes(self):
+        (self.runtime / "recipes/second.json").write_text("{}")
+        with self.assertLogs("modelforge.sft_jobs", "WARNING") as logs:
+            self.assertEqual(load_training_setup(self.runtime).recipes, {RECIPE.recipe_id: RECIPE})
+        self.assertIn("second.json can't be read", logs.output[0])
 
     def test_training_is_available_only_when_a_runtime_is_configured(self):
         environment = {"MODELFORGE_DATA_DIR": str(self.folder / "data"), "MODELFORGE_WEB_DIST": ""}

@@ -74,6 +74,7 @@ def runtime_id(runtime_dir: Path) -> str:
 def load_recipe_catalog(runtime_dir: Path, data_dir: Path | None = None) -> tuple[dict[str, ModelRecipe], tuple[str, ...]]:
     """Keep valid entries available and surface per-file failures separately."""
     recipes: dict[str, ModelRecipe] = {}
+    duplicates = set()
     warnings = []
     for path, local in _catalog_files(runtime_dir, data_dir):
         try:
@@ -101,8 +102,12 @@ def load_recipe_catalog(runtime_dir: Path, data_dir: Path | None = None) -> tupl
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             warnings.append(f"The training recipe {path.name} can't be read.")
             continue
+        if recipe.recipe_id in duplicates:
+            continue
         if recipe.recipe_id in recipes:
-            warnings.append(f"More than one training recipe is named {recipe.recipe_id}; using the first file.")
+            warnings.append(f"More than one training recipe is named {recipe.recipe_id}.")
+            duplicates.add(recipe.recipe_id)
+            recipes.pop(recipe.recipe_id)
             continue
         recipes[recipe.recipe_id] = recipe
     return recipes, tuple(warnings)
