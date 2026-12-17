@@ -29,7 +29,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   const folder = await mkdtemp(join(tmpdir(), 'modelforge-evaluate-browser-'));
   const control = join(folder, 'control');
   await mkdir(control);
-  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 }, evaluate: { wait_for: 'go' } }));
+  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 }, evaluate: { wait_for: 'go', fail_base_case: 2 } }));
   const app = ['--app-dir', join(root, 'tests'), 'sft_controller:create'];
   const env = { XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '' };
   const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
@@ -127,7 +127,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('link', { name: 'Results', exact: true }).click();
   await page.getByRole('heading', { name: 'Cases', exact: true }).waitFor();
   await page.getByRole('row', { name: /Overall/ }).waitFor();
-  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32/);
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*32/);
   await page.getByLabel(/^Outcome/).selectOption('unparsed');
   await page.getByRole('button', { name: /JSON extraction.*Unparsed/ }).click();
   await page.getByRole('heading', { name: 'Prompt messages' }).waitFor();
@@ -168,9 +168,13 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('link', { name: 'Open comparison' }).click();
   await page.getByRole('heading', { name: 'Compatible evaluations', exact: true }).waitFor();
   const compared = await api(`/evaluations/compare?base=${base}&tuned=${tuned}`);
-  assert.equal(compared.counts[0].delta_correct, 1);
-  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32\s+32\s*\/\s*32\s+\+1/u);
-  await page.getByRole('button', { name: /JSON extraction/ }).click();
+  assert.equal(compared.counts[0].delta_correct, 2);
+  assert.equal(compared.counts[0].paired_total, 31);
+  assert.equal(compared.counts[0].paired_delta_correct, 1);
+  await page.getByRole('heading', { name: 'Not scored by both models (1)', exact: true }).waitFor();
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*31\s+31\s*\/\s*31\s+\+1\s+31\s*\/\s*32\s+1\s*\/\s*0/u);
+  await page.locator('.evaluation-changes').filter({ has: page.getByRole('heading', { name: 'Improved (1)', exact: true }) })
+    .getByRole('button', { name: /JSON extraction/ }).click();
   await page.getByRole('heading', { name: /Base output/ }).waitFor();
   await page.getByRole('heading', { name: /Tuned output/ }).waitFor();
   await page.getByText(privateOutput, { exact: true }).waitFor();
@@ -212,7 +216,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Neither is satisfactory', exact: true }).click();
   await page.getByText('Vote recorded: Neither is satisfactory.', { exact: true }).waitFor();
-  await page.getByText(/Preference totals \(2 of 32 voted\)/).click();
+  await page.getByText(/Preference totals \(2 of 31 voted\)/).click();
   assert.match(await page.getByText(/Base:.*Tuned:/).innerText(), /Neither: 1/);
   const blindHref = new URL(page.url()).hash;
   await page.goto(`${origin}${blindHref.replace(base, mismatch.run_id)}`);

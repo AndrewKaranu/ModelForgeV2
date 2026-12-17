@@ -437,6 +437,33 @@ class ReportTests(TestCase):
             })})
 
 
+    def test_failed_outputs_are_not_paired_or_counted_as_changes(self):
+        def fail(report, adapter, indices):
+            results = tuple(
+                score(self.cases[i], "", finish="error", error_code="generation_failed", output_tokens=0)
+                if i in indices else result
+                for i, result in enumerate(report.results)
+            )
+            return self.report(adapter=adapter, results=results)
+
+        base = fail(self.report(wrong=(3,)), False, (0, 2, 5))
+        tuned = fail(self.report(adapter=True, wrong=(4,)), True, (1, 2))
+        answer = compare_reports(base, tuned)
+        self.assertTrue(answer.comparable)
+        self.assertEqual([row.change for row in answer.rows[:6]],
+                         ["not_paired", "not_paired", "not_paired", "fixed", "regressed", "not_paired"])
+        overall = answer.counts[0]
+        self.assertEqual((overall.base.failed, overall.tuned.failed, overall.delta_correct), (3, 2, 1))
+        self.assertEqual((overall.paired_total, overall.paired_base_correct, overall.paired_tuned_correct,
+                          overall.paired_delta_correct), (28, 27, 27, 0))
+        self.assertEqual(sum(count.paired_total for count in answer.counts[1:]), 28)
+        self.assertEqual(TypeAdapter(EvalComparison).validate_json(answer.model_dump_json()), answer)
+        no_pairs = compare_reports(fail(self.report(), False, range(32)), self.report(adapter=True))
+        self.assertTrue(no_pairs.comparable)
+        self.assertTrue(all(row.change == "not_paired" for row in no_pairs.rows))
+        self.assertEqual((no_pairs.counts[0].paired_total, no_pairs.counts[0].paired_delta_correct), (0, 0))
+
+
 class FixtureAndEventTests(TestCase):
     def test_new_wording_suite_imports_and_uses_independent_prompts_and_order_ids(self):
         generator = runpy.run_path(str(FIXTURES.parents[2] / "scripts/generate_new_wording_fixture.py"))

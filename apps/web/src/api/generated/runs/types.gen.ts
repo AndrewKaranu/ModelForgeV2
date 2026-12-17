@@ -564,6 +564,22 @@ export type EvalCountDelta = {
      * Kind
      */
     kind: 'json' | 'tool_call' | 'text' | 'overall';
+    /**
+     * Paired Base Correct
+     */
+    paired_base_correct: number;
+    /**
+     * Paired Delta Correct
+     */
+    paired_delta_correct: number;
+    /**
+     * Paired Total
+     */
+    paired_total: number;
+    /**
+     * Paired Tuned Correct
+     */
+    paired_tuned_correct: number;
     tuned: EvalCounts;
 };
 
@@ -788,7 +804,7 @@ export type EvalRowChange = {
     /**
      * Change
      */
-    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong';
+    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong' | 'not_paired';
     /**
      * Kind
      */

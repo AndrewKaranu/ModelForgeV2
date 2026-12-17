@@ -1,3 +1,4 @@
+import { PairedResultsTable } from './paired-results-table';
 import { useEffect, useState } from 'react';
 import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
 import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../api/generated/runs';
@@ -43,18 +44,7 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
             <>
               <h2>Compatible evaluations</h2>
               <p><a className="button button-secondary" href={blindReviewPath(base, tuned)}>Start blind review</a></p>
-              <p className="detail-note">Both evaluations used the same suite and protocol. Changes are counts of correct cases, and these scores apply to this suite.</p>
-              <div className="table-scroll">
-                <table>
-                  <thead><tr><th scope="col">Case type</th><th scope="col">Base correct / total</th>
-                    <th scope="col">Tuned correct / total</th><th scope="col">Change in correct cases</th></tr></thead>
-                  <tbody>{answer.counts.map(count => (
-                    <tr key={count.kind}><th scope="row">{kindNames[count.kind]}</th>
-                      <td>{count.base.correct} / {count.base.total}</td><td>{count.tuned.correct} / {count.tuned.total}</td>
-                      <td>{count.delta_correct > 0 ? `+${count.delta_correct}` : count.delta_correct}</td></tr>
-                  ))}</tbody>
-                </table>
-              </div>
+              <PairedResultsTable counts={answer.counts} caption="Paired evaluation results" />
             </>
           )}
       </section>
@@ -92,11 +82,12 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
   return (
     <section className="panel detail-panel evaluation-panel">
       <h2>Changed cases</h2>
-      {(['fixed', 'regressed'] as const).map(change => {
+      {(['fixed', 'regressed', 'not_paired'] as const).map(change => {
         const group = changes.filter(row => row.change === change);
+        if (change === 'not_paired' && !group.length) return null;
         return (
           <section key={change} className="evaluation-changes">
-            <h3>{change === 'fixed' ? 'Improved' : 'Regressed'} ({group.length})</h3>
+            <h3>{change === 'fixed' ? 'Improved' : change === 'regressed' ? 'Regressed' : 'Not scored by both models'} ({group.length})</h3>
             {!group.length && <p className="detail-note">No cases in this group.</p>}
             <ul className="evaluation-cases">
               {group.map(item => (

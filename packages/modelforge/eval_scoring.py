@@ -323,15 +323,29 @@ def compare_reports(base: EvalReport, tuned: EvalReport) -> EvalComparison:
         (False, True): "fixed", (True, False): "regressed",
         (True, True): "still_correct", (False, False): "still_wrong",
     }
-    rows = tuple(EvalRowChange(
-        row_id=case.row_id, kind=case.kind,
-        change=changes[(case.correct is True, tuned_by_id[case.row_id].correct is True)],
-    ) for case in base.results)
-    counts = [EvalCountDelta(
-        kind="overall", base=base.metrics.overall, tuned=tuned.metrics.overall,
-        delta_correct=tuned.metrics.overall.correct - base.metrics.overall.correct,
-    )]
-    for kind in CASE_KINDS:
-        before, after = base.metrics.for_kind(kind), tuned.metrics.for_kind(kind)
-        counts.append(EvalCountDelta(kind=kind, base=before, tuned=after, delta_correct=after.correct - before.correct))
-    return ComparableEval(counts=tuple(counts), rows=rows)
+    rows = []
+    paired: dict[str, Counter[str]] = {kind: Counter() for kind in ("overall", *CASE_KINDS)}
+    for case in base.results:
+        after = tuned_by_id[case.row_id]
+        if case.correct is None or after.correct is None:
+            change = "not_paired"
+        else:
+            change = changes[(case.correct, after.correct)]
+            for kind in ("overall", case.kind):
+                counts = paired[kind]
+                counts["total"] += 1
+                counts["base"] += case.correct
+                counts["tuned"] += after.correct
+        rows.append(EvalRowChange(row_id=case.row_id, kind=case.kind, change=change))
+
+    compared = []
+    for kind in ("overall", *CASE_KINDS):
+        before = base.metrics.overall if kind == "overall" else base.metrics.for_kind(kind)
+        after = tuned.metrics.overall if kind == "overall" else tuned.metrics.for_kind(kind)
+        counts = paired[kind]
+        compared.append(EvalCountDelta(
+            kind=kind, base=before, tuned=after, delta_correct=after.correct - before.correct,
+            paired_total=counts["total"], paired_base_correct=counts["base"],
+            paired_tuned_correct=counts["tuned"], paired_delta_correct=counts["tuned"] - counts["base"],
+        ))
+    return ComparableEval(counts=tuple(compared), rows=tuple(rows))

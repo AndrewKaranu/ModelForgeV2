@@ -1000,6 +1000,25 @@
             ],
             "title": "Kind"
           },
+          "paired_base_correct": {
+            "minimum": 0.0,
+            "title": "Paired Base Correct",
+            "type": "integer"
+          },
+          "paired_delta_correct": {
+            "title": "Paired Delta Correct",
+            "type": "integer"
+          },
+          "paired_total": {
+            "minimum": 0.0,
+            "title": "Paired Total",
+            "type": "integer"
+          },
+          "paired_tuned_correct": {
+            "minimum": 0.0,
+            "title": "Paired Tuned Correct",
+            "type": "integer"
+          },
           "tuned": {
             "$ref": "#/components/schemas/EvalCounts"
           }
@@ -1008,7 +1027,11 @@
           "kind",
           "base",
           "tuned",
-          "delta_correct"
+          "delta_correct",
+          "paired_total",
+          "paired_base_correct",
+          "paired_tuned_correct",
+          "paired_delta_correct"
         ],
         "title": "EvalCountDelta",
         "type": "object"
@@ -1422,7 +1445,8 @@
               "fixed",
               "regressed",
               "still_correct",
-              "still_wrong"
+              "still_wrong",
+              "not_paired"
             ],
             "title": "Change",
             "type": "string"

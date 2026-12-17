@@ -333,12 +333,16 @@ class EvalCountDelta(_Contract):
     base: EvalCounts
     tuned: EvalCounts
     delta_correct: int
+    paired_total: NonNegativeInt
+    paired_base_correct: NonNegativeInt
+    paired_tuned_correct: NonNegativeInt
+    paired_delta_correct: int
 
 
 class EvalRowChange(_Contract):
     row_id: NonBlank
     kind: CaseKind
-    change: Literal["fixed", "regressed", "still_correct", "still_wrong"]
+    change: Literal["fixed", "regressed", "still_correct", "still_wrong", "not_paired"]
 
 
 class ComparableEval(_Contract):
