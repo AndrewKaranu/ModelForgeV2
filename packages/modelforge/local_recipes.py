@@ -349,7 +349,15 @@ def add_recipe(repo: str, runtime: Path, data_dir: Path, *, revision: str | None
     pinned, folder = _metadata(repo, revision, _auth(use_hf_token))
     recipe = _draft(repo, pinned, folder, runtime)
     _save(data_dir, LocalRecipeRecord(recipe=recipe), replace=False)
-    return _read(data_dir, recipe.recipe_id).recipe
+    saved = _read(data_dir, recipe.recipe_id).recipe
+    if saved.status == "verified":
+        # Re-adding the same pin leaves the immutable smoke evidence on disk, but must not
+        # report an old result as current when the CLI or browser confirms the add.
+        recipes, _ = load_recipe_catalog(runtime, data_dir)
+        if recipe.recipe_id not in recipes:
+            raise LocalRecipeError("Could not open the saved local recipe. Check the catalog and try again.")
+        return recipes[recipe.recipe_id]
+    return saved
 
 
 def _smoke_rows(recipe: ModelRecipe) -> bytes:
