@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -13,8 +14,9 @@ from modelforge.api import create_app
 from modelforge.chat_rendering import IGNORED_LABEL, encode_row
 from modelforge.eval_scoring import case_from_row, parse_qwen_tool_calls, score_case
 from modelforge.local_recipe_api import BrowserLocalRecipes
+from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.local_recipes import (
-    LocalRecipeError, LocalRecipeRecord, _draft, _save, _smoke_rows, _tool_row,
+    LocalRecipeError, LocalRecipeRecord, _draft, _save, _smoke, _smoke_rows, _tool_row,
     load_recipe_catalog, runtime_id, verify_recipe,
 )
 from modelforge.sft_jobs import TrainingSetup, load_training_setup
@@ -142,6 +144,32 @@ class CatalogTests(TestCase):
             self.assertEqual(load_recipe_catalog(self.runtime, self.data)[0][candidate.recipe_id].status, "unverified")
         (self.runtime / "uv.lock").write_bytes((self.runtime / "uv.lock").read_bytes() + b"\n")
         self.assertEqual(load_recipe_catalog(self.runtime, self.data)[0][candidate.recipe_id].status, "unverified")
+
+    @skipUnless(os.name == "posix", "the training supervisor needs POSIX process groups")
+    def test_smoke_uses_the_supervisor_and_waits_for_clean_reload(self):
+        control = self.temp / "control"
+        control.mkdir()
+        (control / "plan.json").write_text("{}")
+        scratch = self.temp / "scratch"
+        scratch.mkdir()
+        command = (sys.executable, sys.executable, str(ROOT / "tests/sft_stage.py"), str(control))
+
+        def host(root, args):
+            self.assertIn(str(self.runtime / "sft_stage.py"), args)
+            return LocalAttemptHost(root, command)
+
+        with (patch("modelforge.local_recipes.LocalAttemptHost", side_effect=host),
+              patch.dict(os.environ, {"XDG_STATE_HOME": str(self.temp / "state")})):
+            # The actual supervisor checks the stage results and publishes the manifest.
+            result = _smoke(CANDIDATE, self.runtime, scratch, 15)
+            self.assertEqual(result.metrics.global_steps, 3)
+            self.assertTrue(result.verification.passed)
+            prior = [json.loads(line) for line in (control / "stages.jsonl").read_text().splitlines()]
+            self.assertEqual([item["stage"] for item in prior], ["preflight", "train", "verify"])
+            self.assertEqual(len({item["pid"] for item in prior}), 3)
+            (control / "plan.json").write_text('{"verify":{"exit":1}}')
+            with self.assertRaisesRegex(LocalRecipeError, "verify process stopped unexpectedly"):
+                _smoke(CANDIDATE, self.runtime, scratch, 15)
 
     def test_browser_passes_only_public_model_inputs(self):
         setup = TrainingSetup(command=("/python", "unused"), recipes={}, runtime_dir=self.runtime)
