@@ -8,6 +8,7 @@ import {
 import type { DatasetListItem, DatasetManifest } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
 import { errorMessage, requestError } from '../requests';
+import { describeMapping } from './column-mapping';
 import { dataPath, downloadFile, formatLabels, importPath, versionPath } from './dataset-ui';
 import type { VersionPath } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
@@ -72,7 +73,7 @@ export function Datasets({ client }: { client: Client }) {
         <section className="panel empty-state">
           <div className="empty-icon" aria-hidden="true"><i /><i /><i /></div>
           <h2>No datasets yet</h2>
-          <p>Choose a JSONL file to review its conversations and save your first version.</p>
+          <p>Choose a JSONL, JSON, CSV or TSV file and review the conversations before saving.</p>
           <a className="button button-primary" href={importPath}>+ Import dataset</a>
         </section>
       )}
@@ -138,7 +139,7 @@ export function SavedVersion({ client, path }: { client: Client; path: VersionPa
               <h2 id="version-details-heading">Version details</h2>
               <dl>
                 {version.sources.map(source => (
-                  <div key={source.source_id}><dt>{formatLabels[source.format]}</dt><dd>{source.filename}</dd></div>
+                  <div key={source.source_id}><dt>{formatLabels[source.format]}</dt><dd>{source.filename}{source.mapping && <p>{describeMapping(source.mapping)}</p>}</dd></div>
                 ))}
                 <div><dt>Version ID</dt><dd><code>{version.version_id}</code></dd></div>
                 {version.derivation && <SplitLineage derivation={version.derivation} />}

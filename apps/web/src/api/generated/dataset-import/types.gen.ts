@@ -50,6 +50,16 @@ export type AssistantMessage = {
 };
 
 /**
+ * Body_inspectDatasetFile
+ */
+export type BodyInspectDatasetFile = {
+    /**
+     * File
+     */
+    file: Blob | File;
+};
+
+/**
  * Body_startDatasetImport
  */
 export type BodyStartDatasetImport = {
@@ -61,6 +71,44 @@ export type BodyStartDatasetImport = {
      * Format Hint
      */
     format_hint?: 'auto' | 'messages_jsonl' | 'alpaca_jsonl';
+    /**
+     * Mapping
+     *
+     * ColumnMapping as JSON.
+     */
+    mapping?: string | null;
+};
+
+/**
+ * ColumnMapping
+ *
+ * An explicit, replayable mapping. Field names are literal top-level keys, never expressions.
+ */
+export type ColumnMapping = {
+    /**
+     * Container
+     */
+    container: 'jsonl' | 'json_array' | 'csv' | 'tsv';
+    /**
+     * Context
+     */
+    context?: string | null;
+    /**
+     * Messages
+     */
+    messages?: string | null;
+    /**
+     * Prompt
+     */
+    prompt?: string | null;
+    /**
+     * Response
+     */
+    response?: string | null;
+    /**
+     * System
+     */
+    system?: string | null;
 };
 
 /**
@@ -184,7 +232,8 @@ export type DatasetSource = {
     /**
      * Format
      */
-    format: 'messages_jsonl' | 'alpaca_jsonl';
+    format: 'messages_jsonl' | 'alpaca_jsonl' | 'mapped';
+    mapping?: ColumnMapping | null;
     /**
      * Source Id
      */
@@ -425,6 +474,20 @@ export type RejectedRow = {
      */
     raw_text?: string | null;
     source: SourceRow;
+};
+
+/**
+ * SourceInspection
+ */
+export type SourceInspection = {
+    /**
+     * Columns
+     */
+    columns: Array<string>;
+    /**
+     * Container
+     */
+    container: 'jsonl' | 'json_array' | 'csv' | 'tsv';
 };
 
 /**
@@ -826,6 +889,39 @@ export type StartDatasetImportResponses = {
 };
 
 export type StartDatasetImportResponse = StartDatasetImportResponses[keyof StartDatasetImportResponses];
+
+export type InspectDatasetFileData = {
+    body: BodyInspectDatasetFile;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/inspect';
+};
+
+export type InspectDatasetFileErrors = {
+    /**
+     * Bad Request
+     */
+    400: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+};
+
+export type InspectDatasetFileError = InspectDatasetFileErrors[keyof InspectDatasetFileErrors];
+
+export type InspectDatasetFileResponses = {
+    /**
+     * Successful Response
+     */
+    200: SourceInspection;
+};
+
+export type InspectDatasetFileResponse = InspectDatasetFileResponses[keyof InspectDatasetFileResponses];
 
 export type GetDatasetImportData = {
     body?: never;

@@ -46,11 +46,44 @@ class ArtifactRef(_Contract):
         return cls(sha256=sha256(payload).hexdigest(), size_bytes=len(payload))
 
 
+SourceContainer = Literal["jsonl", "json_array", "csv", "tsv"]
+ColumnName = Annotated[NonBlank, Field(max_length=256)]
+
+
+class ColumnMapping(_Contract):
+    """An explicit, replayable mapping. Field names are literal top-level keys, never expressions."""
+
+    container: SourceContainer
+    prompt: ColumnName | None = None
+    response: ColumnName | None = None
+    context: ColumnName | None = None
+    system: ColumnName | None = None
+    messages: ColumnName | None = None
+
+    @model_validator(mode="after")
+    def check_layout(self) -> Self:
+        fields = [name for name in (self.prompt, self.response, self.context, self.system) if name is not None]
+        if self.messages is not None:
+            if fields:
+                raise ValueError("Map either messages or text columns")
+        elif not self.prompt or not self.response or len(fields) != len(set(fields)):
+            raise ValueError("Choose separate prompt, response and optional columns")
+        return self
+
+
 class DatasetSource(_Contract):
     source_id: NonBlank
     filename: NonBlank
-    format: DatasetFormat
+    format: DatasetFormat | Literal["mapped"]
     artifact: ArtifactRef
+    # Existing version checksums must remain byte-for-byte identical.
+    mapping: Annotated[ColumnMapping | None, Field(exclude_if=lambda value: value is None)] = None
+
+    @model_validator(mode="after")
+    def check_mapping(self) -> Self:
+        if (self.format == "mapped") != (self.mapping is not None):
+            raise ValueError("Only mapped sources must carry their mapping")
+        return self
 
 
 class SourceRow(_Contract):
@@ -218,7 +251,7 @@ class SplitDerivation(_Contract):
 class DatasetManifest(_Contract):
     """Frozen description of one committed dataset version."""
 
-    schema_version: Annotated[int, Field(ge=1, le=2)]
+    schema_version: Annotated[int, Field(ge=1, le=3)]
     dataset_id: NonBlank
     version_id: NonBlank
     version_number: PositiveInt
@@ -234,8 +267,11 @@ class DatasetManifest(_Contract):
 
     @model_validator(mode="after")
     def check_manifest(self) -> Self:
-        if (self.schema_version == 2) != (self.derivation is not None):
-            raise ValueError("Schema version 2 manifests, and only those, describe a derivation")
+        mapped = any(source.mapping is not None for source in self.sources)
+        if (self.schema_version == 3) != mapped:
+            raise ValueError("Schema version 3 is required exactly for mapped sources and their splits")
+        if not mapped and (self.schema_version == 2) != (self.derivation is not None):
+            raise ValueError("Unmapped imports use schema 1 and their splits use schema 2")
         if self.derivation is not None:
             member = self.derivation.members[SPLIT_ROLES.index(self.derivation.role)]
             if (member.dataset_id, member.version_id) != (self.dataset_id, self.version_id):
