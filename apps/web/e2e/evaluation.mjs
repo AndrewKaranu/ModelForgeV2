@@ -89,7 +89,8 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   }, `run ${id} to finish`);
   await finished(trained.run_id);
 
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const errors = [];
   const sent = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -175,6 +176,10 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByText(privateOutput, { exact: true }).waitFor();
   assert(!decodeURIComponent(page.url()).includes(privateOutput));
 
+  await page.evaluate(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 0, array) : random(array));
+  });
   await page.getByRole('link', { name: 'Start blind review' }).click();
   await page.getByRole('heading', { name: 'Blind review', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
@@ -182,15 +187,21 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
   assert.equal(await page.getByRole('table').count(), 0);
-  const otherTab = await page.context().newPage();
+  const otherTab = await context.newPage();
+  await otherTab.addInitScript(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
   await otherTab.goto(page.url());
   await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   const beforeVote = await otherTab.locator('.evaluation-output pre').allTextContents();
   await page.getByRole('button', { name: 'Prefer A', exact: true }).focus();
   await page.keyboard.press('Enter');
-  await until(() => page.locator('p[role=status]:focus').getByText('Vote recorded: Prefer A.').count(), 'keyboard focus on confirmation');
+  await until(() => page.getByText('Vote recorded: Prefer A.', { exact: true }).evaluate(element => element === document.activeElement), 'keyboard focus on confirmation');
   await otherTab.getByRole('button', { name: 'Prefer B', exact: true }).click();
   await otherTab.getByText(/A vote was already recorded in this browser/).waitFor();
+  await otherTab.getByRole('heading', { name: 'Response A (tuned)', exact: true }).waitFor();
+  await otherTab.getByText(/Prefer B was the saved choice/).waitFor();
   assert.deepEqual(await otherTab.locator('.evaluation-output pre').allTextContents(), beforeVote);
   await otherTab.close();
   const identity = await page.getByRole('heading', { name: /^Response A \(/ }).innerText();
@@ -211,6 +222,32 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('heading', { name: 'These evaluations can’t be compared' }).waitFor();
   assert.equal(await page.getByRole('table').count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Changed cases' }).count(), 0);
+  const playgroundRequests = [];
+  await page.route('**/api/playground/availability', route => route.fulfill({ json: { available: true } }));
+  await page.route('**/api/playground/*', route => {
+    if (new URL(route.request().url()).pathname.endsWith('/availability')) return route.fallback();
+    playgroundRequests.push({ url: route.request().url(), body: route.request().postDataJSON() });
+    return route.fulfill({ json: {
+      base: { text: 'Synthetic base answer', finish: 'stop' },
+      tuned: { text: 'Synthetic tuned answer', finish: 'length' },
+    } });
+  });
+  await page.getByRole('link', { name: 'Compare a prompt' }).click();
+  await page.getByLabel('Saved training run').selectOption(trained.run_id);
+  await page.getByLabel('Prompt', { exact: true }).fill('One private example, please.');
+  await page.getByLabel('Maximum reply tokens').fill('40');
+  await page.getByRole('button', { name: 'Compare replies' }).click();
+  await page.getByText('Synthetic base answer', { exact: true }).waitFor();
+  await page.getByText('Synthetic tuned answer', { exact: true }).waitFor();
+  assert.deepEqual(playgroundRequests, [{
+    url: `${origin}/api/playground/${trained.run_id}`,
+    body: { prompt: 'One private example, please.', max_new_tokens: 40 },
+  }]);
+  await page.reload();
+  await page.getByLabel('Prompt', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Prompt', { exact: true }).inputValue(), '');
+  assert.equal(await page.getByText('Synthetic tuned answer', { exact: true }).count(), 0);
+
   await page.goto(`${origin}/#/runs`);
   await page.getByRole('link', { name: /Exact baseline.*Evaluation/ }).waitFor();
   assert.equal(await page.getByText(privateOutput, { exact: true }).count(), 0);

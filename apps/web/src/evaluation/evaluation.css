@@ -157,3 +157,19 @@
 .blind-tally {
   margin-top: 1rem;
 }
+
+.evaluation-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: .55rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .375rem;
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+.prompt-answers {
+  margin-top: 1rem;
+}
