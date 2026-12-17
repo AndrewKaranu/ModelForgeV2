@@ -4,6 +4,8 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,8 +18,9 @@ from pydantic import ValidationError
 from modelforge.api import create_app, local_app
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetManifest
 from modelforge.dataset_import_api import DatasetImportService, PublishSplitRequest, SplitPublication, SplitSettings
-from modelforge.dataset_splits import plan_split
-from modelforge.training_contracts import DatasetVersionRef
+from modelforge.dataset_splits import SPLITTER_VERSION, plan_split
+from modelforge.training_contracts import DatasetVersionRef, _canonical_sha256
+from modelforge.turn_identity import supervised_turn_identities
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,6 +157,36 @@ class SplitPlanTests(TestCase):
         self.assertEqual(counts(plan), {"train": 80, "validation": 10, "test": 10})
         self.assertEqual({role for topic, role in zip(enough, plan.roles) if topic >= 100}, {"train"})
 
+    def test_shared_prefix_groups_never_cross_splits_including_non_scoreable_fragments(self):
+        short = canonical_row(101, "tool_call", topic="linked")
+        longer = canonical_row(102, "unscored", topic="linked")
+        answered = longer.model_copy(update={"row_id": "answered", "messages": (
+            *longer.messages, canonical_row(104, "text", topic="confirmed").messages[-1],
+        )})
+        extra = canonical_row(105, "text", topic="extra")
+        extended = answered.model_copy(update={"row_id": "extended", "messages": (*answered.messages, *extra.messages)})
+        independent = rows_of(mixed_kinds(100))
+        related = [short, longer, answered, extended]
+        rows = [short, *independent[:45], longer, answered, *independent[45:], extended]
+        related_ids = {row.row_id for row in related}
+        self.assertTrue(set(supervised_turn_identities(short)) & set(supervised_turn_identities(extended)))
+        for seed in range(20):
+            opts = settings(seed=seed, balance=seed % 2 == 0)
+            plan = plan_split(PARENT, rows, opts)
+            self.assertFalse(plan.preview.failures)
+            self.assertEqual((plan.preview.shared_turns.groups, plan.preview.shared_turns.rows), (1, 4))
+            self.assertEqual((plan.preview.duplicates.groups, plan.preview.duplicates.rows), (0, 0))
+            role_by_id = {row.row_id: role for row, role in zip(rows, plan.roles, strict=True)}
+            self.assertEqual({role_by_id[row] for row in related_ids}, {"train"})
+            reversed_plan = plan_split(PARENT, rows[::-1], opts)
+            self.assertEqual(role_by_id, {
+                row.row_id: role for row, role in zip(rows[::-1], reversed_plan.roles, strict=True)
+            })
+            split_by_turn = {}
+            for row, role in zip(rows, plan.roles, strict=True):
+                for ident in supervised_turn_identities(row):
+                    self.assertEqual(split_by_turn.setdefault(ident, role), role)
+
     def test_only_scoreable_rows_are_held_out(self):
         rows = rows_of(mixed_kinds(120, unscored=70))
         plan = plan_split(PARENT, rows, settings())
@@ -256,7 +289,8 @@ class SplitPublicationTests(TestCase):
         app.state.dataset_imports.clock = lambda: NOW
         self.service = app.state.dataset_imports
         self.store = self.service.store
-        self.client = self.enterContext(TestClient(app))
+        self.clients = self.enterContext(ExitStack())
+        self.client = self.clients.enter_context(TestClient(app))
 
     def import_version(self, lines):
         payload = "".join(json.dumps(line) + "\n" for line in lines).encode("utf-8")
@@ -340,7 +374,7 @@ class SplitPublicationTests(TestCase):
                 self.assertEqual(manifest["sources"], parent["sources"])
                 self.assertEqual(manifest["validation"], {"total_rows": split["rows"], "accepted_rows": split["rows"], "rejected_rows": 0})
                 self.assertEqual(manifest["derivation"], {
-                    "kind": "split", "splitter_version": 1, "parent": preview["parent"], "role": role,
+                    "kind": "split", "splitter_version": SPLITTER_VERSION, "parent": preview["parent"], "role": role,
                     "seed": 7, "balance_test_kinds": True, "plan_sha256": preview["plan_sha256"], "members": members,
                 })
                 rows = self.version_rows(ref)
@@ -350,6 +384,38 @@ class SplitPublicationTests(TestCase):
         split_version = self.client.get(self.version_route(published["test"])).json()
         self.assertEqual(self.client.post(f"{self.version_route(split_version)}/splits/preview",
                                           json={"seed": 7}).json()["failures"][0]["code"], "already_split")
+
+    def test_legacy_v1_saved_splits_open_and_replay_without_replanning(self):
+        parent = self.import_version([source_line(i, "text") for i in range(100)])
+        ref = self.service._version_ref(parent["dataset_id"], parent["version_id"])
+        manifest, plan = self.service._plan_split(ref, settings())
+        # With no shared turns, both planners choose the same rows. Recreate a v1 plan
+        # fingerprint and publish the original derivation metadata, not a v2 record.
+        v1_digest = _canonical_sha256({
+            "splitter_version": 1, "parent": ref.model_dump(mode="json"),
+            "seed": 7, "balance_test_kinds": False,
+            "rows": [[row["row_id"], role] for row, role in zip(self.version_rows(parent), plan.roles, strict=True)],
+        })
+        self.assertNotEqual(v1_digest, plan.preview.plan_sha256)
+        legacy = {"seed": 7, "balance_test_kinds": False, "plan_sha256": v1_digest}
+        with (patch("modelforge.local_dataset_import.SPLITTER_VERSION", 1),
+              patch.object(self.service, "_plan_split", return_value=(
+                  manifest, replace(plan, preview=plan.preview.model_copy(update={"plan_sha256": v1_digest})),
+              ))):
+            saved = self.publish(parent, legacy, key="old-v1")
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.clients.close()
+        with TestClient(local_app()) as restarted:
+            for role in ("train", "validation", "test"):
+                version = restarted.get(self.version_route(saved.json()[role]))
+                self.assertEqual(version.status_code, 200, version.text)
+                self.assertEqual(version.json()["derivation"]["splitter_version"], 1)
+            route = f"{self.version_route(parent)}/splits"
+            replay = restarted.post(route, json=legacy, headers={"Idempotency-Key": "old-v1"})
+            self.assertEqual((replay.status_code, replay.json()), (201, saved.json()))
+            stale = restarted.post(route, json=legacy, headers={"Idempotency-Key": "unsaved-v1"})
+            self.assertEqual((stale.status_code, stale.json()["code"]), (409, "split_plan_changed"))
+        self.assertEqual(self.version_count(), 4)
 
     def test_publish_is_idempotent_and_refuses_changed_or_unsplittable_inputs(self):
         parent = self.import_version([source_line(i, kind) for i, kind in enumerate(mixed_kinds(100))])

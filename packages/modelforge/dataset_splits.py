@@ -11,6 +11,7 @@ from hashlib import sha256
 from .dataset_contracts import SPLIT_ROLES, AssistantMessage, ConversationRow, SplitRole
 from .dataset_import_api import (
     DuplicateSummary,
+    SharedTurnSummary,
     SplitFailure,
     SplitKindCount,
     SplitPreview,
@@ -20,9 +21,10 @@ from .dataset_import_api import (
 from .eval_scoring import case_from_row
 from .evaluation_contracts import CASE_KINDS
 from .training_contracts import DatasetVersionRef, _canonical_sha256
+from .turn_identity import conversation_cohort
 
 
-SPLITTER_VERSION = 1
+SPLITTER_VERSION = 2
 MIN_HELD_OUT_ROWS = 10
 _HELD_OUT: tuple[SplitRole, ...] = ("validation", "test")
 
@@ -61,45 +63,47 @@ def plan_split(
 ) -> SplitPlan:
     row_ids: list[str] = []
     kinds: list[str] = []
-    groups: dict[str, list[int]] = {}
+    exact_by_row: list[str] = []
+    exact_counts: Counter[str] = Counter()
+    cohorts: dict[str, list[int]] = {}
     for index, row in enumerate(rows):
         row_ids.append(row.row_id)
         kinds.append(_kind(row))
-        groups.setdefault(conversation_sha256(row), []).append(index)
+        exact = conversation_sha256(row)
+        exact_by_row.append(exact)
+        exact_counts[exact] += 1
+        cohorts.setdefault(conversation_cohort(row), []).append(index)
 
     total = len(row_ids)
     target = held_out_target(total)
-    order = sorted(groups, key=lambda key: sha256(f"{settings.seed}:{key}".encode()).hexdigest())
-    # Repeated conversations stay in train, so each held-out row is a distinct conversation and no
-    # conversation counts more than once in validation or test scores.
-    candidates = [key for key in order if len(groups[key]) == 1 and kinds[groups[key][0]] != "not_scoreable"]
+    # Keep entire shared-turn cohorts in train, including non-scoreable fragments. Once
+    # screened for leakage, preserve the previous seeded ordering for eligible rows.
+    candidates = sorted(
+        (group[0] for group in cohorts.values() if len(group) == 1 and kinds[group[0]] != "not_scoreable"),
+        key=lambda index: sha256(f"{settings.seed}:{exact_by_row[index]}".encode()).hexdigest(),
+    )
     sizes = dict.fromkeys(_HELD_OUT, 0)
-    role_of: dict[str, SplitRole] = {}
+    roles_by_row: list[SplitRole] = ["train"] * total
 
-    def take(role: SplitRole, key: str) -> bool:
-        if key in role_of or sizes[role] >= target:
+    def take(role: SplitRole, index: int) -> bool:
+        if roles_by_row[index] != "train" or sizes[role] >= target:
             return False
-        role_of[key] = role
+        roles_by_row[index] = role
         sizes[role] += 1
         return True
 
     if settings.balance_test_kinds:
-        queues = {kind: deque(key for key in candidates if kinds[groups[key][0]] == kind) for kind in CASE_KINDS}
+        queues = {kind: deque(index for index in candidates if kinds[index] == kind) for kind in CASE_KINDS}
         while sizes["test"] < target and any(queues.values()):
             for kind in CASE_KINDS:
                 if queues[kind]:
                     take("test", queues[kind].popleft())
-        for key in candidates:
-            take("validation", key)
+        for index in candidates:
+            take("validation", index)
     else:
-        for key in candidates:
+        for index in candidates:
             first, second = ("validation", "test") if sizes["validation"] <= sizes["test"] else ("test", "validation")
-            take(first, key) or take(second, key)
-
-    roles_by_row: list[SplitRole] = ["train"] * total
-    for key, members in groups.items():
-        for index in members:
-            roles_by_row[index] = role_of.get(key, "train")
+            take(first, index) or take(second, index)
 
     counted = {role: Counter() for role in SPLIT_ROLES}
     for kind, role in zip(kinds, roles_by_row):
@@ -115,7 +119,9 @@ def plan_split(
     )
     scoreable_rows = sum(1 for kind in kinds if kind != "not_scoreable")
     failures = _failures(total, target, len(candidates), sizes, derived)
-    duplicates = [members for members in groups.values() if len(members) > 1]
+    duplicates = [count for count in exact_counts.values() if count > 1]
+    linked = [len(members) for members in cohorts.values()
+              if any(exact_by_row[index] != exact_by_row[members[0]] for index in members[1:])]
 
     plan_sha256 = None if failures else _canonical_sha256({
         "splitter_version": SPLITTER_VERSION,
@@ -128,7 +134,8 @@ def plan_split(
         parent=parent, splitter_version=SPLITTER_VERSION, seed=settings.seed,
         balance_test_kinds=settings.balance_test_kinds, total_rows=total, scoreable_rows=scoreable_rows,
         not_scoreable_rows=total - scoreable_rows,
-        duplicates=DuplicateSummary(groups=len(duplicates), rows=sum(map(len, duplicates))),
+        duplicates=DuplicateSummary(groups=len(duplicates), rows=sum(duplicates)),
+        shared_turns=SharedTurnSummary(groups=len(linked), rows=sum(linked)),
         splits=splits, failures=failures, plan_sha256=plan_sha256,
     )
     return SplitPlan(preview=preview, roles=tuple(roles_by_row))
@@ -155,8 +162,9 @@ def _failures(
             code="too_few_scoreable_rows", role=role,
             message=(
                 f"The {role} split has {sizes[role]} distinct conversations that can be scored, and needs at least "
-                f"{MIN_HELD_OUT_ROWS}. Only {candidates} of {total} rows end with an assistant reply and appear once. "
-                "Repeated conversations stay in train, so no conversation counts twice in validation or test scores."
+                f"{MIN_HELD_OUT_ROWS}. Only {candidates} of {total} rows end with an assistant reply "
+                "and don't share an exact supervised turn. Repeated conversations stay in train, as do "
+                "rows that share an assistant reply with the same preceding messages and tools."
             ),
         )
         for role in _HELD_OUT if sizes[role] < MIN_HELD_OUT_ROWS

@@ -198,6 +198,13 @@ class DuplicateSummary(_ApiModel):
     rows: NonNegativeInt
 
 
+class SharedTurnSummary(_ApiModel):
+    """Cohorts containing different conversations that share an exact assistant turn and context."""
+
+    groups: NonNegativeInt
+    rows: NonNegativeInt
+
+
 class SplitFailure(_ApiModel):
     code: Literal["too_few_rows", "too_few_scoreable_rows", "already_split"]
     role: SplitRole | None = None
@@ -208,13 +215,14 @@ class SplitPreview(_ApiModel):
     """The exact plan a publish request with the same settings commits. There's no plan when anything fails."""
 
     parent: DatasetVersionRef
-    splitter_version: Literal[1]
+    splitter_version: Literal[2]
     seed: SplitSeed
     balance_test_kinds: bool
     total_rows: NonNegativeInt
     scoreable_rows: NonNegativeInt
     not_scoreable_rows: NonNegativeInt
     duplicates: DuplicateSummary
+    shared_turns: SharedTurnSummary
     splits: tuple[SplitSummary, SplitSummary, SplitSummary]
     failures: tuple[SplitFailure, ...]
     plan_sha256: Sha256Digest | None

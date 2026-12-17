@@ -1254,6 +1254,28 @@
         "title": "RemoteSourceProvenance",
         "type": "object"
       },
+      "SharedTurnSummary": {
+        "additionalProperties": false,
+        "description": "Cohorts containing different conversations that share an exact assistant turn and context.",
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "rows"
+        ],
+        "title": "SharedTurnSummary",
+        "type": "object"
+      },
       "SourceInspection": {
         "additionalProperties": false,
         "properties": {
@@ -1356,7 +1378,10 @@
             "type": "integer"
           },
           "splitter_version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Splitter Version",
             "type": "integer"
           }
@@ -1549,6 +1574,9 @@
             "title": "Seed",
             "type": "integer"
           },
+          "shared_turns": {
+            "$ref": "#/components/schemas/SharedTurnSummary"
+          },
           "splits": {
             "maxItems": 3,
             "minItems": 3,
@@ -1567,7 +1595,7 @@
             "type": "array"
           },
           "splitter_version": {
-            "const": 1,
+            "const": 2,
             "title": "Splitter Version",
             "type": "integer"
           },
@@ -1586,6 +1614,7 @@
           "scoreable_rows",
           "not_scoreable_rows",
           "duplicates",
+          "shared_turns",
           "splits",
           "failures",
           "plan_sha256"

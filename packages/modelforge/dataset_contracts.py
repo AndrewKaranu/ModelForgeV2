@@ -255,7 +255,7 @@ class SplitDerivation(_Contract):
     """One of three versions published together from a parent version."""
 
     kind: Literal["split"]
-    splitter_version: Literal[1]
+    splitter_version: Literal[1, 2]
     parent: SplitParent
     role: SplitRole
     seed: SplitSeed

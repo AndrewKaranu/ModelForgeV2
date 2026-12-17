@@ -648,6 +648,22 @@ export type RemoteSourceProvenance = {
 };
 
 /**
+ * SharedTurnSummary
+ *
+ * Cohorts containing different conversations that share an exact assistant turn and context.
+ */
+export type SharedTurnSummary = {
+    /**
+     * Groups
+     */
+    groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
  * SourceInspection
  */
 export type SourceInspection = {
@@ -713,7 +729,7 @@ export type SplitDerivation = {
     /**
      * Splitter Version
      */
-    splitter_version: 1;
+    splitter_version: 1 | 2;
 };
 
 /**
@@ -815,6 +831,7 @@ export type SplitPreview = {
      * Seed
      */
     seed: number;
+    shared_turns: SharedTurnSummary;
     /**
      * Splits
      */
@@ -826,7 +843,7 @@ export type SplitPreview = {
     /**
      * Splitter Version
      */
-    splitter_version: 1;
+    splitter_version: 2;
     /**
      * Total Rows
      */

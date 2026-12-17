@@ -9,8 +9,8 @@ const kinds = (json, tool_call, text, not_scoreable) => [
   { kind: 'not_scoreable', rows: not_scoreable },
 ];
 const preview = {
-  parent, splitter_version: 1, seed: 7, balance_test_kinds: true, total_rows: 104, scoreable_rows: 96,
-  not_scoreable_rows: 8, duplicates: { groups: 2, rows: 6 }, failures: [], plan_sha256: 'a'.repeat(64),
+  parent, splitter_version: 2, seed: 7, balance_test_kinds: true, total_rows: 104, scoreable_rows: 96,
+  not_scoreable_rows: 8, duplicates: { groups: 2, rows: 6 }, shared_turns: { groups: 1, rows: 4 }, failures: [], plan_sha256: 'a'.repeat(64),
   splits: [
     { role: 'train', target_rows: 84, rows: 84, kinds: kinds(25, 25, 26, 8) },
     { role: 'validation', target_rows: 10, rows: 10, kinds: kinds(3, 3, 4, 0) },
@@ -25,10 +25,11 @@ test('the split preview explains its targets, held-out rows, duplicates, and see
     'Only rows that end with an assistant reply can be scored, so only those are held out. 96 of 104 can be scored.',
     '8 rows can’t be scored, so they stay in train.',
     '6 rows are exact copies of 2 conversations. Every copy stays in train, so validation and test hold distinct conversations and no conversation counts twice in their scores.',
+    '4 rows belong to groups linked by the same assistant reply and preceding context. All stay in train, so matching parts of conversations cannot cross splits. This count can include exact copies.',
     'Test takes JSON, tool-call, and text rows in turn, so each kind is as even as the data allows.',
     'Seed 7 gives the same plan every time.',
   ]);
-  const plain = splitNotes({ ...preview, balance_test_kinds: false, not_scoreable_rows: 0, duplicates: { groups: 0, rows: 0 } });
+  const plain = splitNotes({ ...preview, balance_test_kinds: false, not_scoreable_rows: 0, duplicates: { groups: 0, rows: 0 }, shared_turns: { groups: 0, rows: 0 } });
   assert.equal(plain.length, 3);
 });
 

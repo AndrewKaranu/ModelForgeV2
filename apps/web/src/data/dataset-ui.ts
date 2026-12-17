@@ -59,6 +59,9 @@ export function splitNotes(preview: SplitPreview) {
   if (preview.duplicates.groups) {
     notes.push(`${rows(preview.duplicates.rows)} are exact copies of ${preview.duplicates.groups} ${preview.duplicates.groups === 1 ? 'conversation' : 'conversations'}. Every copy stays in train, so validation and test hold distinct conversations and no conversation counts twice in their scores.`);
   }
+  if (preview.shared_turns?.groups) {
+    notes.push(`${rows(preview.shared_turns.rows)} belong to groups linked by the same assistant reply and preceding context. All stay in train, so matching parts of conversations cannot cross splits. This count can include exact copies.`);
+  }
   if (preview.balance_test_kinds) notes.push('Test takes JSON, tool-call, and text rows in turn, so each kind is as even as the data allows.');
   notes.push(`Seed ${preview.seed} gives the same plan every time.`);
   return notes;
