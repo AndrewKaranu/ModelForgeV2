@@ -21,8 +21,9 @@ from .adapter_export import unpack_export
 from .base_snapshot import BaseModelUnavailableError, find_base_snapshot
 from .benchmark_canary import (
     HARNESS_COMMIT, HARNESS_REPO, HARNESS_VERSION, MAX_NEW_TOKENS,
-    CanaryRefused, Case, CaseEvidence, Leg, arc_request, digest, ifeval_request, paired_report, protocol_facts,
+    Case, CaseEvidence, Leg, arc_request, digest, ifeval_request, paired_report, protocol_facts,
 )
+from .benchmark_canary_errors import CanaryRefused
 from .process_lock import gpu_lock_path, try_lock
 from .training_contracts import ModelArtifactManifest
 from .unsloth_loading import load_adapter, load_base, load_tokenizer
@@ -214,6 +215,14 @@ def score_cases(cases: Sequence[Case], backend, instance, ifeval_scorer) -> tupl
     return tuple(result)
 
 
+def _implementation_hashes() -> dict[str, str]:
+    names = (
+        "benchmark_canary.py", "benchmark_canary_errors.py", "benchmark_canary_ids.py", "benchmark_canary_worker.py",
+        "adapter_export.py", "base_snapshot.py", "unsloth_loading.py", "chat_rendering.py", "worker_preflight.py",
+    )
+    return {name: sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in names}
+
+
 def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run: bool) -> dict:
     with _offline(), TemporaryDirectory(prefix="modelforge-public-canary-") as directory:
         adapter = Path(directory) / "adapter"
@@ -231,11 +240,11 @@ def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run:
             raise CanaryRefused("The adapter does not record a resolved training precision.")
         if check_host():
             raise CanaryRefused("The canary worker needs the project's supported Linux NVIDIA GPU environment.")
-        FastLanguageModel, torch, numpy, langdetect, Instance, HFLM, score = _load_harness()
         lock = try_lock(gpu_lock_path())
         if lock is None:
             raise CanaryRefused("The GPU is busy. Let training or evaluation finish before running the canary.")
         try:
+            FastLanguageModel, torch, numpy, langdetect, Instance, HFLM, score = _load_harness()
             measured = check_runtime(torch, recipe, runtime_lock.parent)
             if (measured.issues or measured.runtime is None or measured.runtime.packages != manifest.runtime.packages
                     or (config.precision == "bf16" and measured.precision != "bf16")):
@@ -253,10 +262,7 @@ def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run:
                 },
                 "worker": {"original_runtime_lock_sha256": lock_sha, "runtime": measured.runtime.model_dump(mode="json"),
                            "installed_versions": installed,
-                           "implementation_sha256": {
-                               name: sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                               for name in ("benchmark_canary.py", "benchmark_canary_ids.py", "benchmark_canary_worker.py")
-                           }},
+                           "implementation_sha256": _implementation_hashes()},
             }
             if not run:
                 return {"ready_for_attempt": True, "model_inference_verified": False, "protocol": protocol,
@@ -292,7 +298,10 @@ def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run:
                 gc.collect()
                 torch.cuda.empty_cache()
             after = check_runtime(torch, recipe, runtime_lock.parent)
-            if after.issues or after.runtime != measured.runtime or _packages() != protocol["worker"]["installed_versions"]:
+            if (
+                after.issues or after.runtime != measured.runtime or _packages() != protocol["worker"]["installed_versions"]
+                or _implementation_hashes() != protocol["worker"]["implementation_sha256"]
+            ):
                 raise CanaryRefused("The execution environment changed during the paired run.")
             return paired_report(protocol, cases, legs[0], legs[1])
         except BaseModelUnavailableError:

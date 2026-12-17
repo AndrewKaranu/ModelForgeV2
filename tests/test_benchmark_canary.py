@@ -3,8 +3,10 @@
 import io
 import json
 import os
+import runpy
 import socket
-from contextlib import redirect_stderr, redirect_stdout
+import warnings
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -111,6 +113,63 @@ class CaseProtocolTests(TestCase):
         self.assertNotIn(IFEVAL.doc["prompt"], stream.getvalue())
 
 
+    def _command(self, action, output=None):
+        args = [action, "--arc", "unused", "--ifeval", "unused", "--adapter", "unused", "--runtime-lock", "unused"]
+        if output is not None:
+            args += ["--output", str(output)]
+        return args
+
+    def test_output_destination_is_tested_without_loading_worker(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        output = root / "report.json"
+        stderr = io.StringIO()
+        with patch.object(canary.os, "link", side_effect=OSError("unavailable")), \
+                patch.object(canary, "load_cases") as load, patch.object(worker, "worker") as run, redirect_stderr(stderr):
+            self.assertEqual(canary.main(self._command("run", output)), 1)
+        load.assert_not_called()
+        run.assert_not_called()
+        self.assertIn("output directory", stderr.getvalue())
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_report_late_collision_leaves_existing_file_intact(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        output = root / "report.json"
+
+        def collide(*args, **kwargs):
+            output.write_bytes(b"existing")
+            return {}
+
+        stderr = io.StringIO()
+        with patch.object(canary, "load_cases", return_value=CASES), patch.object(worker, "worker", side_effect=collide), redirect_stderr(stderr):
+            self.assertEqual(canary.main(self._command("run", output)), 1)
+        self.assertIn("appeared during the run", stderr.getvalue())
+        self.assertEqual(output.read_bytes(), b"existing")
+        self.assertEqual(list(root.iterdir()), [output])
+
+    def test_check_worker_has_json_only_stdout(self):
+        def noisy(*args, **kwargs):
+            print("dependency banner")
+            return {"ready_for_attempt": True}
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(canary, "load_cases", return_value=CASES), patch.object(worker, "worker", side_effect=noisy), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(canary.main(self._command("check-worker")), 0)
+        self.assertEqual(json.loads(stdout.getvalue()), {"ready_for_attempt": True})
+        self.assertIn("dependency banner", stderr.getvalue())
+
+    def test_second_cli_module_instance_keeps_specific_worker_refusal(self):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=RuntimeWarning, message=r".*found in sys.modules.*")
+            namespace = runpy.run_module("modelforge.benchmark_canary", run_name="modelforge.benchmark_canary_cli_test", alter_sys=True)
+        entry = namespace["main"]
+        stderr = io.StringIO()
+        with patch.dict(entry.__globals__, {"load_cases": lambda *a: CASES}), \
+                patch.object(worker, "worker", side_effect=worker.CanaryRefused("specific worker refusal")), redirect_stderr(stderr):
+            self.assertEqual(entry(self._command("check-worker")), 1)
+        self.assertIn("specific worker refusal", stderr.getvalue())
+
+
 class PairTests(TestCase):
     def setUp(self):
         self.enterContext(patch.object(canary, "FROZEN_CASES", IDS))
@@ -204,3 +263,29 @@ class WorkerPreflightTests(TestCase):
                 self.assertEqual(os.environ["HF_DATASETS_OFFLINE"], "1")
                 with self.assertRaisesRegex(canary.CanaryRefused, "network"):
                     socket.create_connection(("unused.invalid", 1))
+
+
+    def test_gpu_lock_precedes_harness_import_and_releases_on_refusal(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        adapter = root / "adapter"
+        adapter.write_bytes(b"synthetic")
+        manifest = SimpleNamespace(resolved_config=SimpleNamespace(precision="fp16", recipe=object()))
+        with ExitStack() as stack:
+            for name, value in {
+                "unpack_export": manifest, "_check_recipe": None, "_check_lock": ("test-lock", {}),
+                "_packages": {}, "_verify_overlay": None, "check_host": (), "gpu_lock_path": root / "gpu-lock",
+            }.items():
+                stack.enter_context(patch.object(worker, name, return_value=value))
+            lock = stack.enter_context(patch.object(worker, "try_lock", return_value=None))
+            load = stack.enter_context(patch.object(worker, "_load_harness"))
+            with self.assertRaisesRegex(canary.CanaryRefused, "GPU is busy"):
+                worker.worker(CASES, adapter, root / "uv.lock", run=True)
+            load.assert_not_called()
+            fd = os.open(root / "fake-lock", os.O_CREAT | os.O_RDWR, 0o600)
+            lock.return_value = fd
+            load.side_effect = worker.CanaryRefused("specific refusal")
+            with self.assertRaisesRegex(canary.CanaryRefused, "specific refusal"):
+                worker.worker(CASES, adapter, root / "uv.lock", run=False)
+            load.assert_called_once()
+            with self.assertRaises(OSError):
+                os.fstat(fd)

@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat
 
+from .benchmark_canary_errors import CanaryOutputError, CanaryRefused
 from .benchmark_canary_ids import FROZEN_CASES
 from .dataset_contracts import Sha256Digest, _Contract
 
@@ -45,10 +47,6 @@ ARC = Pin("allenai/ai2_arc", "210d026faf9955653af8916fad021475a3f00453",
 IFEVAL = Pin("google/IFEval", "966cd89545d6b6acfd7638bc708b98261ca58e84",
              "ifeval_input_data.jsonl", None, "train",
              "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2", 541)
-
-
-class CanaryRefused(ValueError):
-    """Fixed text safe to print without source rows or local secret values."""
 
 
 def digest(value) -> str:
@@ -279,6 +277,32 @@ def paired_report(protocol: dict, cases: Sequence[Case], base: Leg, adapter: Leg
     }
 
 
+def _sync_output_directory(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _preflight_output(output: Path) -> None:
+    if os.path.lexists(output):
+        raise CanaryOutputError("The output path already exists. Choose a new file; reports are never replaced.")
+    try:
+        with TemporaryDirectory(prefix=".benchmark-output-probe-", dir=output.parent) as folder:
+            probe = Path(folder) / "report"
+            with os.fdopen(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                stream.write(b"probe")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(probe, Path(folder) / "published")
+            _sync_output_directory(output.parent)
+    except OSError:
+        raise CanaryOutputError(
+            "The output directory must support writing and durable hard-link publication. Choose another directory."
+        ) from None
+
+
 def _publish(output: Path, report: dict) -> None:
     data = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True).encode("utf-8") + b"\n"
     with TemporaryDirectory(prefix=".benchmark-canary-", dir=output.parent) as folder:
@@ -288,6 +312,12 @@ def _publish(output: Path, report: dict) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.link(staged, output)  # Atomic publication without replacing a previous report.
+        try:
+            _sync_output_directory(output.parent)
+        except OSError:
+            raise CanaryOutputError(
+                "The report was linked, but its directory could not be synced. Inspect the output before retrying."
+            ) from None
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -300,19 +330,29 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, help="New local JSON report path, required for run.")
     options = parser.parse_args(arguments)
     try:
-        cases = load_cases(options.arc, options.ifeval)
+        if options.action != "check-inputs" and (not options.adapter or not options.runtime_lock):
+            parser.error("check-worker/run require --adapter and --runtime-lock")
+        if options.action == "run":
+            if not options.output:
+                parser.error("run needs a new --output file; it never overwrites a report")
+            _preflight_output(options.output)
+        with redirect_stdout(sys.stderr):
+            cases = load_cases(options.arc, options.ifeval)
         if options.action == "check-inputs":
             print(json.dumps(protocol_facts(cases), indent=2))
             return 0
-        if not options.adapter or not options.runtime_lock:
-            parser.error("check-worker/run require --adapter and --runtime-lock")
-        if options.action == "run" and (not options.output or os.path.lexists(options.output)):
-            parser.error("run needs a new --output file; it never overwrites a report")
-        from .benchmark_canary_worker import worker
+        # Optional dependencies can announce themselves. Reserve stdout for the CLI response.
+        with redirect_stdout(sys.stderr):
+            from .benchmark_canary_worker import worker
 
-        result = worker(cases, options.adapter, options.runtime_lock, run=options.action == "run")
+            result = worker(cases, options.adapter, options.runtime_lock, run=options.action == "run")
         if options.action == "run":
-            _publish(options.output, result)
+            try:
+                _publish(options.output, result)
+            except FileExistsError:
+                raise CanaryOutputError("The output path appeared during the run. The existing file was not replaced.") from None
+            except OSError:
+                raise CanaryOutputError("Could not publish the report at the output path. Check storage and permissions.") from None
             complete = all(x["state"] == "scored" for leg in result["legs"] for x in leg["cases"])
             print("Wrote diagnostic subset report." if complete else "Wrote an incomplete diagnostic report. Inspect the failures; no incomplete task delta is valid.")
             return 0 if complete else 1
