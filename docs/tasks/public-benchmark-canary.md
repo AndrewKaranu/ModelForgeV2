@@ -1,0 +1,43 @@
+# Public benchmark canary (experimental, local only)
+
+The initial canary only accepts the pinned Llama 3.2 1B 4-bit version-2 recipe and its original Unsloth lock. This CLI keeps public diagnostics separate from ModelForge’s private, domain-specific evaluation and blind review. It answers a narrower question: on a fixed public slice, can the same local model/runtime compare the base and published adapter without changing the test? It is not a leaderboard run, release gate, or substitute for a genuinely held-out domain test. No public benchmark row should be used to train, tune, select, or repeatedly iterate on the adapter.
+
+## Frozen protocol
+
+| Task | Exact input | Method |
+| --- | --- | --- |
+| ARC-Challenge | [AllenAI ARC, revision `210d026`](https://huggingface.co/datasets/allenai/ai2_arc/tree/210d026faf9955653af8916fad021475a3f00453/ARC-Challenge), config `ARC-Challenge`, `test`, 1,172 Parquet rows, CC BY-SA 4.0 | Pinned HFLM conditional likelihood for every full answer continuation in original choice order. Reports `acc` and character-normalized `acc_norm` (`loglikelihood / len(choice)`). Never asks the model to generate a choice letter. |
+| IFEval | [Google IFEval, revision `966cd89`](https://huggingface.co/datasets/google/IFEval/tree/966cd89545d6b6acfd7638bc708b98261ca58e84), 541 JSONL rows, Apache 2.0. The source split is labeled `train`, but here it is evaluation-only. | Pinned HFLM greedy generation, up to 1,280 new tokens, and pinned upstream strict/loose prompt/instruction scorers. Refuses to truncate or quietly lower the cap. |
+
+Both are zero-shot, raw task prompts, no chat template or system message, batch size 1, and seeds 0. This is a deliberate diagnostic protocol; an instruct model’s chat-formatted score would be a different protocol. For each task, choose the 32 source IDs with the lowest SHA-256 over `modelforge-diagnostic-v1:<task>:<id>`, then preserve their original source positions and order. The immutable IDs and positions are checked at load time, along with full input checksum, row count, and uniqueness. The code contains the full SHA-256 values and records them in the report. Selection is independent of the model and its results; no claim is made that 32 cases represent all topics or instruction types.
+
+The [pinned EleutherAI LM Evaluation Harness v0.4.13 commit](https://github.com/EleutherAI/lm-evaluation-harness/commit/ddd67220430a2470529f25fd5c05a576ca1057a0) supplies HFLM and the IFEval checker. The worker constructs only the two known request formats; it does not load operator-supplied task YAML. A future protocol change must have a new protocol ID and freeze its task inputs separately.
+
+## Local setup and commands
+
+1. Copy the two exact public inputs into a disposable evaluation workspace. Download paths are `ARC-Challenge/test-00000-of-00001.parquet` and `ifeval_input_data.jsonl`. The worker does not fetch or embed dataset contents.
+2. Prepare a **separate** Python 3.12 environment on the supported Linux x86-64 NVIDIA/WSL2 worker. Keep all existing training packages at the versions in the adapter’s source `runtimes/unsloth/uv.lock`, including ModelForge. The ARC reader uses PyArrow from the pinned training lock. Add the pinned harness from its exact Git commit (non-editable VCS install so its distribution records the commit) with the Hugging Face and IFEval dependencies. Stage trusted NLTK `punkt_tab` data before the run; the worker refuses rather than let upstream download it on import. The compatibility of a resolved full dependency overlay is **not yet verified**; do not change the working training environment to make the canary pass.
+3. Cache the exact base and tokenizer revision locally, keep the published adapter ZIP, and set an outbound-network-denied environment where available. The worker uses existing offline model loading, strips provider credentials, and refuses Python socket connections. This guard is not an OS sandbox or a substitute for using trusted installed code.
+
+Use the interpreter from that separate environment and point at the exact local input paths:
+
+```sh
+CANARY_PYTHON=/path/to/canary-venv/bin/python
+"$CANARY_PYTHON" -I -m modelforge.benchmark_canary check-inputs \
+  --arc /data/arc.parquet --ifeval /data/ifeval.jsonl
+"$CANARY_PYTHON" -I -m modelforge.benchmark_canary check-worker \
+  --arc /data/arc.parquet --ifeval /data/ifeval.jsonl \
+  --adapter /data/modelforge-adapter.zip --runtime-lock /checkout/runtimes/unsloth/uv.lock
+"$CANARY_PYTHON" -I -m modelforge.benchmark_canary run \
+  --arc /data/arc.parquet --ifeval /data/ifeval.jsonl \
+  --adapter /data/modelforge-adapter.zip --runtime-lock /checkout/runtimes/unsloth/uv.lock \
+  --output /data/new-diagnostic-subset-report.json
+```
+
+`check-inputs` needs no GPU and prints only pinned protocol facts/IDs/hashes, not source prompts. `check-worker` checks the hardware/locked runtime, pins, installed dependencies, tokenizer and context without model inference; its success does not guarantee an actual model run. `run` acquires the local GPU lock, loads the exact base twice with identical precision, tokenizer, backend and execution settings, and adds the saved adapter in only the second leg. It doesn't switch providers, backends, model architectures or adapters. The report records full task denominator, per-case likelihoods or instruction bits, both legs’ failures and unattempted rows, runtime and dependency versions, elapsed seconds and peak PyTorch VRAM (allocated memory, not total device use). It contains no generated text and does not merge scores across tasks. An incomplete task has no score or paired delta. Reports are published atomically to a new path without overwriting. Ctrl+C exits without a partial report; this prototype does not resume or integrate into the controller’s jobs UI.
+
+## Verification before promotion
+
+- Local CPU tests cover reproducible selection, checksum refusal, exact request types, the pinned commit gate, no-truncation refusal, matching legs and failed-case accounting. The fixture backend is not an inference or score validation.
+- On the intended RTX 3070 Ti, resolve the separate dependencies, run this exact protocol, then run the pinned harness directly with the same local initialized models/tokenizer, raw prompts, zero-shot settings and frozen source positions (not merely `--limit 32`). Compare prompts, choices, per-choice loglikelihoods, four IFEval outcomes and denominators. Rerun the exact baseline to check variation, record peak VRAM/time, and exercise interruption and incompatible worker rejection. Direct harness sample logs may include public prompt and response text; keep them local.
+- No GPU run, actual ARC/IFEval scores, matched direct-harness parity, or full-split runtime has been established. Do not label the diagnostic report as an official or leaderboard-equivalent benchmark.
