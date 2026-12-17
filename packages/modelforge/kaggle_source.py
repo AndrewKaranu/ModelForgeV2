@@ -17,6 +17,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 _DOWNLOAD = "https://www.kaggle.com/api/v1/datasets.DatasetApiService/DownloadDataset"
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 _EXTENSIONS = {".csv", ".tsv", ".json", ".jsonl", ".ndjson"}
+_ARCHIVES = {"application/zip", "application/x-zip-compressed", "application/gzip", "application/x-gzip", "application/x-tar"}
+_PREFIX_BYTES = 512  # Include tar's ustar marker at offset 257 before writing any payload.
 _REDIRECT = {301, 302, 303, 307, 308}
 _CHUNK = 64 * 1024
 _FILE_LIMIT = 16 * 1024 * 1024
@@ -39,6 +41,14 @@ def _unavailable() -> KaggleSourceError:
     )
 
 
+def _archive_returned() -> KaggleSourceError:
+    return KaggleSourceError(
+        "source_unavailable",
+        "Kaggle returned an archive instead of a plain data file. ModelForge does not extract archives. "
+        "Download it from Kaggle and use local import with the uncompressed data file.",
+    )
+
+
 @dataclass(frozen=True)
 class KaggleSource:
     dataset_id: str
@@ -47,7 +57,7 @@ class KaggleSource:
 
     def __post_init__(self) -> None:
         value = self.dataset_id.strip()
-        if value.startswith("https://"):
+        if value[:8].lower() == "https://":
             try:
                 url = urlsplit(value)
             except ValueError:
@@ -126,7 +136,9 @@ def download_kaggle_file(
             if response.status != 200:
                 raise _unavailable()
             content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            if (content_type in ("text/html", "application/xhtml+xml", "application/zip", "application/gzip", "application/x-tar")
+            if content_type in _ARCHIVES:
+                raise _archive_returned()
+            if (content_type in ("text/html", "application/xhtml+xml")
                     or response.headers.get("Content-Encoding", "").lower() not in ("", "identity")):
                 raise _unavailable()
             declared = response.headers.get("Content-Length")
@@ -148,7 +160,7 @@ def download_kaggle_file(
                     raise KaggleSourceError("payload_too_large", f"Choose a Kaggle file no larger than {max_bytes} bytes.")
                 if prefix is not None:
                     prefix.extend(chunk)
-                    if len(prefix) < 64:
+                    if len(prefix) < _PREFIX_BYTES:
                         continue
                     _check_prefix(prefix)
                     target.write(prefix)
@@ -169,9 +181,12 @@ def download_kaggle_file(
 
 def _check_prefix(prefix: bytes | bytearray) -> None:
     stripped = bytes(prefix).removeprefix(bytes.fromhex("efbbbf")).lstrip()
-    if (stripped.lower().startswith((b"<html", b"<!doctype html", b"<?xml"))
-            or stripped.startswith((bytes.fromhex("504b0304"), bytes.fromhex("504b0506"), bytes.fromhex("1f8b")))):
+    if (stripped.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b"))
+            or prefix[257:263] in (b"ustar\x00", b"ustar ")):
+        raise _archive_returned()
+    if stripped.lower().startswith((b"<html", b"<!doctype html", b"<?xml")):
         raise _unavailable()
+
 
 def download_source(dataset_id: str, version: int, file_path: str):
     """Return a public file and server-verified Kaggle source identity."""

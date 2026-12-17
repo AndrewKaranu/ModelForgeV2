@@ -42,6 +42,14 @@ class KaggleSourceTests(TestCase):
                 with self.assertRaises(KaggleSourceError):
                     KaggleSource(dataset, version, file)
 
+    def test_https_scheme_is_case_insensitive_without_relaxing_host_or_path(self):
+        source = KaggleSource("HTTPS://WWW.KAGGLE.COM/datasets/Owner/Data/", 1, "a.csv")
+        self.assertEqual(source.dataset_id, "owner/data")
+        for address in ("HTTP://www.kaggle.com/datasets/owner/data", "hTtPs://www.kaggle.com.example/datasets/owner/data",
+                        "hTtPs://www.kaggle.com/datasets/owner/data#fragment"):
+            with self.subTest(address=address), self.assertRaises(KaggleSourceError):
+                KaggleSource(address, 1, "a.csv")
+
     def test_downloads_pinned_single_file_without_forwarding_body(self):
         calls = []
 
@@ -88,9 +96,30 @@ class KaggleSourceTests(TestCase):
                                      open_request=lambda request, timeout: _Response(_CSV, **headers))
             self.assertEqual(error.exception.code, "payload_too_large")
 
-    def test_rejects_archive_html_and_partial_content(self):
-        for response in (_Response(bytes.fromhex("504b0304") + b"archive"), _Response(b"<!DOCTYPE html>"),
+    def test_archive_error_is_actionable_and_never_writes_archive_bytes(self):
+        tar = bytes(257) + b"ustar\x00" + bytes(249)
+        for response in (
+            _Response(b"PK\x03\x04" + b"data.csv.zip", Content_Type="application/octet-stream"),
+            _Response(b"PK\x05\x06", Content_Type="application/zip; charset=binary"),
+            _Response(b"\x1f\x8b" + b"compressed", Content_Type="application/octet-stream"),
+            _Response(tar, Content_Type="application/octet-stream"),
+        ):
+            with self.subTest(content_type=response.headers["Content-Type"]):
+                stream = io.BytesIO()
+                with self.assertRaisesRegex(KaggleSourceError, "archive.*local import") as error:
+                    download_kaggle_file(_SOURCE, stream, max_bytes=2048, open_request=lambda request, timeout: response)
+                self.assertEqual(error.exception.code, "source_unavailable")
+                self.assertEqual(stream.getvalue(), b"")
+
+    def test_rejects_html_and_partial_content(self):
+        for response in (_Response(b"<!DOCTYPE html>"),
                          _Response(_CSV, status=206), _Response(_CSV, Content_Length=len(_CSV) + 1)):
             with self.assertRaises(KaggleSourceError):
                 download_kaggle_file(_SOURCE, io.BytesIO(), max_bytes=128,
                                      open_request=lambda request, timeout: response)
+
+    def test_unexpected_pages_and_encoded_responses_keep_generic_error(self):
+        for reply in (_Response(b"<!DOCTYPE html>"), _Response(_CSV, Content_Encoding="gzip")):
+            with self.subTest(reply=reply), self.assertRaisesRegex(KaggleSourceError, "usable public dataset file") as error:
+                download_kaggle_file(_SOURCE, io.BytesIO(), max_bytes=128, open_request=lambda request, timeout: reply)
+            self.assertNotIn("archive", str(error.exception))
