@@ -26,6 +26,7 @@ from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
+from .runtime_apply_api import RuntimeApplyService, runtime_apply_router
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_recheck import ssh_recheck_router
 
@@ -42,7 +43,7 @@ def create_app(
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
-    ssh_enrollment_config: str | None = None,
+    ssh_enrollment_config: str | None = None, runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -60,6 +61,11 @@ def create_app(
         app.include_router(ssh_worker_router)
         app.include_router(ssh_recheck_router)
         app.include_router(ssh_enrollment_router)
+
+    # Browser Apply preview: no route exists unless the operator's own code passes a configured service.
+    if runtime_apply is not None:
+        app.state.runtime_apply = runtime_apply
+        app.include_router(runtime_apply_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
@@ -92,6 +98,7 @@ def local_app() -> FastAPI:
 
 def build_local_app(
     setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
+    runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST."""
     if web_dist is None and (configured := os.environ.get("MODELFORGE_WEB_DIST")):
@@ -145,6 +152,6 @@ def build_local_app(
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan,
-                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
+                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), runtime_apply=runtime_apply,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))

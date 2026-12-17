@@ -3,6 +3,7 @@ import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/genera
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
 import { SshEnrollmentForm } from './ssh-enrollment-form';
+import { RuntimeApplyPanel } from './runtime-apply-panel';
 import type { SavedWorkers, WorkerCheck } from './compute-data';
 import {
   RecheckLimited, checkingMessage, testConnectionNote, testSavedWorker, workerCheckBadge, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
@@ -56,7 +57,7 @@ function InstallPlanPanel({ plan, error }: { plan: InstallPlan | null; error: st
       {plan.manual_command && (
         <>
           <pre className="compute-command"><code>{plan.manual_command}</code></pre>
-          <small className="muted">Run this yourself in a terminal at the ModelForge folder. The app doesn’t run it, and there is no Apply button in this version.</small>
+          <small className="muted">Run this yourself in a terminal at the ModelForge folder. The app doesn’t run this command.</small>
         </>
       )}
     </section>
@@ -305,6 +306,7 @@ export function ComputePage({ client }: { client: Client }) {
             {inventory.next_action.code === 'start_run' && <p><a className="button button-secondary" href="#/runs/new">Start a run</a></p>}
           </section>
           <InstallPlanPanel plan={plan} error={planError} />
+          <RuntimeApplyPanel />
           <SavedWorkersPanel client={client} />
           <section className="panel compute-checks" aria-labelledby="compute-checks">
             <h2 id="compute-checks">Training checks</h2>
