@@ -142,6 +142,19 @@ class SshWorkerTransport:
         if self._attempt_call("request_stop", attempt_id, fence, "acknowledged") is not True:
             raise SshProtocolError("SSH worker did not acknowledge the stop request")
 
+    def launch(self, attempt_id: str, *, fence: str, spec_sha256: str) -> None:
+        """Request the fixed launch operation; a missing reply is not evidence of no launch."""
+        if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
+            raise ValueError("Invalid SSH worker attempt ID or fence")
+        if re.fullmatch(r"[0-9a-f]{64}", spec_sha256) is None:
+            raise ValueError("Invalid attempt spec digest")
+        response = self._call({
+            "version": _VERSION, "operation": "launch", "host_id": self.host_id,
+            "attempt_id": attempt_id, "fence": fence, "spec_sha256": spec_sha256,
+        }, {"launched"})
+        if response["launched"] is not True:
+            raise SshProtocolError("SSH worker did not acknowledge the launch request")
+
     def _attempt_call(self, operation: WorkerCapability, attempt_id: str, fence: str, result: str) -> object:
         if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
             raise ValueError("Invalid SSH worker attempt ID or fence")

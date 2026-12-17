@@ -266,4 +266,4 @@ These checks need no GPU, no worker login, and no training run.
 
 ## What is not wired yet
 
-Enrolling a worker does not add it to **Start run**, training options, evaluation, run logs, checkpoints, artifacts, or adapter export. Those paths remain local to the controller. The design history and remaining work are recorded in [the remote runner design note](tasks/remote-runner-design.md).
+Enrolling a worker does not add it to **Start run**, training options, evaluation, run logs, checkpoints, artifacts, or adapter export. Those paths remain local to the controller. An off-by-default API preview (`MODELFORGE_SSH_LAUNCH_PREVIEW`) can reserve a run for a saved worker, but the production agent still refuses to prepare or launch it; see [Part L](tasks/remote-runner-design.md#part-l-71-browserapi-wiring-for-one-reserved-remote-attempt-preview-default-off). The design history and remaining work are recorded in [the remote runner design note](tasks/remote-runner-design.md).

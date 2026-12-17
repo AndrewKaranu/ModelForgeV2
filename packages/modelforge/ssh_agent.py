@@ -9,14 +9,17 @@ import selectors
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import BinaryIO, cast
 
 from .attempt_host import SpecChangedError
+from .attempt_launch import LaunchRefused, launch_attempt
 from .attempt_input_receiver import _MAX_FILE_BYTES as _MAX_INPUT_BYTES, AttemptInputReceiver
+from .attempt_reader import serve_read
 from .local_attempt_host import LocalAttemptHost
+from .ssh_read_contract import READ_FIELDS
 from .ssh_worker import (
     _AGENT, _CAPABILITIES, _FRAME_LENGTH, _MAX_PAYLOAD, _TOKEN, _VERSION, SshProtocolError,
     _decode, _encode, _installed_version, _unique_fields,
@@ -41,7 +44,26 @@ _PREPARE_FIELDS = {
     "publish": _REQUEST_FIELDS | _ATTEMPT_FIELDS,
 }
 
+# Fixed launch operation. The request names no command or path: the agent's operator configures
+# the command, and the digest must equal the independently authorized one. Not advertised.
+_LAUNCH_FIELDS = _REQUEST_FIELDS | _ATTEMPT_FIELDS | {"spec_sha256"}
+
 Authorization = Callable[[str, str], str | None]
+
+
+def _authorized_launch(request: dict[str, object], authorize: Authorization | None,
+                       launch_command: Sequence[str] | None) -> str | None:
+    """Return the digest to launch, or None. Both seams must be wired and must agree exactly."""
+    if authorize is None or not launch_command:
+        return None
+    digest = request["spec_sha256"]
+    try:
+        trusted = authorize(cast(str, request["attempt_id"]), cast(str, request["fence"]))
+    except Exception:
+        return None
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or trusted != digest:
+        return None
+    return digest
 
 
 def _read_at_most(source: int, selector: selectors.PollSelector, size: int, deadline: float) -> bytes:
@@ -80,6 +102,10 @@ def _read_request(frame: bytes, host_id: str) -> dict[str, object]:
         fields = _REQUEST_FIELDS | _ATTEMPT_FIELDS
     elif isinstance(operation, str) and operation in _PREPARE_FIELDS:
         fields = _PREPARE_FIELDS[operation]
+    elif operation == "launch":
+        fields = _LAUNCH_FIELDS
+    elif isinstance(operation, str) and operation in READ_FIELDS:
+        fields = READ_FIELDS[operation]
     else:
         raise ValueError("Unsupported operation")
     if request.keys() != fields or type(request["version"]) is not int or request["version"] != _VERSION:
@@ -232,9 +258,15 @@ def _record_stop(folder: Path) -> None:
 
 def serve_request(
     source: int, destination: BinaryIO, *, host_id: str, scratch_root: Path,
-    authorize: Authorization | None = None,
+    authorize: Authorization | None = None, launch_command: Sequence[str] | None = None,
 ) -> int:
     """Return a nonzero status and no response on refusal.
+
+    `launch` needs both an authorizer and an operator-configured `launch_command`. Either one
+    missing refuses it before scratch access. The default CLI enables neither.
+
+    `read_journal` and `read_artifact` are read-only and need only the authorizer (see
+    `attempt_reader`). Their responses are a header frame plus a bounded body, not one frame.
 
     The authorizer returns the trusted spec SHA-256 for the exact attempt ID and fence,
     or None to refuse. The digest comes from independent authorization state. Without an
@@ -259,6 +291,21 @@ def serve_request(
                     return 2
             elif _read_at_most(source, selector, 1, deadline):
                 raise ValueError("Expected exactly one request")
+        if operation in READ_FIELDS:
+            # Read-only and fixed. Refused without an authorizer, so production serves none.
+            return serve_read(request, destination, scratch_root=scratch_root, authorize=authorize)
+        if operation == "launch":
+            digest = _authorized_launch(request, authorize, launch_command)
+            if digest is None or launch_command is None:
+                return 2
+            try:
+                launch_attempt(
+                    scratch_root, launch_command, attempt_id=cast(str, request["attempt_id"]),
+                    fence=cast(str, request["fence"]), spec_sha256=digest,
+                )
+            except (LaunchRefused, OSError, RecursionError, SpecChangedError, UnsafeFileError, ValueError):
+                return 2
+            preparation = {"spec_sha256": digest, "launched": True}
         if preparation is not None:
             result = preparation
         elif operation == "handshake":
@@ -294,13 +341,57 @@ def serve_request(
     return 0
 
 
+def _load_launch_grant(path: Path) -> Authorization:
+    """Read one operator-provisioned grant, separate from all attempt uploads."""
+    if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent:
+        raise ValueError("Grant path must be absolute and free of links")
+    parent = path.parent.stat()
+    if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+        raise ValueError("Grant directory must be private")
+    with open_worker_file(path.parent, path.name) as stream:
+        info = os.fstat(stream.fileno())
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 4096:
+            raise ValueError("Grant file must be private and bounded")
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Grant is too large")
+    grant = json.loads(raw, object_pairs_hook=_unique_fields)
+    if not isinstance(grant, dict) or grant.keys() != {"attempt_id", "fence", "spec_sha256"}:
+        raise ValueError("Invalid launch grant")
+    attempt, fence, digest = (grant[key] for key in ("attempt_id", "fence", "spec_sha256"))
+    if not all(isinstance(value, str) and pattern.fullmatch(value) for value, pattern in
+               ((attempt, _TOKEN), (fence, _TOKEN), (digest, _SHA256))):
+        raise ValueError("Invalid launch grant")
+    return lambda requested, supplied_fence: digest if (requested, supplied_fence) == (attempt, fence) else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog=_AGENT, allow_abbrev=False)
     parser.add_argument("--host-id", required=True)
     parser.add_argument("--scratch-root", type=Path, required=True)
+    parser.add_argument("--launch-grant", type=Path)
+    parser.add_argument("--sft-stage", type=Path)
     config = parser.parse_args()
     if os.environ.get("SSH_ORIGINAL_COMMAND") != _AGENT:
         return 1
+    if (config.launch_grant is None) != (config.sft_stage is None):
+        return 1
+    if config.launch_grant is not None:
+        try:
+            scratch = config.scratch_root.resolve(strict=True)
+            if config.launch_grant.is_relative_to(scratch):
+                return 1
+            stage = config.sft_stage
+            if (not stage.is_absolute() or stage.resolve(strict=True) != stage
+                    or stage.is_relative_to(scratch) or not stage.is_file()):
+                return 1
+            authorize = _load_launch_grant(config.launch_grant)
+        except (OSError, ValueError, RecursionError, UnsafeFileError):
+            return 1
+        return serve_request(
+            sys.stdin.fileno(), sys.stdout.buffer, host_id=config.host_id, scratch_root=config.scratch_root,
+            authorize=authorize, launch_command=(sys.executable, sys.executable, "-P", str(stage)),
+        )
     return serve_request(
         sys.stdin.fileno(), sys.stdout.buffer, host_id=config.host_id, scratch_root=config.scratch_root,
     )

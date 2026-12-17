@@ -48,6 +48,7 @@ _ERRORS = {
     "preflight_not_found": 404, "output_not_found": 404, "artifact_not_found": 404,
     "idempotency_conflict": 409, "attempt_changed": 409, "run_changed": 409,
     "run_not_interrupted": 409,
+    "invalid_request": 422,
     "export_not_ready": 409,
     "training_unavailable": 503,
 }

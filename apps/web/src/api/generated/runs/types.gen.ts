@@ -1357,6 +1357,18 @@ export type JsonValue = {
 } | Array<JsonValue> | string | boolean | number | number | null;
 
 /**
+ * LaunchTarget
+ */
+export type LaunchTarget = {
+    /**
+     * Worker Id
+     *
+     * The ID to send as `worker_id` when submitting a run.
+     */
+    worker_id: string;
+};
+
+/**
  * LogLine
  */
 export type LogLine = {
@@ -2077,6 +2089,12 @@ export type SftJobRequest = {
      */
     kind: 'sft';
     sft: SftRequest;
+    /**
+     * Worker Id
+     *
+     * Optional. One of the worker IDs listed by the training options. The run is reserved for that worker and never starts anywhere else. Leave it out to train on this machine. It is not saved in the request: the ledger saves it as the run's requested worker.
+     */
+    worker_id?: string | null;
 };
 
 /**
@@ -2546,6 +2564,12 @@ export type TrainingOptions = {
      * The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always refuses aren't listed. Empty when training isn't available.
      */
     recipes: Array<ModelRecipe>;
+    /**
+     * Workers
+     *
+     * SSH workers this controller's operator configured as launch targets, sorted by ID. Empty unless the operator enabled the SSH launch preview. A listed worker is configured, not shown to be reachable, and a reserved run waits until the operator grants it.
+     */
+    workers?: Array<LaunchTarget>;
 };
 
 /**

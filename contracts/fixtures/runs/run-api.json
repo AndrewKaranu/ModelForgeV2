@@ -53,7 +53,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "queued",
         "error": null,
@@ -115,7 +116,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "running",
         "error": null,
@@ -181,7 +183,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "running",
         "error": null,
@@ -247,7 +250,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "cancelled",
         "error": {
@@ -317,7 +321,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "interrupted",
         "error": {
@@ -387,7 +392,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "running",
         "error": null,
@@ -453,7 +459,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "queued",
         "error": null,
@@ -515,7 +522,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "interrupted",
         "error": {
@@ -585,7 +593,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "failed",
         "error": {
@@ -655,7 +664,8 @@
             },
             "output_label": "support-assistant-r32",
             "acknowledge_unverified_recipe": true
-          }
+          },
+          "worker_id": null
         },
         "state": "succeeded",
         "error": null,
@@ -1557,11 +1567,13 @@
           "keep_checkpoints": 2
         }
       }
-    ]
+    ],
+    "workers": []
   },
   "training_options_unavailable": {
     "available": false,
-    "recipes": []
+    "recipes": [],
+    "workers": []
   },
   "evaluation_report": {
     "schema_version": 1,
