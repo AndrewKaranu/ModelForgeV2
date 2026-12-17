@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from types import SimpleNamespace
@@ -21,7 +21,7 @@ from test_sft_jobs import TrainingTestCase, publish
 
 from modelforge.api import build_local_app
 from modelforge.eval_scoring import case_from_row
-from modelforge.evaluation_contracts import EvalRequest, ResolvedEvalConfig
+from modelforge.evaluation_contracts import EvalReport, EvalRequest, ResolvedEvalConfig
 from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import CancelRunRequest, RetryRunRequest
@@ -113,6 +113,23 @@ class EvaluationJobTests(TrainingTestCase):
             output = client.get(f"/api/runs/{base.run_id}/attempts/{base.attempt_id}/output").json()
             self.assertNotIn(PRIVATE_OUTPUT, output["text"])
             self.assertEqual(client.get(f"/api/runs/{base.run_id}/checkpoints").json()["checkpoints"], [])
+
+            # Replay historical bytes through the committed artifact and comparison endpoints.
+            for overlap in ({}, {"overlap": None}):
+                with self.subTest(overlap=overlap):
+                    historical = dict(adapted)
+                    del historical["overlap"]
+                    raw = json.dumps({**historical, **overlap}).encode()
+                    with self.assertRaises(ValueError):
+                        EvalReport.model_validate_json(raw)  # New publication stays strict.
+                    ref = self.store.artifacts.put(io.BytesIO(raw))
+                    with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                        db.execute("UPDATE runs SET artifact_json = ? WHERE run_id = ?",
+                                   (ref.model_dump_json(), tuned.run_id))
+                    restored = client.get(f"/api/runs/{tuned.run_id}/artifact").json()
+                    self.assertEqual(restored, {**adapted, "overlap": None})
+                    comparison = client.get(f"/api/evaluations/compare?base={base.run_id}&tuned={tuned.run_id}")
+                    self.assertEqual(comparison.json(), {**counts, "tuned_overlap": None})
 
     def test_a_queued_legacy_evaluation_retries_with_its_original_scorer(self):
         serialize = ResolvedEvalConfig.model_dump_json

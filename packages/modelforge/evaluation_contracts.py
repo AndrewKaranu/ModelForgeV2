@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
+from pydantic import Field, NonNegativeInt, PositiveInt, ValidationInfo, field_validator, model_validator
 
 from .dataset_contracts import ArtifactRef, AssistantMessage, Message, NonBlank, Sha256Digest, ToolDefinition, _Contract
 from .training_contracts import (
@@ -279,8 +279,16 @@ class EvalReport(_Contract):
     runtime: RuntimeFingerprint
     results: Annotated[tuple[EvalCaseResult, ...], Field(min_length=1)]
     metrics: EvalMetrics
-    # Base targets have no training data to check. An adapter report must include the count.
+    # Only committed historical adapters can have an unknown count.
     overlap: NonNegativeInt | None
+
+    @field_validator("overlap")
+    @classmethod
+    def require_new_overlap(cls, value: int | None, info: ValidationInfo) -> int | None:
+        if (value is None and isinstance(info.data.get("model"), EvalAdapterModel)
+                and info.context != "committed_artifact"):
+            raise ValueError("A new adapter report needs an overlap count")
+        return value
 
     @model_validator(mode="after")
     def check_report(self) -> Self:
@@ -310,7 +318,7 @@ class EvalReport(_Contract):
                 != _canonical_sha256(dict(self.protocol.chat_template_kwargs))
             ):
                 raise ValueError("The protocol must match the adapter's saved inference settings")
-            if self.overlap is None or self.overlap > len(self.results):
+            if self.overlap is not None and self.overlap > len(self.results):
                 raise ValueError("An adapter report needs an overlap count bounded by the suite size")
         else:
             target = self.request.target
