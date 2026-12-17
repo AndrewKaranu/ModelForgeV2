@@ -664,22 +664,32 @@ test('training that continues without its controller is shown correctly', { time
   const deploymentPath = `/api/runs/${runId}/deployment-exports`;
   const deployment = page.getByRole('region', { name: 'Deployment exports' });
   const deploymentPosts = [];
+  let ollamaRemoved = false;
   const idle = { state: 'idle' };
-  const name = 'modelforge-0123456789abcdef01234567';
+  const name = 'modelforge-v2-0123456789abcdef01234567';
   await page.route(url => url.pathname === deploymentPath, async route => {
     if (route.request().method() === 'POST') {
       deploymentPosts.push(route.request().postDataJSON());
+      ollamaRemoved = false;
       return route.fulfill({ status: 202, json: { state: 'running' } });
     }
     return route.fulfill({ json: {
       merged: idle, gguf: deploymentPosts.length ? { state: 'ready', download: true } : idle,
-      ollama: deploymentPosts.length ? { state: 'ready', ollama_model: name } : idle,
+      ollama: ollamaRemoved ? { state: 'failed', message: 'This model is no longer registered in local Ollama. Import it again.' }
+        : deploymentPosts.length ? { state: 'ready', ollama_model: name } : idle,
     } });
   });
   await page.reload();
   await deployment.getByRole('button', { name: 'Import into local Ollama' }).click();
   await deployment.getByText(`ollama run ${name}`, { exact: true }).waitFor();
   assert.deepEqual(deploymentPosts, [{ target: 'ollama' }]);
+  ollamaRemoved = true;
+  await deployment.getByRole('button', { name: 'Recheck Ollama' }).click();
+  await deployment.getByRole('alert').getByText('This model is no longer registered', { exact: false }).waitFor();
+  assert.equal(await deployment.getByText(`ollama run ${name}`, { exact: true }).count(), 0);
+  await deployment.getByRole('button', { name: 'Import into local Ollama' }).click();
+  await deployment.getByText(`ollama run ${name}`, { exact: true }).waitFor();
+  assert.deepEqual(deploymentPosts, [{ target: 'ollama' }, { target: 'ollama' }]);
   assert.match(await deployment.getByRole('link', { name: 'Download GGUF' }).getAttribute('href'), /deployment-exports\/gguf$/);
 
   // The worker did write this output, but nothing on these pages requests or saves it.
