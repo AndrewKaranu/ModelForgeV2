@@ -84,8 +84,17 @@ def damage(path):
     save_file(tensors, path, metadata={"format": "pt"})
 
 
+def drift(path):
+    tensors = load_file(path)
+    generator = torch.Generator().manual_seed(139)
+    for name, tensor in tensors.items():
+        if name.endswith(("embed_tokens.weight", "lm_head.weight")):
+            tensors[name] = (torch.randn(tensor.shape, generator=generator) * 16).to(tensor.dtype)
+    save_file(tensors, path, metadata={"format": "pt"})
+
+
 if __name__ == "__main__":
     torch.set_num_threads(1)
     mode, folder, *args = sys.argv[1:]
     assert os.environ.get("HF_HUB_OFFLINE") == "1" and not torch.cuda.is_available()
-    {"make": make, "compare": compare, "damage": damage}[mode](Path(folder), *args)
+    {"make": make, "compare": compare, "damage": damage, "drift": drift}[mode](Path(folder), *args)
