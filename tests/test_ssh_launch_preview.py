@@ -333,6 +333,25 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         ], stdout=io.StringIO()), 0)
         self.assert_succeeded_once(self.finish(training.ledger.get(run["run_id"]), training=training))
 
+    def test_worker_read_receipt_removed_after_claim_refuses_preparation_until_restored(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "read-receipt-required-for-preparation", worker_id=WORKER).json()
+        self.grant(run)
+        self.assertTrue(training.tick())
+        (self.worker_grants / f"{run['attempt_id']}.read.json").unlink()
+        training.tick()
+        self.assertEqual(self.operations, [("authorize_attempt", 0), ("put_spec", 2)])
+        status = training.ledger.get(run["run_id"])
+        self.assertEqual((status.state, status.requested_worker_id, status.worker_active), ("validating", WORKER, False))
+        self.assertFalse((self.scratch / "attempts").exists())
+        request = self.requests / f"{run['attempt_id']}.json"
+        self.assertEqual(main([
+            "worker", "grant-install", "--request", str(request), "--worker-id", WORKER,
+            "--worker-grant-dir", str(self.worker_grants), "--worker-scratch", str(self.scratch),
+        ], stdout=io.StringIO()), 0)
+        self.assert_succeeded_once(self.finish(training.ledger.get(run["run_id"]), training=training))
+
     def test_revoking_start_on_both_hosts_keeps_fenced_cancel_and_release_available(self):
         app, client = self.app()
         training = app.state.training

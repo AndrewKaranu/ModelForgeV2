@@ -276,6 +276,19 @@ def serve_request(
     or None to refuse. The digest comes from independent authorization state. Without an
     authorizer, preparation is refused before payload reads or scratch access.
     """
+    reader = authorize_read if authorize_read is not None else authorize
+
+    def may_write(attempt_id: str, fence: str) -> str | None:
+        # Collectability is part of readiness. Recheck both exact receipts before every write,
+        # not just when the controller first claims. Stop/probe still need only their fence.
+        if authorize is None or reader is None:
+            return None
+        try:
+            digest = authorize(attempt_id, fence)
+            return digest if digest is not None and (reader is authorize or reader(attempt_id, fence) == digest) else None
+        except Exception:
+            return None
+
     try:
         if not _TOKEN.fullmatch(host_id):
             raise ValueError("Invalid configured agent ID")
@@ -289,30 +302,22 @@ def serve_request(
             if operation in _PREPARE_FIELDS:
                 preparation = _receive_preparation(
                     source, selector, request=request, scratch_root=scratch_root, started=started,
-                    authorize=authorize,
+                    authorize=may_write,
                 )
                 if preparation is None:
                     return 2
             elif _read_at_most(source, selector, 1, deadline):
                 raise ValueError("Expected exactly one request")
-        reader = authorize_read if authorize_read is not None else authorize
         if operation in READ_FIELDS:
             return serve_read(request, destination, scratch_root=scratch_root, authorize=reader)
         if operation == "authorize_attempt":
-            digest = _authorized_launch(request, authorize, launch_command) if permit_readiness else None
-            if digest is not None and reader is not None:
-                try:
-                    readable = reader(cast(str, request["attempt_id"]), cast(str, request["fence"])) == digest
-                except Exception:
-                    readable = False
-            else:
-                readable = False
-            result = request | {"authorized": readable}
+            digest = _authorized_launch(request, may_write, launch_command) if permit_readiness else None
+            result = request | {"authorized": digest is not None}
             destination.write(_encode(result))
             destination.flush()
             return 0
         if operation == "launch":
-            digest = _authorized_launch(request, authorize, launch_command)
+            digest = _authorized_launch(request, may_write, launch_command)
             if digest is None or launch_command is None:
                 return 2
             try:
