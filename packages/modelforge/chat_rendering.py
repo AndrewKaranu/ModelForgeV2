@@ -188,16 +188,15 @@ def _check_assistant_history(
         if not isinstance(message, AssistantMessage):
             continue
 
-        def shows_change(**fields: Any) -> bool:
+        def changed_prompt(**fields: Any) -> str:
             changed = (*history[:index], message.model_copy(update=fields), *history[index + 1:])
             try:
-                updated = render_chat(tokenizer, recipe, changed, tools, add_generation_prompt=True)
+                return render_chat(tokenizer, recipe, changed, tools, add_generation_prompt=True)
             except RenderError:
-                return False  # Failure is not evidence that historical content is preserved.
-            return marker in updated
+                return ""  # Failure is not evidence that historical content is preserved.
 
         text = (message.content or "").strip()
-        if text and (not _includes(prompt, text) or not shows_change(content=marker)):
+        if text and (not _includes(prompt, text) or marker not in changed_prompt(content=marker)):
             raise RenderError(
                 "content_not_rendered", f"The inference prompt leaves out text from earlier message {index + 1}.",
             )
@@ -205,10 +204,15 @@ def _check_assistant_history(
             calls = message.tool_calls
             # Keep call IDs and position so linked results and ordinary renderer semantics are preserved.
             changed_name = call.model_copy(update={"name": marker})
-            changed_args = call.model_copy(update={"arguments": {**call.arguments, marker: marker}})
-            if (not _includes(prompt, call.name)
-                    or not shows_change(tool_calls=(*calls[:number], changed_name, *calls[number + 1:]))
-                    or (call.arguments and not shows_change(tool_calls=(*calls[:number], changed_args, *calls[number + 1:])))):
+            names = changed_prompt(tool_calls=(*calls[:number], changed_name, *calls[number + 1:]))
+            # Change existing fields, rather than adding one: a template that drops a real
+            # argument but renders unknown keys must not appear faithful.
+            probes = {key: f"{marker}{offset}_end" for offset, key in enumerate(call.arguments)}
+            args = ""
+            if probes:
+                changed_args = call.model_copy(update={"arguments": probes})
+                args = changed_prompt(tool_calls=(*calls[:number], changed_args, *calls[number + 1:]))
+            if not _includes(prompt, call.name) or marker not in names or any(tag not in args for tag in probes.values()):
                 raise RenderError(
                     "content_not_rendered", f"The inference prompt leaves out a tool call from earlier message {index + 1}.",
                 )
