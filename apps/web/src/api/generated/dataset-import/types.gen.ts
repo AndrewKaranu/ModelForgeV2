@@ -490,6 +490,24 @@ export type JsonValue = {
 } | Array<JsonValue> | string | boolean | number | number | null;
 
 /**
+ * KaggleSourceRequest
+ */
+export type KaggleSourceRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path: string;
+    /**
+     * Version
+     */
+    version: number;
+};
+
+/**
  * PreparedRemoteSource
  */
 export type PreparedRemoteSource = {
@@ -1195,6 +1213,55 @@ export type InspectDatasetFileResponses = {
 };
 
 export type InspectDatasetFileResponse = InspectDatasetFileResponses[keyof InspectDatasetFileResponses];
+
+export type PrepareKaggleDatasetSourceData = {
+    body: KaggleSourceRequest;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/kaggle';
+};
+
+export type PrepareKaggleDatasetSourceErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PrepareKaggleDatasetSourceError = PrepareKaggleDatasetSourceErrors[keyof PrepareKaggleDatasetSourceErrors];
+
+export type PrepareKaggleDatasetSourceResponses = {
+    /**
+     * Successful Response
+     */
+    201: PreparedRemoteSource;
+};
+
+export type PrepareKaggleDatasetSourceResponse = PrepareKaggleDatasetSourceResponses[keyof PrepareKaggleDatasetSourceResponses];
 
 export type ValidateRemoteDatasetSourceData = {
     body: ValidateRemoteSource;

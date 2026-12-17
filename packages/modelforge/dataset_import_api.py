@@ -82,6 +82,12 @@ HuggingFaceImportRequest = Annotated[
 ]
 
 
+class KaggleSourceRequest(_ApiModel):
+    dataset_id: Annotated[str, Field(min_length=1, max_length=256)]
+    version: Annotated[int, Field(ge=1, le=2_147_483_647)]
+    file_path: Annotated[str, Field(min_length=1, max_length=512)]
+
+
 class PreparedRemoteSource(_ApiModel):
     source_id: NonBlank
     filename: NonBlank
@@ -443,6 +449,19 @@ async def prepare_hugging_face_import(request: HuggingFaceImportRequest, service
     from .hugging_face_datasets import download_source
 
     filename, payload, provenance = await run_in_threadpool(download_source, request)
+    return await service.prepare_remote_source(filename, payload, provenance)
+
+
+@dataset_import_router.post(
+    "/imports/kaggle", status_code=201, responses=_errors(403, 404, 413, 422, 429, 502, 503),
+    operation_id="prepareKaggleDatasetSource",
+)
+async def prepare_kaggle_import(request: KaggleSourceRequest, service: Service) -> PreparedRemoteSource:
+    from .kaggle_source import download_source
+
+    filename, payload, provenance = await run_in_threadpool(
+        download_source, request.dataset_id, request.version, request.file_path,
+    )
     return await service.prepare_remote_source(filename, payload, provenance)
 
 
