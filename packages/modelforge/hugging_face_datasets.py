@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+from math import isfinite
 from contextlib import contextmanager
 from threading import BoundedSemaphore
 from time import monotonic
@@ -121,6 +122,8 @@ def _get(url: str, hosts: frozenset[str], limit: int, deadline: float) -> tuple[
                 if monotonic() >= deadline:
                     raise _provider_error("Hugging Face took too long to respond. Try again.")
                 chunk = response.read1(min(64 * 1024, limit + 1 - len(body)))
+                if monotonic() >= deadline:
+                    raise _provider_error("Hugging Face took too long to respond. Try again.")
                 if not chunk:
                     break
                 body.extend(chunk)
@@ -155,9 +158,19 @@ def _reject_number(_: str) -> None:
     raise ValueError("Non-finite JSON number")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not isfinite(value):
+        raise ValueError("Non-finite JSON number")
+    return value
+
+
 def _object(body: bytes) -> dict:
     try:
-        result = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_object, parse_constant=_reject_number)
+        result = json.loads(
+            body.decode("utf-8"), object_pairs_hook=_strict_object,
+            parse_constant=_reject_number, parse_float=_finite_float,
+        )
         if not isinstance(result, dict):
             raise ValueError
         return result
@@ -221,7 +234,17 @@ def _sample(
             "provider_revision_mismatch",
             "The Dataset Viewer has not verified this commit. Wait for the viewer to update or choose an original file.",
         )
-    rows = _object(body).get("rows")
+    content = _object(body)
+    # The Viewer schema requires a boolean. Missing or malformed metadata must not be
+    # interpreted as a complete split, even if the returned row indexes look right.
+    partial = content.get("partial")
+    if type(partial) is not bool:
+        raise _provider_error("The Dataset Viewer did not confirm whether the split is complete. Import an original file instead.")
+    if partial:
+        raise DatasetImportError(
+            "invalid_request", "The Dataset Viewer could not sample the full split. Import an original file instead.",
+        )
+    rows = content.get("rows")
     if not isinstance(rows, list) or len(rows) > request.length:
         raise _provider_error("The Dataset Viewer returned an invalid row range.")
     if not rows:

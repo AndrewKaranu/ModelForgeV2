@@ -36,7 +36,7 @@ def body(value):
 
 class HuggingFaceProviderTests(TestCase):
     def test_public_metadata_and_pinned_sample_range(self):
-        with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body(INFO), None), (body({"rows": ROWS}), SHA)]) as get:
+        with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body(INFO), None), (body({"rows": ROWS, "partial": False}), SHA)]) as get:
             self.assertEqual(hf.dataset_info(HuggingFaceDatasetRequest(dataset_id=ID)).files, ("data/dolly.jsonl",))
             filename, data, source = hf.download_source(HuggingFaceSampleRequest(**REQUEST))
         self.assertEqual(filename, "hugging-face-sample.jsonl")
@@ -58,10 +58,38 @@ class HuggingFaceProviderTests(TestCase):
         ]
         for revision, rows, code in tests:
             with self.subTest(revision=revision, code=code):
-                with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": rows}), revision)]):
+                with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": rows, "partial": False}), revision)]):
                     with self.assertRaises(DatasetImportError) as caught:
                         hf.download_source(HuggingFaceSampleRequest(**REQUEST))
                 self.assertEqual(caught.exception.body.code, code)
+
+    def test_incomplete_or_unverified_viewer_split_cannot_be_staged(self):
+        for metadata, code in (
+            ({"partial": True}, "invalid_request"),
+            ({}, "provider_unavailable"),
+            ({"partial": None}, "provider_unavailable"),
+            ({"partial": 0}, "provider_unavailable"),
+            ({"partial": "false"}, "provider_unavailable"),
+        ):
+            with self.subTest(metadata=metadata):
+                with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body(dict(metadata, rows=ROWS)), SHA)]):
+                    with self.assertRaisesRegex(DatasetImportError, "Import an original file instead") as caught:
+                        hf.download_source(HuggingFaceSampleRequest(**REQUEST))
+                self.assertEqual(caught.exception.body.code, code)
+
+    def test_exact_file_beyond_display_cap_is_still_pinned_and_must_be_listed(self):
+        names = [f"data/{index:03}.jsonl" for index in range(201)]
+        metadata = dict(INFO, siblings=[{"rfilename": name} for name in names])
+        source_request = HuggingFaceFileRequest(mode="file", dataset_id=ID, revision=SHA, file_path=names[-1])
+        with patch.object(hf, "_get", side_effect=[
+            (body(metadata), None), (body(metadata), None), (b'{}\n', None),
+        ]) as get:
+            info = hf.dataset_info(HuggingFaceDatasetRequest(dataset_id=ID, revision=SHA))
+            self.assertTrue(info.files_truncated)
+            self.assertEqual(info.files, tuple(names[:200]))
+            _, _, source = hf.download_source(source_request)
+        self.assertEqual(source.file_path, names[-1])
+        self.assertTrue(get.call_args.args[0].endswith(f"/resolve/{SHA}/{names[-1]}"))
 
     def test_pinned_original_file_only_and_no_access_to_gated_data(self):
         request = dict(mode="file", dataset_id=ID, revision=SHA, file_path="data/dolly.jsonl")
@@ -124,6 +152,68 @@ class HuggingFaceProviderTests(TestCase):
             self.assertEqual(blocked.open.call_count, 1)
 
 
+    def test_transport_rejects_bad_encoding_length_and_expired_deadline(self):
+        url = "https://huggingface.co/api/datasets/org/dolly"
+        hosts = frozenset({"huggingface.co"})
+        class Response(io.BytesIO):
+            status = 200
+
+        for headers, message in (
+            ({"Content-Encoding": "gzip"}, "unsupported response"),
+            ({"Content-Length": "4"}, "incomplete"),
+        ):
+            response = Response(b"123")
+            response.headers = headers
+            opener = Mock()
+            opener.open.return_value = response
+            with self.subTest(headers=headers), patch.object(hf, "build_opener", return_value=opener):
+                with self.assertRaisesRegex(DatasetImportError, message):
+                    hf._get(url, hosts, 16, time.monotonic() + 5)
+                self.assertTrue(response.closed)
+
+        opener = Mock()
+        opener.open.side_effect = TimeoutError("private diagnostic")
+        with patch.object(hf, "build_opener", return_value=opener), patch.object(hf, "monotonic", return_value=5):
+            with self.assertRaisesRegex(DatasetImportError, "took too long"):
+                hf._get(url, hosts, 16, 5)
+            opener.open.assert_not_called()
+            with self.assertRaisesRegex(DatasetImportError, "Could not connect"):
+                hf._get(url, hosts, 16, 6)
+            self.assertEqual(opener.open.call_args.kwargs["timeout"], 1)
+
+        response = Response(b"123")
+        response.headers = {}
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(hf, "build_opener", return_value=opener), patch.object(hf, "monotonic", side_effect=(1, 2, 6)):
+            with self.assertRaisesRegex(DatasetImportError, "took too long"):
+                hf._get(url, hosts, 16, 5)
+            self.assertTrue(response.closed)
+
+    def test_every_redirect_and_nonredirect_http_error_closes_its_unread_body(self):
+        url = "https://huggingface.co/api/datasets/org/dolly"
+        hosts = frozenset({"huggingface.co"})
+        opener = Mock()
+        streams = [io.BytesIO(b"unread redirect") for _ in range(4)]
+        opener.open.side_effect = [HTTPError(url, 302, "", {"Location": "/next"}, stream) for stream in streams]
+        with patch.object(hf, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(DatasetImportError, "unsupported download location"):
+                hf._get(url, hosts, 16, time.monotonic() + 5)
+            self.assertEqual(opener.open.call_count, 4)
+            self.assertTrue(all(stream.closed for stream in streams))
+            response = io.BytesIO(b"unread upstream error")
+            opener.open.side_effect = HTTPError(url, 503, "", {}, response)
+            with self.assertRaisesRegex(DatasetImportError, "could not return this data"):
+                hf._get(url, hosts, 16, time.monotonic() + 5)
+            self.assertTrue(response.closed)
+
+    def test_metadata_and_row_json_refuse_duplicate_and_nonfinite_values(self):
+        for raw in (b'{"a":1,"a":2}', b'{"nested":{"a":1,"a":2}}', b'{"a":NaN}',
+                    b'{"a":Infinity}', b'{"a":-Infinity}', b'{"a":1e400}'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(DatasetImportError, "unreadable"):
+                hf._object(raw)
+        self.assertEqual(hf._object(b'{"a":1.5e2}'), {"a": 150.0})
+
 
 class HuggingFaceImportApiTests(TestCase):
     def setUp(self):
@@ -131,8 +221,21 @@ class HuggingFaceImportApiTests(TestCase):
             "MODELFORGE_DATA_DIR": self.enterContext(TemporaryDirectory()), "MODELFORGE_WEB_DIST": "",
         }))
 
+    def test_pinned_single_column_file_uses_the_original_filename_for_inspection(self):
+        file_path = "data/transcripts.csv"
+        metadata = dict(INFO, siblings=[{"rfilename": file_path}])
+        csv_data = b'conversations\n"[{""role"":""user"",""content"":""Q""},{""role"":""assistant"",""content"":""A""}]"\n'
+        request = dict(mode="file", dataset_id=ID, revision=SHA, file_path=file_path)
+        with patch.object(hf, "_get", side_effect=[(body(metadata), None), (csv_data, None)]):
+            with TestClient(local_app()) as client:
+                response = client.post(ROOT + "/hugging-face", json=request)
+        self.assertEqual(response.status_code, 201, response.text)
+        stage = response.json()
+        self.assertEqual(stage["inspection"], {"container": "csv", "columns": ["conversations"]})
+        self.assertEqual(stage["provenance"]["file_path"], file_path)
+
     def test_full_import_with_restarts_and_rejected_row_review(self):
-        with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": ROWS}), SHA)]):
+        with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": ROWS, "partial": False}), SHA)]):
             with TestClient(local_app()) as client:
                 resp = client.post(ROOT + "/hugging-face", json=REQUEST)
                 self.assertEqual(resp.status_code, 201, resp.text)
@@ -176,6 +279,55 @@ class HuggingFaceImportApiTests(TestCase):
             self.assertEqual({k: v for k, v in source["mapping"].items() if v}, mapping)
             with client.app.state.dataset_imports.store.artifacts.open(ArtifactRef.model_validate(source["artifact"])) as data:
                 self.assertEqual([json.loads(row) for row in data], [item["row"] for item in ROWS])
+
+    def test_splitting_a_schema_four_saved_import_preserves_pinned_provenance(self):
+        rows = [
+            {"row_idx": 12 + index,
+             "row": {"instruction": f"Question {index}", "response": f"Answer {index}"},
+             "truncated_cells": []}
+            for index in range(100)
+        ]
+        api = ROOT + "/hugging-face"
+        with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": rows, "partial": False}), SHA)]):
+            with TestClient(local_app()) as client:
+                response = client.post(api, json={**REQUEST, "length": 100})
+                self.assertEqual(response.status_code, 201, response.text)
+                staged = response.json()
+                validated = client.post(f"{ROOT}/remote/{staged['source_id']}/validate", json={
+                    "mapping": {"container": "jsonl", "prompt": "instruction", "response": "response"},
+                })
+                self.assertEqual(validated.status_code, 202, validated.text)
+                imported = f"{ROOT}/{validated.json()['import_id']}"
+                for _ in range(100):
+                    if (status := client.get(imported).json())["state"] != "validating":
+                        break
+                    time.sleep(0.03)
+                self.assertEqual(status["state"], "ready", status)
+                saved = client.post(imported + "/publish", json={"name": "Pinned"},
+                                    headers={"Idempotency-Key": "hf-original"})
+                self.assertEqual(saved.status_code, 201, saved.text)
+                manifest = saved.json()
+                self.assertEqual(manifest["schema_version"], 4)
+                version = f"/api/datasets/{manifest['dataset_id']}/versions/{manifest['version_id']}"
+                settings = {"seed": 7, "balance_test_kinds": True}
+                preview = client.post(version + "/splits/preview", json=settings)
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertIsNotNone(preview.json()["plan_sha256"])
+                publication = client.post(
+                    version + "/splits",
+                    json={**settings, "plan_sha256": preview.json()["plan_sha256"]},
+                    headers={"Idempotency-Key": "hf-split"},
+                )
+                self.assertEqual(publication.status_code, 201, publication.text)
+                for role, count in (("train", 80), ("validation", 10), ("test", 10)):
+                    with self.subTest(role=role):
+                        entry = publication.json()[role]
+                        derived = client.get(f"/api/datasets/{entry['dataset_id']}/versions/{entry['version_id']}").json()
+                        self.assertEqual(derived["schema_version"], 4)
+                        self.assertEqual(derived["sources"], manifest["sources"])
+                        self.assertEqual(derived["sources"][0]["provenance"], staged["provenance"])
+                        self.assertEqual(derived["derivation"]["role"], role)
+                        self.assertEqual(derived["validation"]["accepted_rows"], count)
 
     def test_request_never_accepts_a_url_token_or_unbounded_range(self):
         with TestClient(local_app()) as client, patch.object(hf, "_get") as get:
