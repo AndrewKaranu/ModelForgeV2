@@ -1360,3 +1360,32 @@ test('a training run retries from the exact checkpoint chosen, and its output st
   assert(!page.url().includes(privateText) && page.url().startsWith(origin));
   assert.deepEqual(errors, []);
 });
+
+test('first-run guide is keyboard reachable and explains the CPU-only workbench without starting work', { timeout: 60000 }, async t => {
+  const { open, errors } = await start(t);
+  const page = await open();
+  await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), new URL(request.url()).pathname]));
+  const navigation = page.getByRole('navigation', { name: 'Workbench' });
+  const firstRun = navigation.getByRole('link', { name: 'First run', exact: true });
+  await firstRun.focus();
+  await page.keyboard.press('Enter');
+  const main = page.getByRole('main');
+  const heading = main.getByRole('heading', { name: 'First run', exact: true });
+  await heading.waitFor();
+  await until(() => heading.evaluate(element => element === document.activeElement), 'focus on the first-run heading');
+  assert.equal(await firstRun.getAttribute('aria-current'), 'page');
+  assert.equal(await navigation.getByRole('link', { name: 'Datasets', exact: true }).getAttribute('aria-current'), null);
+  await main.getByText('Start the local controller', { exact: true }).click();
+  await main.getByText(/modelforge check/).waitFor();
+  await main.getByText(/A connected controller, a detected GPU/).waitFor();
+  assert(requests.every(([method, path]) => method === 'GET' && path === '/api/health'));
+  await main.getByRole('link', { name: 'Open dataset import' }).click();
+  await main.getByRole('heading', { name: 'Import dataset', exact: true }).waitFor();
+  await firstRun.click();
+  await main.getByRole('link', { name: 'Open Start a run' }).click();
+  await main.getByRole('heading', { name: 'Training isn’t available', exact: true }).waitFor();
+  assert(requests.every(([method]) => method === 'GET'));
+  assert.deepEqual(errors, []);
+});
