@@ -281,9 +281,14 @@ base and adapter in a separate process and checks non-empty generation with
 finite logits. It takes the same worker GPU lock as other runs. A passing
 recipe means that workflow ran on this machine with that GPU and runtime; it
 does not establish model quality, arbitrary dataset support, or the maximum
-usable context in GPU memory. A runtime lock change or machine move makes
-the recipe untested, and worker preflight also rejects changes to the
-measured runtime or GPU. Re-run `recipe verify` after such a change.
+usable context in GPU memory. A runtime lock or trainer-source change, machine move,
+or a changed or unreadable NVIDIA inventory, driver, or device selection removes
+the verified badge. Existing records without GPU inventory evidence need one new
+smoke test. Starting a retest clears its old result, even if the new test fails.
+A new evaluation of an existing local adapter can use current verified evidence
+when its recipe behavior still matches; the saved adapter and its training
+lineage do not change. A previously queued run with stale evidence must be
+resubmitted after the smoke test.
 
 Import currently covers native causal-language-model architectures with a
 known LoRA target, a fast tokenizer, and standard safetensors weights.

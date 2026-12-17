@@ -51,8 +51,8 @@ def machine_sha256() -> str:
     raise RuntimeError("This machine does not have a readable system ID.")
 
 
-def worker_sha256(runtime: RuntimeFingerprint) -> str:
-    return _canonical_sha256({"machine": machine_sha256(), "runtime": runtime.model_dump(mode="json")})
+def worker_sha256(runtime: RuntimeFingerprint, *, machine: str | None = None) -> str:
+    return _canonical_sha256({"machine": machine or machine_sha256(), "runtime": runtime.model_dump(mode="json")})
 _COMPILE_SECONDS = 60
 
 
