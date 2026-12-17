@@ -221,6 +221,19 @@ class HuggingFaceImportApiTests(TestCase):
             "MODELFORGE_DATA_DIR": self.enterContext(TemporaryDirectory()), "MODELFORGE_WEB_DIST": "",
         }))
 
+    def test_pinned_single_column_file_uses_the_original_filename_for_inspection(self):
+        file_path = "data/transcripts.csv"
+        metadata = dict(INFO, siblings=[{"rfilename": file_path}])
+        csv_data = b'conversations\n"[{""role"":""user"",""content"":""Q""},{""role"":""assistant"",""content"":""A""}]"\n'
+        request = dict(mode="file", dataset_id=ID, revision=SHA, file_path=file_path)
+        with patch.object(hf, "_get", side_effect=[(body(metadata), None), (csv_data, None)]):
+            with TestClient(local_app()) as client:
+                response = client.post(ROOT + "/hugging-face", json=request)
+        self.assertEqual(response.status_code, 201, response.text)
+        stage = response.json()
+        self.assertEqual(stage["inspection"], {"container": "csv", "columns": ["conversations"]})
+        self.assertEqual(stage["provenance"]["file_path"], file_path)
+
     def test_full_import_with_restarts_and_rejected_row_review(self):
         with patch.object(hf, "_get", side_effect=[(body(INFO), None), (body({"rows": ROWS, "partial": False}), SHA)]):
             with TestClient(local_app()) as client:
