@@ -18,7 +18,7 @@ from modelforge.local_recipe_api import BrowserLocalRecipes
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.local_recipes import (
     LocalRecipeError, LocalRecipeRecord, _draft, _gpu_inventory_sha256, _read, _save, _smoke, _smoke_rows, _tool_row,
-    load_recipe_catalog, runtime_id, verify_recipe,
+    add_recipe, load_recipe_catalog, runtime_id, verify_recipe,
 )
 from modelforge.sft_jobs import TrainingSetup, load_training_setup
 from modelforge.sft_preflight import prepare_split
@@ -71,7 +71,8 @@ class FallbackTests(TestCase):
         self.assertEqual(result.issues[0].row.reason, "content_not_rendered")
 
     def test_history_must_keep_tool_calls_as_well_as_their_results(self):
-        row = make_row(user("lookup"), assistant(None, CALL), tool("Got 7"), assistant("Done"), tools=[TOOL])
+        lookup = {**CALL, "arguments": {"id": 7, "city": "Montréal"}}
+        row = make_row(user("lookup"), assistant(None, lookup), tool("Got 7"), assistant("Done"), tools=[TOOL])
 
         def history(messages, tools, args, *, omit):
             messages = [dict(m) for m in messages]
@@ -79,9 +80,12 @@ class FallbackTests(TestCase):
                 earlier = messages[1]
                 if omit == "call":
                     earlier.pop("tool_calls")
-                elif omit == "arguments":
+                elif omit in ("arguments", "one_argument"):
                     earlier["tool_calls"] = [
-                        {**c, "function": {**c["function"], "arguments": {}}} for c in earlier["tool_calls"]
+                        {**c, "function": {**c["function"], "arguments": {
+                            k: v for k, v in c["function"]["arguments"].items()
+                            if omit == "one_argument" and k != "city"
+                        }}} for c in earlier["tool_calls"]
                     ]
                 earlier["content"] = "Earlier:"
             return faithful(messages, tools, args)
@@ -90,7 +94,7 @@ class FallbackTests(TestCase):
         kept = prepare_split(faithful_history, RECIPE, 1024, "train", [row])
         self.assertEqual(kept.issues, ())
         self.assertEqual(len(kept.rows), 2)
-        for omit in ("call", "arguments"):
+        for omit in ("call", "arguments", "one_argument"):
             with self.subTest(omit=omit):
                 found = prepare_split(StandInTokenizer(lambda *args: history(*args, omit=omit)), RECIPE, 1024, "train", [row])
                 self.assertEqual(found.rows, ())
@@ -195,6 +199,12 @@ class CatalogTests(TestCase):
             changed.return_value = "different"
             self.assertEqual(status(), "unverified")
             changed.return_value = previous
+        with (patch("modelforge.local_recipes._metadata", return_value=("a" * 40, self.temp)),
+              patch("modelforge.local_recipes._draft", return_value=candidate)):
+            self.inventory.return_value = "other-gpu"
+            self.assertEqual(add_recipe("owner/model", self.runtime, self.data).status, "unverified")
+            self.inventory.return_value = "d" * 64
+            self.assertEqual(add_recipe("owner/model", self.runtime, self.data).status, "verified")
         self.machine.side_effect = RuntimeError("Machine ID unavailable")
         self.assertEqual(status(), "unverified")
         self.machine.side_effect = None
