@@ -150,7 +150,7 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
   assert.deepEqual(errors, []);
 });
 
-test('map a header-only hint, override it, reject missing answers, save and reopen the mapping', { timeout: 35000 }, async t => {
+test('keep failed inspection actionable, then map an extensionless CSV and save and reopen the mapping', { timeout: 35000 }, async t => {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const data = await mkdtemp(join(tmpdir(), 'modelforge-mapping-'));
@@ -168,9 +168,27 @@ test('map a header-only hint, override it, reject missing answers, save and reop
   await page.goto(origin + '/#/data/import');
   const picker = page.locator('input[type=file]');
   const validate = page.getByRole('button', { name: 'Validate file' });
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/datasets/imports')) {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await picker.setInputFiles({ name: 'headers.csv', mimeType: 'text/csv', buffer: Buffer.from('question,answer\n') });
+  await page.getByRole('alert').getByText(/column headers but no data rows/).waitFor();
+  assert(await validate.isDisabled());
+  assert.deepEqual(posts, ['/api/datasets/imports/inspect']);
+
+  // A transient inspection failure can retry the same selected bytes, without starting validation.
+  await page.route('**/api/datasets/imports/inspect', route => route.abort(), { times: 1 });
   await picker.setInputFiles({ name: 'no-extension', mimeType: 'text/plain',
     buffer: Buffer.from('ask,response,context,category\nQuestion,Answer,Info,Other\nMissing,,Info,Other') });
+  await page.getByText('no-extension', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Retry inspection' }).waitFor();
+  assert(await validate.isDisabled());
+  await page.getByRole('button', { name: 'Retry inspection' }).click();
   await page.getByText('Map columns · CSV').waitFor();
+  assert.deepEqual(posts, Array(3).fill('/api/datasets/imports/inspect'));
   assert(await validate.isDisabled());
   await page.getByLabel('User prompt').selectOption('ask');
   assert.equal(await page.getByLabel('Assistant response').inputValue(), 'response');

@@ -93,7 +93,7 @@ export function ImportDataset({ client }: { client: Client }) {
   }
 
   async function validate() {
-    if (!file || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping)))) return;
+    if (!file || !inspection || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping)))) return;
     const resumeId = pendingImportId;
     if (resumeId) setFileError('');
     else if (resetReview()) return;
@@ -254,7 +254,7 @@ export function ImportDataset({ client }: { client: Client }) {
           <div className="source-controls">
             <div className="selected-file"><strong>Selected file</strong><span>{file.name}</span></div>
             {(!inspection || inspection.container === 'jsonl') ? <label className="field">Input format
-              <select value={format} disabled={saving || inspecting} onChange={event => {
+              <select value={format} disabled={saving || inspecting || !inspection} onChange={event => {
                 resetReview();
                 setFormat(event.target.value as FormatHint | 'mapped');
               }}>
@@ -264,7 +264,7 @@ export function ImportDataset({ client }: { client: Client }) {
                   <option value="alpaca_jsonl">Alpaca JSONL</option>
               </select>
             </label> : <span className="support-text">Review the mapping below.</span>}
-            <button className="button button-primary" disabled={inspecting || validating || saving || (format === 'mapped' && (!mapping || !!mappingError(mapping)))} onClick={() => void validate()}>
+            <button className="button button-primary" disabled={!inspection || inspecting || validating || saving || (format === 'mapped' && (!mapping || !!mappingError(mapping)))} onClick={() => void validate()}>
               {validating ? 'Validating…' : pendingImportId ? 'Retry status' : 'Validate file'}
             </button>
           </div>
@@ -278,6 +278,9 @@ export function ImportDataset({ client }: { client: Client }) {
         )}
         {validating && <p className="list-status" role="status">Checking the file. Counts will appear when validation finishes.</p>}
         {fileError && <p className="error-banner" role="alert">{fileError}</p>}
+        {file && !inspection && !inspecting && fileError && (
+          <button className="button button-secondary" disabled={saving} onClick={() => void choose(file)}>Retry inspection</button>
+        )}
       </section>
 
       {review && counts && (
