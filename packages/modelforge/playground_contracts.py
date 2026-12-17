@@ -10,6 +10,7 @@ from .training_contracts import ResolvedSftConfig, RuntimeFingerprint
 
 PLAYGROUND_TIMEOUT = 180
 PLAYGROUND_INPUT_BYTES = 64 * 1024
+PLAYGROUND_SPEC_BYTES = 512 * 1024
 PLAYGROUND_REPLY_BYTES = 512 * 1024
 
 
@@ -39,4 +40,5 @@ class PlaygroundFailure(_Contract):
     code: Literal[
         "unavailable", "gpu_busy", "adapter_unavailable", "invalid_prompt",
         "runtime_mismatch", "base_unavailable", "prompt_too_long", "no_reply", "generation_failed", "timed_out",
+        "recipe_unavailable", "prompt_not_renderable", "configuration_too_large", "cancelled",
     ]

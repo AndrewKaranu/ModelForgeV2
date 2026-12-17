@@ -1,19 +1,25 @@
 """Exercise the prompt API and same-input generation without a GPU."""
 
+import asyncio
 import io
 import os
+import signal
+import subprocess
+from contextlib import nullcontext
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from types import SimpleNamespace
-from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import ANY, Mock, patch
 
 from local_client import TestClient
+from starlette.requests import Request
 
 from modelforge.api import create_app
-from modelforge.playground_api import PromptPlayground
+from modelforge.greedy_decode import DecodeError, decode_greedy
+from modelforge.playground_api import PromptPlayground, _run_process, compare_prompt
 from modelforge.playground_contracts import PLAYGROUND_INPUT_BYTES, PlaygroundFailure, PlaygroundPrompt, PlaygroundReply
-from modelforge.playground_worker import compare
+from modelforge.playground_worker import PlaygroundRefused, compare
 from modelforge.sft_jobs import SftCoordinator
 from modelforge.training_contracts import RuntimeFingerprint
 
@@ -47,7 +53,7 @@ class PlaygroundRouteTests(TestCase):
             self.assertEqual((response.status_code, response.json()["code"]), (409, "base_unavailable"))
             self.assertEqual(response.headers["cache-control"], "no-store")
             self.assertNotIn("Private prompt", response.text)
-            service.compare.assert_called_once_with("adapter-1", PlaygroundPrompt(prompt="Private prompt", max_new_tokens=64))
+            service.compare.assert_called_once_with("adapter-1", PlaygroundPrompt(prompt="Private prompt", max_new_tokens=64), stopped=ANY)
 
     def test_not_available_without_a_matching_runtime(self):
         with TestClient(create_app()) as client:
@@ -77,10 +83,14 @@ class PlaygroundServiceTests(TestCase):
         prompt = PlaygroundPrompt(prompt="Hello")
         with gate:
             self.assertEqual(service.compare("r", prompt).code, "gpu_busy")
-        ledger.training_attempts.return_value = ("live",)
+        ledger.training_attempts.return_value = (SimpleNamespace(worker_id="local"),)
         self.assertEqual(service.compare("r", prompt).code, "gpu_busy")
         ledger.get.assert_not_called()
         self.assertFalse(gate.locked())
+        ledger.training_attempts.return_value = (SimpleNamespace(worker_id="ssh-test"),)
+        with patch.object(service, "_compare", return_value=PlaygroundFailure(code="adapter_unavailable")) as offloaded:
+            self.assertEqual(service.compare("r", prompt).code, "adapter_unavailable")
+        offloaded.assert_called_once()
 
     def test_worker_receives_verified_adapter_and_no_explicit_online_credentials(self):
         ledger, gate = Mock(), Lock()
@@ -140,7 +150,7 @@ class PlaygroundWorkerTests(TestCase):
         inputs = Mock()
         inputs.__getitem__ = Mock(return_value=SimpleNamespace(shape=(1, 12)))
         base = Mock(max_seq_length=100)
-        tuned = Mock()
+        tuned = Mock(max_seq_length=100)
         tokenizer = Mock(return_value=inputs)
         helpers = SimpleNamespace(for_inference=Mock())
         snapshot = Path("/cache")
@@ -155,6 +165,12 @@ class PlaygroundWorkerTests(TestCase):
              patch("modelforge.playground_worker._generate", side_effect=(
                  PlaygroundReply(text="Base", finish="stop"), PlaygroundReply(text="Tuned", finish="length"),
              )) as generate:
+            inputs.__getitem__.return_value = SimpleNamespace(shape=(1, 89))
+            with self.assertRaises(PlaygroundRefused) as too_long:
+                compare(spec, Path("/runtime"), Path("/adapter"))
+            self.assertEqual(too_long.exception.failure.code, "prompt_too_long")
+            load_base.assert_not_called()
+            inputs.__getitem__.return_value = SimpleNamespace(shape=(1, 12))
             result = compare(spec, Path("/runtime"), Path("/adapter"))
         self.assertEqual((result.base.text, result.tuned.text), ("Base", "Tuned"))
         self.assertEqual(render.call_args.args[2][0].content, "Example")
@@ -166,3 +182,77 @@ class PlaygroundWorkerTests(TestCase):
         self.assertEqual([call[0] for call in calls], [base, tuned])
         self.assertEqual(calls[0][1:], calls[1][1:])
         self.assertEqual(calls[0][-1], 12)
+
+
+class PlaygroundDisconnectTests(IsolatedAsyncioTestCase):
+    async def test_client_disconnect_is_forwarded_to_the_running_service(self):
+        first = True
+        service = Mock()
+
+        async def receive():
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b'{"prompt":"Example"}', "more_body": False}
+            await asyncio.sleep(0)
+            return {"type": "http.disconnect"}
+
+        def compare(run_id, prompt, *, stopped):
+            self.assertEqual((run_id, prompt.prompt), ("r", "Example"))
+            self.assertTrue(stopped.wait(1))
+            return PlaygroundFailure(code="cancelled")
+
+        service.compare.side_effect = compare
+        request = Request({
+            "type": "http", "method": "POST", "headers": [(b"content-type", b"application/json")],
+            "app": SimpleNamespace(state=SimpleNamespace(prompt_playground=service)),
+        }, receive)
+        response = await compare_prompt("r", request)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"Example", response.body)
+
+    def test_only_the_owned_subprocess_group_is_stopped(self):
+        stopped = Event()
+        process = Mock(pid=123)
+        payload = b"not part of the process arguments"
+
+        def started(data, *, timeout):
+            self.assertEqual(data, payload)
+            self.assertLessEqual(timeout, .25)
+            stopped.set()
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+        process.communicate.side_effect = started
+        with patch("modelforge.playground_api.os.killpg") as signal_group:
+            self.assertEqual(_run_process(process, payload, stopped).code, "cancelled")
+        signal_group.assert_called_once_with(123, signal.SIGKILL)
+        process.wait.assert_called_once_with(timeout=2)
+        process.communicate.assert_called_once()
+
+
+class SharedGreedyTests(TestCase):
+    def test_eos_at_the_limit_is_a_stop_not_a_truncation(self):
+        inputs = {"input_ids": SimpleNamespace(shape=(1, 3))}
+        torch = SimpleNamespace(no_grad=nullcontext)
+        tokenizer = Mock(pad_token_id=0)
+        tokenizer.decode.return_value = "reply"
+        model = Mock(generation_config=SimpleNamespace(eos_token_id=[1, 2]))
+
+        class Sequence:
+            def __init__(self, reply):
+                self.reply = reply
+
+            def __getitem__(self, index):
+                assert index == (0, slice(3, None))
+                return self.reply
+
+        for ids, finish in (([3, 2], "stop"), ([3, 4], "length"), ([1], "stop"), ([], "error")):
+            model.generate.return_value = SimpleNamespace(sequences=Sequence(ids))
+            with self.subTest(ids=ids):
+                reply = decode_greedy(model, tokenizer, torch, inputs, 2)
+                self.assertEqual((reply.finish, reply.tokens), (finish, len(ids)))
+                self.assertEqual(model.generate.call_args.kwargs["max_new_tokens"], 2)
+                self.assertIs(model.generate.call_args.kwargs["do_sample"], False)
+        model.generate.return_value = SimpleNamespace(sequences=Sequence([3, 4, 5]))
+        with self.assertRaises(DecodeError):
+            decode_greedy(model, tokenizer, torch, inputs, 2)
