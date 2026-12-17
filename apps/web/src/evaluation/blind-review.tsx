@@ -66,13 +66,14 @@ function ReviewCases({ client, reports }: { client: DatasetClient; reports: Repo
   for (const vote of votes.values()) tally[preference(vote)] += 1;
   useEffect(() => { if (moved.current) heading.current?.focus(); }, [index]);
   function record(choice: BlindVote) {
-    if (!pair) return;
+    if (!pair) return false;
     const key = voteKey(reports.base, reports.tuned, pair);
     // Another tab may have already revealed the answers. Keep its first vote where available.
     const previous = readBlindVote(key) ?? votes.get(pair.id);
     const saved = previous ?? choice;
     if (!previous && !saveBlindVote(key, saved)) setStorageFailed(true);
     setVotes(current => new Map(current).set(pair.id, saved));
+    return previous !== null && previous !== undefined;
   }
   function move(next: number) {
     moved.current = true;
@@ -110,12 +111,21 @@ function ReviewCases({ client, reports }: { client: DatasetClient; reports: Repo
 }
 
 function Ballot({ pair, row, vote, record }: {
-  pair: BlindPair; row: ConversationRow; vote: BlindVote | undefined; record: (vote: BlindVote) => void;
+  pair: BlindPair; row: ConversationRow; vote: BlindVote | undefined; record: (vote: BlindVote) => boolean;
 }) {
-  const [aIsBase] = useState(randomBaseFirst);
-  const revealed = vote?.aIsBase ?? aIsBase;
-  const a = revealed ? pair.base : pair.tuned;
-  const b = revealed ? pair.tuned : pair.base;
+  // Never flip the answers the user has already read, even if a different tab voted first.
+  const [aIsBase] = useState(() => vote?.aIsBase ?? randomBaseFirst());
+  const a = aIsBase ? pair.base : pair.tuned;
+  const b = aIsBase ? pair.tuned : pair.base;
+  const clicked = useRef(false);
+  const confirmation = useRef<HTMLParagraphElement>(null);
+  const [alreadyVoted, setAlreadyVoted] = useState(false);
+  useEffect(() => { if (clicked.current && vote) confirmation.current?.focus(); }, [vote]);
+  function choose(choice: Preference) {
+    if (clicked.current) return;
+    clicked.current = true;
+    setAlreadyVoted(record({ choice, aIsBase }));
+  }
   const voteChoices: { choice: Preference; label: string }[] = [
     { choice: 'a', label: 'Prefer A' }, { choice: 'b', label: 'Prefer B' },
     { choice: 'tie', label: 'Tie' }, { choice: 'neither', label: 'Neither is satisfactory' },
@@ -125,14 +135,20 @@ function Ballot({ pair, row, vote, record }: {
       <h3>Prompt messages</h3>
       <Conversation row={{ ...row, messages: row.messages.slice(0, -1) }} />
       <div className="evaluation-output-pair">
-        <BlindOutput heading={`Response A${vote ? (revealed ? ' (base)' : ' (tuned)') : ''}`} result={a} />
-        <BlindOutput heading={`Response B${vote ? (revealed ? ' (tuned)' : ' (base)') : ''}`} result={b} />
+        <BlindOutput heading={`Response A${vote ? (aIsBase ? ' (base)' : ' (tuned)') : ''}`} result={a} />
+        <BlindOutput heading={`Response B${vote ? (aIsBase ? ' (tuned)' : ' (base)') : ''}`} result={b} />
       </div>
-      {vote ? <p className="notice" role="status">Vote recorded: {voteChoices.find(item => item.choice === vote.choice)?.label}.</p>
+      {vote ? <p className="notice" role="status" tabIndex={-1} ref={confirmation}>
+        {alreadyVoted ? 'A vote was already recorded in this browser. Your new choice wasn’t saved.' : 'Vote recorded:'}
+        {' '}{voteChoices.find(item => item.choice === (
+          vote.aIsBase === aIsBase || vote.choice === 'tie' || vote.choice === 'neither'
+            ? vote.choice : vote.choice === 'a' ? 'b' : 'a'
+        ))?.label}{alreadyVoted ? ' was the saved choice.' : '.'}
+      </p>
         : <fieldset className="blind-vote">
           <legend>Which reply better answers the prompt?</legend>
           <div className="blind-actions">
-            {voteChoices.map(({ choice, label }) => <button key={choice} className="button button-secondary" onClick={() => record({ choice, aIsBase })}>{label}</button>)}
+            {voteChoices.map(({ choice, label }) => <button key={choice} className="button button-secondary" onClick={() => choose(choice)}>{label}</button>)}
           </div>
         </fieldset>}
     </>

@@ -182,7 +182,17 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
   assert.equal(await page.getByRole('table').count(), 0);
-  await page.getByRole('button', { name: 'Prefer A', exact: true }).click();
+  const otherTab = await page.context().newPage();
+  await otherTab.goto(page.url());
+  await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  const beforeVote = await otherTab.locator('.evaluation-output pre').allTextContents();
+  await page.getByRole('button', { name: 'Prefer A', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await until(() => page.locator('p[role=status]:focus').getByText('Vote recorded: Prefer A.').count(), 'keyboard focus on confirmation');
+  await otherTab.getByRole('button', { name: 'Prefer B', exact: true }).click();
+  await otherTab.getByText(/A vote was already recorded in this browser/).waitFor();
+  assert.deepEqual(await otherTab.locator('.evaluation-output pre').allTextContents(), beforeVote);
+  await otherTab.close();
   const identity = await page.getByRole('heading', { name: /^Response A \(/ }).innerText();
   assert.match(identity, /^Response A \((?:base|tuned)\)$/);
   await page.reload();
