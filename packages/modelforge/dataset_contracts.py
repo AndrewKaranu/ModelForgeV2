@@ -71,6 +71,29 @@ class ColumnMapping(_Contract):
         return self
 
 
+class RemoteSourceProvenance(_Contract):
+    """Verified by a provider adapter, never accepted from a client request."""
+
+    provider: Literal["hugging_face", "kaggle"]
+    dataset_id: Annotated[NonBlank, Field(max_length=200)]
+    revision: Annotated[NonBlank, Field(max_length=128)]
+    file_path: Annotated[NonBlank, Field(max_length=512)] | None = None
+    config: Annotated[NonBlank, Field(max_length=128)] | None = None
+    split: Annotated[NonBlank, Field(max_length=128)] | None = None
+    offset: NonNegativeInt | None = None
+    length: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def check_selection(self) -> Self:
+        sample = (self.config, self.split, self.offset, self.length)
+        if self.file_path is not None:
+            if any(value is not None for value in sample):
+                raise ValueError("Choose either a file or a split sample")
+        elif any(value is None for value in sample):
+            raise ValueError("A split sample needs a configuration, split, offset and length")
+        return self
+
+
 class DatasetSource(_Contract):
     source_id: NonBlank
     filename: NonBlank
@@ -78,6 +101,7 @@ class DatasetSource(_Contract):
     artifact: ArtifactRef
     # Existing version checksums must remain byte-for-byte identical.
     mapping: Annotated[ColumnMapping | None, Field(exclude_if=lambda value: value is None)] = None
+    provenance: Annotated[RemoteSourceProvenance | None, Field(exclude_if=lambda value: value is None)] = None
 
     @model_validator(mode="after")
     def check_mapping(self) -> Self:
@@ -251,7 +275,7 @@ class SplitDerivation(_Contract):
 class DatasetManifest(_Contract):
     """Frozen description of one committed dataset version."""
 
-    schema_version: Annotated[int, Field(ge=1, le=3)]
+    schema_version: Annotated[int, Field(ge=1, le=4)]
     dataset_id: NonBlank
     version_id: NonBlank
     version_number: PositiveInt
@@ -267,11 +291,11 @@ class DatasetManifest(_Contract):
 
     @model_validator(mode="after")
     def check_manifest(self) -> Self:
+        remote = any(source.provenance is not None for source in self.sources)
         mapped = any(source.mapping is not None for source in self.sources)
-        if (self.schema_version == 3) != mapped:
-            raise ValueError("Schema version 3 is required exactly for mapped sources and their splits")
-        if not mapped and (self.schema_version == 2) != (self.derivation is not None):
-            raise ValueError("Unmapped imports use schema 1 and their splits use schema 2")
+        expected_schema = 4 if remote else 3 if mapped else 2 if self.derivation is not None else 1
+        if self.schema_version != expected_schema:
+            raise ValueError("The schema version must match source provenance, mapping and split lineage")
         if self.derivation is not None:
             member = self.derivation.members[SPLIT_ROLES.index(self.derivation.role)]
             if (member.dataset_id, member.version_id) != (self.dataset_id, self.version_id):

@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import sys
+from io import BytesIO
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
@@ -29,6 +30,7 @@ from .dataset_contracts import (
     DatasetManifest,
     DatasetShard,
     RejectedRow,
+    RemoteSourceProvenance,
     SplitDerivation,
     SplitMember,
     SplitParent,
@@ -49,6 +51,7 @@ from .dataset_import_api import (
     ImportReady,
     ImportRowsPage,
     ImportStatus,
+    PreparedRemoteSource,
     PublishImportRequest,
     PublishSplitRequest,
     RejectedPreviewRow,
@@ -57,6 +60,7 @@ from .dataset_import_api import (
     SplitPreview,
     SplitPublication,
     SplitSettings,
+    ValidateRemoteSource,
 )
 from .dataset_intake import inspect_source
 from .dataset_jsonl import ParsedDataset, validate_jsonl
@@ -78,6 +82,7 @@ class _StagedImport:
     source: ArtifactRef
     expires_at: datetime
     result: ParsedDataset | ImportFailure | None
+    provenance: RemoteSourceProvenance | None
 
 
 def _split_id(kind: str, parent: DatasetVersionRef, key: str, role: SplitRole) -> str:
@@ -133,6 +138,64 @@ class LocalDatasetImportService:
     async def inspect_file(self, file: UploadFile) -> SourceInspection:
         return await run_in_threadpool(inspect_source, file.file, self.max_upload_bytes)
 
+    async def prepare_remote_source(
+        self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
+    ) -> PreparedRemoteSource:
+        try:
+            return await run_in_threadpool(self._prepare_remote_source, filename, payload, provenance)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not stage a hosted dataset (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The hosted source could not be saved for review. Check local storage.") from None
+
+    def _prepare_remote_source(
+        self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
+    ) -> PreparedRemoteSource:
+        with BytesIO(payload) as stream:
+            inspection = inspect_source(stream, self.max_upload_bytes)
+            stream.seek(0)
+            source = self.store.artifacts.put(stream)
+        source_id = uuid4().hex
+        expiry = (self.clock() + self.ttl).astimezone(UTC)
+        with self.store.connection() as connection, connection:
+            connection.execute("""
+                INSERT INTO dataset_remote_sources (
+                    source_id, filename, source_sha256, source_size_bytes, provenance_json, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, (source_id, filename, source.sha256, source.size_bytes, provenance.model_dump_json(),
+                  expiry.isoformat(timespec="microseconds")))
+        return PreparedRemoteSource(
+            source_id=source_id, filename=filename, inspection=inspection, provenance=provenance, expires_at=expiry,
+        )
+
+    async def validate_remote_source(self, source_id: str, request: ValidateRemoteSource) -> ImportPending:
+        import_id = uuid4().hex
+        try:
+            await run_in_threadpool(self._stage_remote_import, import_id, source_id, request)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not open the hosted dataset stage (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The hosted source could not be opened for review.") from None
+        self._schedule(import_id)
+        return ImportPending(import_id=import_id, state="validating")
+
+    def _stage_remote_import(self, import_id: str, source_id: str, request: ValidateRemoteSource) -> None:
+        if request.mapping is not None and request.format_hint != "auto":
+            raise DatasetImportError("invalid_request", "Choose a column mapping or a native format, not both.")
+        hint = request.mapping.model_dump_json() if request.mapping is not None else request.format_hint
+        with self.store.connection() as connection, connection:
+            row = connection.execute("""
+                SELECT filename, source_sha256, source_size_bytes, expires_at, provenance_json
+                FROM dataset_remote_sources WHERE source_id = ?
+            """, (source_id,)).fetchone()
+            if row is None:
+                raise DatasetImportError("import_not_found", "Fetch the hosted source first.")
+            filename, digest, size, expiry, provenance = row
+            self._check_expiry(datetime.fromisoformat(expiry))
+            connection.execute("""
+                INSERT INTO dataset_imports (
+                    import_id, filename, format_hint, source_sha256, source_size_bytes, expires_at, provenance_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (import_id, filename, hint, digest, size, expiry, provenance))
+
     async def start_import(self, file: UploadFile, format_hint: ImportFormat | ColumnMapping) -> ImportPending:
         import_id = uuid4().hex
         try:
@@ -163,12 +226,12 @@ class LocalDatasetImportService:
     def _get_stage(self, import_id: str) -> _StagedImport:
         with self.store.connection() as connection:
             row = connection.execute("""
-                SELECT filename, format_hint, source_sha256, source_size_bytes, expires_at, result_json
+                SELECT filename, format_hint, source_sha256, source_size_bytes, expires_at, result_json, provenance_json
                 FROM dataset_imports WHERE import_id = ?
             """, (import_id,)).fetchone()
         if row is None:
             raise DatasetImportError("import_not_found", "Choose a file to start a new import.")
-        filename, hint, digest, size, expiry, result = row
+        filename, hint, digest, size, expiry, result, provenance = row
         if hint.startswith("{"):
             hint = ColumnMapping.model_validate_json(hint)
         expires_at = datetime.fromisoformat(expiry)
@@ -176,11 +239,12 @@ class LocalDatasetImportService:
         return _StagedImport(
             filename, hint, ArtifactRef(sha256=digest, size_bytes=size), expires_at,
             _VALIDATION_RESULT.validate_json(result) if result is not None else None,
+            RemoteSourceProvenance.model_validate_json(provenance) if provenance is not None else None,
         )
 
     def _check_expiry(self, expiry: datetime) -> None:
         if self.clock() >= expiry:
-            raise DatasetImportError("import_expired", "The review expired. Upload the file again to create a new review.")
+            raise DatasetImportError("import_expired", "The review expired. Choose the file or fetch the hosted source again.")
 
     def _complete_validation(self, import_id: str) -> None:
         try:
@@ -190,7 +254,7 @@ class LocalDatasetImportService:
         if stage.result is not None:
             return
         try:
-            result = validate_jsonl(self.store.artifacts, stage.source, import_id, stage.filename, stage.hint)
+            result = validate_jsonl(self.store.artifacts, stage.source, import_id, stage.filename, stage.hint, stage.provenance)
         except _STORAGE_ERRORS as error:
             _LOGGER.warning("Could not validate dataset upload (%s)", type(error).__name__)
             result = ImportFailure(code="validation_failed", message="The file could not be validated. Check local storage and try again.")
@@ -321,7 +385,7 @@ class LocalDatasetImportService:
             raise DatasetImportError("exclusion_confirmation_required", "Confirm that the rejected rows should be excluded.")
 
         manifest = DatasetManifest(
-            schema_version=3 if data.source.mapping else 1,
+            schema_version=4 if data.source.provenance else 3 if data.source.mapping else 1,
             dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
             name=request.name, created_at=self.clock(), sources=(data.source,), shards=(data.shard,),
             validation=data.validation, rejection_report=data.rejection_report,
@@ -453,7 +517,7 @@ class LocalDatasetImportService:
         shards = self._write_split_shards(parent, plan.roles)
         created_at = self.clock()
         manifests = tuple(DatasetManifest(
-            schema_version=3 if parent.schema_version == 3 else 2,
+            schema_version=max(parent.schema_version, 2),
             dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
             name=f"{parent.name} · {member.role}", created_at=created_at, sources=parent.sources,
             shards=(shards[member.role],),

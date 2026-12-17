@@ -234,6 +234,7 @@ export type DatasetSource = {
      */
     format: 'messages_jsonl' | 'alpaca_jsonl' | 'mapped';
     mapping?: ColumnMapping | null;
+    provenance?: RemoteSourceProvenance | null;
     /**
      * Source Id
      */
@@ -288,13 +289,105 @@ export type DuplicateSummary = {
 };
 
 /**
+ * HuggingFaceDataset
+ */
+export type HuggingFaceDataset = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Files
+     */
+    files: Array<string>;
+    /**
+     * Files Truncated
+     */
+    files_truncated: boolean;
+    /**
+     * Revision
+     */
+    revision: string;
+};
+
+/**
+ * HuggingFaceDatasetRequest
+ */
+export type HuggingFaceDatasetRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Revision
+     */
+    revision?: string;
+};
+
+/**
+ * HuggingFaceFileRequest
+ */
+export type HuggingFaceFileRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path: string;
+    /**
+     * Mode
+     */
+    mode: 'file';
+    /**
+     * Revision
+     */
+    revision?: string;
+};
+
+/**
+ * HuggingFaceSampleRequest
+ */
+export type HuggingFaceSampleRequest = {
+    /**
+     * Config
+     */
+    config: string;
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Length
+     */
+    length: number;
+    /**
+     * Mode
+     */
+    mode: 'sample';
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Revision
+     */
+    revision?: string;
+    /**
+     * Split
+     */
+    split: string;
+};
+
+/**
  * ImportApiError
  */
 export type ImportApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed';
+    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed' | 'provider_unavailable' | 'provider_rate_limited' | 'provider_access_denied' | 'provider_not_found' | 'provider_revision_mismatch';
     /**
      * Message
      */
@@ -397,6 +490,26 @@ export type JsonValue = {
 } | Array<JsonValue> | string | boolean | number | number | null;
 
 /**
+ * PreparedRemoteSource
+ */
+export type PreparedRemoteSource = {
+    /**
+     * Expires At
+     */
+    expires_at: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    inspection: SourceInspection;
+    provenance: RemoteSourceProvenance;
+    /**
+     * Source Id
+     */
+    source_id: string;
+};
+
+/**
  * PublishImportRequest
  */
 export type PublishImportRequest = {
@@ -474,6 +587,46 @@ export type RejectedRow = {
      */
     raw_text?: string | null;
     source: SourceRow;
+};
+
+/**
+ * RemoteSourceProvenance
+ *
+ * Verified by a provider adapter, never accepted from a client request.
+ */
+export type RemoteSourceProvenance = {
+    /**
+     * Config
+     */
+    config?: string | null;
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path?: string | null;
+    /**
+     * Length
+     */
+    length?: number | null;
+    /**
+     * Offset
+     */
+    offset?: number | null;
+    /**
+     * Provider
+     */
+    provider: 'hugging_face' | 'kaggle';
+    /**
+     * Revision
+     */
+    revision: string;
+    /**
+     * Split
+     */
+    split?: string | null;
 };
 
 /**
@@ -784,6 +937,17 @@ export type ToolResult = {
 };
 
 /**
+ * ValidateRemoteSource
+ */
+export type ValidateRemoteSource = {
+    /**
+     * Format Hint
+     */
+    format_hint?: 'auto' | 'messages_jsonl' | 'alpaca_jsonl';
+    mapping?: ColumnMapping | null;
+};
+
+/**
  * ValidationIssue
  */
 export type ValidationIssue = {
@@ -890,6 +1054,115 @@ export type StartDatasetImportResponses = {
 
 export type StartDatasetImportResponse = StartDatasetImportResponses[keyof StartDatasetImportResponses];
 
+export type PrepareHuggingFaceImportData = {
+    /**
+     * Request
+     */
+    body: ({
+        mode: 'sample';
+    } & HuggingFaceSampleRequest) | ({
+        mode: 'file';
+    } & HuggingFaceFileRequest);
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/hugging-face';
+};
+
+export type PrepareHuggingFaceImportErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PrepareHuggingFaceImportError = PrepareHuggingFaceImportErrors[keyof PrepareHuggingFaceImportErrors];
+
+export type PrepareHuggingFaceImportResponses = {
+    /**
+     * Successful Response
+     */
+    201: PreparedRemoteSource;
+};
+
+export type PrepareHuggingFaceImportResponse = PrepareHuggingFaceImportResponses[keyof PrepareHuggingFaceImportResponses];
+
+export type GetHuggingFaceDatasetData = {
+    body: HuggingFaceDatasetRequest;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/hugging-face/info';
+};
+
+export type GetHuggingFaceDatasetErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+};
+
+export type GetHuggingFaceDatasetError = GetHuggingFaceDatasetErrors[keyof GetHuggingFaceDatasetErrors];
+
+export type GetHuggingFaceDatasetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HuggingFaceDataset;
+};
+
+export type GetHuggingFaceDatasetResponse = GetHuggingFaceDatasetResponses[keyof GetHuggingFaceDatasetResponses];
+
 export type InspectDatasetFileData = {
     body: BodyInspectDatasetFile;
     path?: never;
@@ -922,6 +1195,48 @@ export type InspectDatasetFileResponses = {
 };
 
 export type InspectDatasetFileResponse = InspectDatasetFileResponses[keyof InspectDatasetFileResponses];
+
+export type ValidateRemoteDatasetSourceData = {
+    body: ValidateRemoteSource;
+    path: {
+        /**
+         * Source Id
+         */
+        source_id: string;
+    };
+    query?: never;
+    url: '/api/datasets/imports/remote/{source_id}/validate';
+};
+
+export type ValidateRemoteDatasetSourceErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Gone
+     */
+    410: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type ValidateRemoteDatasetSourceError = ValidateRemoteDatasetSourceErrors[keyof ValidateRemoteDatasetSourceErrors];
+
+export type ValidateRemoteDatasetSourceResponses = {
+    /**
+     * Successful Response
+     */
+    202: ImportPending;
+};
+
+export type ValidateRemoteDatasetSourceResponse = ValidateRemoteDatasetSourceResponses[keyof ValidateRemoteDatasetSourceResponses];
 
 export type GetDatasetImportData = {
     body?: never;
