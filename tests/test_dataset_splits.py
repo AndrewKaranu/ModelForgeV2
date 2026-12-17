@@ -143,6 +143,7 @@ class SplitPlanTests(TestCase):
                 plan = plan_split(PARENT, rows_of(kinds_by_topic(topics), topics), settings(balance=balance))
                 preview = plan.preview
                 self.assertIsNone(preview.plan_sha256)
+                self.assertEqual(preview.held_out_eligible_rows, 18)
                 self.assertEqual([(f.code, f.role) for f in preview.failures],
                                  [("too_few_scoreable_rows", role) for role in short])
                 self.assertEqual(sum(counts(plan).values()), 100)
@@ -175,6 +176,9 @@ class SplitPlanTests(TestCase):
             plan = plan_split(PARENT, rows, opts)
             self.assertFalse(plan.preview.failures)
             self.assertEqual((plan.preview.shared_turns.groups, plan.preview.shared_turns.rows), (1, 4))
+            # A linked cohort also contains an unscoreable fragment; subtracting both
+            # totals would double count its removal. Eligible count is the actual pool.
+            self.assertEqual((plan.preview.scoreable_rows, plan.preview.held_out_eligible_rows), (103, 100))
             self.assertEqual((plan.preview.duplicates.groups, plan.preview.duplicates.rows), (0, 0))
             role_by_id = {row.row_id: role for row, role in zip(rows, plan.roles, strict=True)}
             self.assertEqual({role_by_id[row] for row in related_ids}, {"train"})
@@ -192,6 +196,7 @@ class SplitPlanTests(TestCase):
         plan = plan_split(PARENT, rows, settings())
         self.assertEqual(plan.preview.not_scoreable_rows, 70)
         self.assertEqual(plan.preview.scoreable_rows, 50)
+        self.assertEqual(plan.preview.held_out_eligible_rows, 50)
         for row, role in zip(rows, plan.roles):
             if role != "train":
                 self.assertEqual(len(row.messages), 2, row.row_id)
@@ -279,6 +284,26 @@ class SplitApiContractTests(TestCase):
         template = "/api/datasets/{dataset_id}/versions/{version_id}/splits"
         self.assertEqual(paths[template]["post"]["operationId"], "publishDatasetSplits")
         self.assertEqual(paths[f"{template}/preview"]["post"]["operationId"], "previewDatasetSplits")
+        self.assertEqual(paths[f"{template}/saved/{{plan_sha256}}"]["get"]["operationId"], "recoverDatasetSplits")
+
+    def test_recovery_requires_exact_digest_and_key_and_dispatches_only_to_lookup(self):
+        service = AsyncMock(spec=DatasetImportService)
+        client = self.enterContext(TestClient(create_app(dataset_imports=service)))
+        route = f"{DATASETS}/returns/versions/returns-v1/splits/saved"
+        headers = {"Idempotency-Key": "old-attempt"}
+        digest = "b" * 64
+        ref = FIXTURE["publishedVersionRef"]
+        body = {"plan_sha256": digest, "train": ref, "validation": ref, "test": ref}
+        service.recover_split.return_value = SplitPublication.model_validate_json(json.dumps(body))
+        self.assertEqual(client.get(f"{route}/{digest}").status_code, 422)
+        self.assertEqual(client.get(f"{route}/not-a-digest", headers=headers).status_code, 422)
+        service.recover_split.assert_not_awaited()
+        recovered = client.get(f"{route}/{digest}", headers=headers)
+        self.assertEqual((recovered.status_code, recovered.json()), (200, body))
+        self.assertEqual(recovered.headers["Cache-Control"], "no-store")
+        service.recover_split.assert_awaited_once_with("returns", "returns-v1", digest, "old-attempt")
+        service.publish_split.assert_not_awaited()
+        service.preview_split.assert_not_awaited()
 
 
 class SplitPublicationTests(TestCase):
@@ -411,7 +436,19 @@ class SplitPublicationTests(TestCase):
                 self.assertEqual(version.status_code, 200, version.text)
                 self.assertEqual(version.json()["derivation"]["splitter_version"], 1)
             route = f"{self.version_route(parent)}/splits"
-            replay = restarted.post(route, json=legacy, headers={"Idempotency-Key": "old-v1"})
+            lookup = f"{route}/saved/{v1_digest}"
+            header = {"Idempotency-Key": "old-v1"}
+            read_service = restarted.app.state.dataset_imports
+            with (patch.object(read_service, "_plan_split", side_effect=AssertionError("read only")),
+                  patch.object(read_service.store, "publish_all", side_effect=AssertionError("read only"))):
+                recovered = restarted.get(lookup, headers=header)
+                self.assertEqual((recovered.status_code, recovered.json()), (200, saved.json()))
+                mismatch = restarted.get(f"{route}/saved/{plan.preview.plan_sha256}", headers=header)
+                self.assertEqual((mismatch.status_code, mismatch.json()["code"]), (409, "idempotency_conflict"))
+                missing = restarted.get(lookup, headers={"Idempotency-Key": "unsaved-v1"})
+                self.assertEqual((missing.status_code, missing.json()["code"]), (404, "split_publication_not_found"))
+                self.assertEqual(missing.headers["Cache-Control"], "no-store")
+            replay = restarted.post(route, json=legacy, headers=header)
             self.assertEqual((replay.status_code, replay.json()), (201, saved.json()))
             stale = restarted.post(route, json=legacy, headers={"Idempotency-Key": "unsaved-v1"})
             self.assertEqual((stale.status_code, stale.json()["code"]), (409, "split_plan_changed"))

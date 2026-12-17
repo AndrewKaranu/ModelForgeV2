@@ -495,15 +495,37 @@ class LocalDatasetImportService:
             _LOGGER.warning("Could not publish dataset splits (%s)", type(error).__name__)
             raise DatasetImportError("save_failed", "The splits could not be saved. Retry using the same attempt.") from None
 
+    @staticmethod
+    def _split_members(parent: DatasetVersionRef, key: str) -> tuple[SplitMember, ...]:
+        # Deriving IDs from the original key lets a retry find a commit whose response was lost.
+        return tuple(SplitMember(
+            role=role, dataset_id=_split_id("dataset", parent, key, role),
+            version_id=_split_id("version", parent, key, role),
+        ) for role in SPLIT_ROLES)
+
+    async def recover_split(
+        self, dataset_id: str, version_id: str, plan_sha256: str, idempotency_key: str,
+    ) -> SplitPublication:
+        def recover() -> SplitPublication:
+            parent = self._version_ref(dataset_id, version_id)
+            members = self._split_members(parent, idempotency_key)
+            saved = self._split_replay(parent, members, plan_sha256)
+            if saved is None:
+                raise DatasetImportError("split_publication_not_found", "No saved splits were found for this attempt.")
+            return saved
+
+        try:
+            return await run_in_threadpool(recover)
+        except (*_STORAGE_ERRORS, DatasetVersionConflict, InvalidDatasetArtifact) as error:
+            _LOGGER.warning("Could not recover dataset splits (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "Saved splits could not be checked. Try again.") from None
+
     def _publish_split(
         self, dataset_id: str, version_id: str, request: PublishSplitRequest, key: str,
     ) -> SplitPublication:
         ref = self._version_ref(dataset_id, version_id)
-        # Deriving IDs from the key lets a retry find a commit whose response was lost.
-        members = tuple(SplitMember(
-            role=role, dataset_id=_split_id("dataset", ref, key, role), version_id=_split_id("version", ref, key, role),
-        ) for role in SPLIT_ROLES)
-        previous = self._split_replay(members, request)
+        members = self._split_members(ref, key)
+        previous = self._split_replay(ref, members, request.plan_sha256, settings=request)
         if previous is not None:
             return previous
 
@@ -534,7 +556,7 @@ class LocalDatasetImportService:
             refs = self.store.publish_all(manifests)
         except DatasetVersionConflict:
             # A concurrent request with the same key committed first.
-            previous = self._split_replay(members, request)
+            previous = self._split_replay(ref, members, request.plan_sha256, settings=request)
             if previous is None:
                 raise
             return previous
@@ -543,22 +565,29 @@ class LocalDatasetImportService:
             for member, manifest in zip(members, refs)
         })
 
-    def _split_replay(self, members: tuple[SplitMember, ...], request: PublishSplitRequest) -> SplitPublication | None:
-        refs = [self.store.get_version_ref(member.dataset_id, member.version_id) for member in members]
+    def _split_replay(
+        self, parent: DatasetVersionRef, members: tuple[SplitMember, ...], plan_sha256: str,
+        *, settings: SplitSettings | None = None,
+    ) -> SplitPublication | None:
+        refs = self.store.get_version_refs([(member.dataset_id, member.version_id) for member in members])
         if all(ref is None for ref in refs):
             return None
-        if any(ref is None for ref in refs):
-            raise DatasetVersionConflict("version_exists", "Only some versions of this split are committed")
-        for ref in refs:
+        expected_parent = SplitParent(**parent.model_dump())
+        results = {}
+        for member, ref in zip(members, refs, strict=True):
+            if ref is None:
+                raise DatasetVersionConflict("version_exists", "Only some versions of this split are committed")
             derivation = self.store.read_manifest(ref).derivation
-            if derivation is None or (derivation.seed, derivation.balance_test_kinds, derivation.plan_sha256) != (
-                request.seed, request.balance_test_kinds, request.plan_sha256,
+            if (
+                derivation is None or derivation.parent != expected_parent or derivation.role != member.role
+                or derivation.members != members
             ):
+                raise DatasetVersionConflict("version_exists", "The saved split versions do not form the expected group")
+            if derivation.plan_sha256 != plan_sha256 or (settings is not None
+                    and (derivation.seed, derivation.balance_test_kinds) != (settings.seed, settings.balance_test_kinds)):
                 raise DatasetImportError("idempotency_conflict", "This key is already associated with different split settings.")
-        return SplitPublication(plan_sha256=request.plan_sha256, **{
-            member.role: DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=ref)
-            for member, ref in zip(members, refs)
-        })
+            results[member.role] = DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=ref)
+        return SplitPublication(plan_sha256=plan_sha256, **results)
 
     def _write_split_shards(self, parent: DatasetManifest, roles: tuple[SplitRole, ...]) -> dict[SplitRole, DatasetShard]:
         """Copy each parent row's exact bytes into its split's shard."""

@@ -133,7 +133,7 @@ def plan_split(
     preview = SplitPreview(
         parent=parent, splitter_version=SPLITTER_VERSION, seed=settings.seed,
         balance_test_kinds=settings.balance_test_kinds, total_rows=total, scoreable_rows=scoreable_rows,
-        not_scoreable_rows=total - scoreable_rows,
+        held_out_eligible_rows=len(candidates), not_scoreable_rows=total - scoreable_rows,
         duplicates=DuplicateSummary(groups=len(duplicates), rows=sum(duplicates)),
         shared_turns=SharedTurnSummary(groups=len(linked), rows=sum(linked)),
         splits=splits, failures=failures, plan_sha256=plan_sha256,

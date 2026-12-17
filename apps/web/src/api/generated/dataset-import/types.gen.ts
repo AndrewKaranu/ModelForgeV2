@@ -387,7 +387,7 @@ export type ImportApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed' | 'provider_unavailable' | 'provider_rate_limited' | 'provider_access_denied' | 'provider_not_found' | 'provider_revision_mismatch';
+    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed' | 'split_publication_not_found' | 'provider_unavailable' | 'provider_rate_limited' | 'provider_access_denied' | 'provider_not_found' | 'provider_revision_mismatch';
     /**
      * Message
      */
@@ -814,6 +814,12 @@ export type SplitPreview = {
      * Failures
      */
     failures: Array<SplitFailure>;
+    /**
+     * Held Out Eligible Rows
+     *
+     * Scoreable rows in singleton cohorts, before assignment.
+     */
+    held_out_eligible_rows: number;
     /**
      * Not Scoreable Rows
      */
@@ -1777,3 +1783,59 @@ export type PreviewDatasetSplitsResponses = {
 };
 
 export type PreviewDatasetSplitsResponse = PreviewDatasetSplitsResponses[keyof PreviewDatasetSplitsResponses];
+
+export type RecoverDatasetSplitsData = {
+    body?: never;
+    headers: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key': string;
+    };
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+        /**
+         * Plan Sha256
+         */
+        plan_sha256: string;
+    };
+    query?: never;
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits/saved/{plan_sha256}';
+};
+
+export type RecoverDatasetSplitsErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type RecoverDatasetSplitsError = RecoverDatasetSplitsErrors[keyof RecoverDatasetSplitsErrors];
+
+export type RecoverDatasetSplitsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SplitPublication;
+};
+
+export type RecoverDatasetSplitsResponse = RecoverDatasetSplitsResponses[keyof RecoverDatasetSplitsResponses];
