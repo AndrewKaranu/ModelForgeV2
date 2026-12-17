@@ -1,5 +1,7 @@
 """Offline integration coverage: inspect → map → validate → publish → reopen."""
 
+import csv
+import io
 import json
 import os
 import time
@@ -21,22 +23,26 @@ class MappedImportTests(TestCase):
         root = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"MODELFORGE_DATA_DIR": root, "MODELFORGE_WEB_DIST": ""}))
 
-    def inspect(self, client, raw):
-        return client.post(f"{IMPORTS}/inspect", files={"file": ("no-extension", raw)})
+    def inspect(self, client, raw, filename="no-extension"):
+        return client.post(f"{IMPORTS}/inspect", files={"file": (filename, raw)})
 
     def stage(self, client, raw, mapping):
         response = client.post(IMPORTS, files={"file": ("source", raw)}, data={"mapping": json.dumps(mapping)})
         self.assertEqual(response.status_code, 202, response.text)
         return f"{IMPORTS}/{response.json()['import_id']}"
 
-    def ready(self, client, path):
+    def finished(self, client, path):
         for _ in range(250):
             data = client.get(path).json()
             if data["state"] != "validating":
-                self.assertEqual(data["state"], "ready", data)
                 return data
             time.sleep(0.02)
         self.fail("Validation timed out")
+
+    def ready(self, client, path):
+        data = self.finished(client, path)
+        self.assertEqual(data["state"], "ready", data)
+        return data
 
     def test_dolly_json_array_preserves_source_and_mapping_after_restart(self):
         raw = json.dumps([
@@ -117,6 +123,111 @@ class MappedImportTests(TestCase):
                 self.assertEqual(response.status_code, 422)
             client.app.state.dataset_imports.max_upload_bytes = 2
             self.assertEqual(self.inspect(client, b"too large").status_code, 413)
+
+    def test_tabular_optional_tools_accept_blank_but_validate_populated_cells(self):
+        plain = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]
+        tools = [{"name": "lookup", "parameters": {"type": "object"}}]
+        chat = [
+            {"role": "user", "content": "Find a record."},
+            {"role": "assistant", "tool_calls": [{"id": "call_1", "name": "lookup", "arguments": {"id": 3}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "Found"},
+            {"role": "assistant", "content": "I found it."},
+        ]
+        with TestClient(local_app()) as client:
+            for container, delimiter in (("csv", ","), ("tsv", "\t")):
+                with self.subTest(container=container):
+                    stream = io.StringIO(newline="")
+                    writer = csv.writer(stream, delimiter=delimiter)
+                    writer.writerow(["conversations", "tools"])
+                    for empty in (None, "", " \t ", "[]"):
+                        writer.writerow([json.dumps(plain), empty])
+                    writer.writerow([json.dumps(chat), json.dumps(tools)])
+                    writer.writerow([json.dumps(plain), "{not usable}"])
+                    writer.writerow([json.dumps(plain)])  # a missing cell is not the same as a blank one
+                    raw = stream.getvalue().encode()
+                    self.assertEqual(self.inspect(client, raw).json(), {
+                        "container": container, "columns": ["conversations", "tools"],
+                    })
+                    path = self.stage(client, raw, dict(container=container, messages="conversations"))
+                    status = self.ready(client, path)
+                    self.assertEqual(status["validation"], {"total_rows": 7, "accepted_rows": 5, "rejected_rows": 2})
+                    rows = client.get(path + "/rows").json()["rows"]
+                    self.assertEqual([r["row"]["tools"] for r in rows[:4]], [[], [], [], []])
+                    self.assertEqual(rows[4]["row"]["tools"][0]["name"], "lookup")
+                    self.assertEqual(rows[4]["row"]["messages"][1]["tool_calls"][0]["arguments"], {"id": 3})
+                    self.assertEqual(rows[4]["row"]["messages"][2]["tool_call_id"], "call_1")
+                    self.assertIn("valid JSON arrays", rows[5]["row"]["issues"][0]["message"])
+                    self.assertIn("Expected 2 columns, found 1", rows[6]["row"]["issues"][0]["message"])
+            raw = json.dumps({"chat": plain, "tools": None}).encode()
+            path = self.stage(client, raw, dict(container="jsonl", messages="chat"))
+            self.assertEqual(self.ready(client, path)["validation"]["accepted_rows"], 1)
+
+    def test_single_column_and_multiline_header_use_actual_table_fields(self):
+        plain = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]
+        with TestClient(local_app()) as client:
+            for container, delimiter in (("csv", ","), ("tsv", "\t")):
+                with self.subTest(container=container):
+                    for header, filename in ((["conversations"], f"single.{container}"),
+                                             (["conversation\r\n history", "unused"], "no-extension")):
+                        table = io.StringIO(newline="")
+                        writer = csv.writer(table, delimiter=delimiter)
+                        writer.writerow(header)
+                        writer.writerow([json.dumps(plain), *("notes" for _ in header[1:])])
+                        raw = table.getvalue().encode()
+                        self.assertEqual(self.inspect(client, raw, filename).json(), {
+                            "container": container, "columns": header,
+                        })
+                        path = self.stage(client, raw, dict(container=container, messages=header[0]))
+                        self.assertEqual(self.ready(client, path)["validation"]["accepted_rows"], 1)
+
+            no_data = self.inspect(client, b"question,answer\r\n")
+            self.assertEqual(no_data.status_code, 422)
+            self.assertIn("column headers but no data rows", no_data.json()["message"])
+            header_only_with_name = self.inspect(client, b"conversations", "empty.csv")
+            self.assertIn("no data rows", header_only_with_name.json()["message"])
+            # Delimiters in genuinely ambiguous unquoted headers are not guessed.
+            ambiguous = b"a,b\tc\n1,2\t3\n"
+            self.assertEqual(self.inspect(client, ambiguous).status_code, 422)
+            self.assertEqual(self.inspect(client, ambiguous, "named.tsv").json()["columns"], ["a,b", "c"])
+
+    def test_array_rejection_preserves_original_item_text(self):
+        # Embed a literal JSON escape so normalization would change the rejected preview.
+        rejected = '{\r\n  "question" : "' + chr(92) + 'u2603 ; [",\r\n  "answer": ""  }'
+        raw = ('[ {"question":"Q","answer":"A"},  ' + rejected + '\r\n ]').encode()
+        with TestClient(local_app()) as client:
+            path = self.stage(client, raw, dict(container="json_array", prompt="question", response="answer"))
+            self.assertEqual(self.ready(client, path)["validation"]["rejected_rows"], 1)
+            rows = client.get(path + "/rows").json()["rows"]
+            self.assertEqual(rows[1]["row"]["raw_text"], rejected)
+            self.assertEqual(rows[1]["row"]["source"]["line_number"], 2)
+
+    def test_inspection_limit_and_malformed_tail_do_not_allow_partial_publication(self):
+        plan = dict(container="json_array", prompt="question", response="answer")
+        hundred = ",".join('{"question":"Q","answer":"A"}' for _ in range(100))
+        raw = (f'[{hundred},{{"late_field": "outside preview"}}]').encode()
+        with TestClient(local_app()) as client:
+            self.assertEqual(self.inspect(client, raw).json()["columns"], ["question", "answer"])
+            for bad in ("garbage", '{"question":0,"question":1}', '{"question":1e3000}', "{}] trailing", "]"):
+                with self.subTest(bad=bad):
+                    malformed = f"[{hundred},{bad}".encode()
+                    self.assertEqual(self.inspect(client, malformed).status_code, 200)
+                    path = self.stage(client, malformed, plan)
+                    self.assertEqual(self.finished(client, path)["state"], "failed")
+                    refused = client.post(path + "/publish", headers={"Idempotency-Key": "partial-refused"},
+                                          json={"name": "No partial dataset", "allow_excluded_rows": True})
+                    self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertEqual(client.get("/api/datasets").json()["datasets"], [])
+
+    def test_bounds_cover_large_arrays_and_column_count(self):
+        with TestClient(local_app()) as client:
+            over_columns = json.dumps({f"x{i}": "" for i in range(129)}).encode()
+            self.assertIn("128 columns", self.inspect(client, over_columns).json()["message"])
+            wide_table = (",".join(f"x{i}" for i in range(129)) + "\n" + ",".join("a" for _ in range(129))).encode()
+            self.assertIn("128 columns", self.inspect(client, wide_table).json()["message"])
+            large = b'[{"key":"' + b"x" * (8 * 1024 * 1024) + b'"}]'
+            response = self.inspect(client, large)
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("8 MiB", response.json()["message"])
 
     def test_split_members_inherit_mapping_and_keep_original_artifact(self):
         with TestClient(local_app()) as client:

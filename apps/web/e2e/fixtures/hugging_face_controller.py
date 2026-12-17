@@ -16,7 +16,9 @@ def fixture_response(url, _hosts, _limit, _deadline):
     if request.path.startswith("/api/datasets/"):
         payload = {
             "id": ID, "sha": REVISION, "private": False, "gated": False,
-            "siblings": [{"rfilename": "fixture/dolly.jsonl"}],
+            "siblings": [{"rfilename": "fixture/dolly.jsonl"},
+                         *({"rfilename": f"fixture/extra-{index:03}.jsonl"} for index in range(199)),
+                         {"rfilename": "fixture/z-original.jsonl"}],
         }
     elif request.path == "/rows":
         selection = parse_qs(request.query)
@@ -25,14 +27,14 @@ def fixture_response(url, _hosts, _limit, _deadline):
         assert selection["split"] == ["test"]
         offset = int(selection["offset"][0])
         assert selection["length"] == ["2"]
-        payload = {"rows": [
+        payload = {"partial": offset == 25, "rows": [
             {
                 "row_idx": offset, "row": {"instruction": "Question", "context": "Context", "response": "Answer"},
                 "truncated_cells": [],
             },
             {"row_idx": offset + 1, "row": {"instruction": "Missing answer", "response": ""}, "truncated_cells": []},
         ]}
-    elif request.path == f"/datasets/{ID}/resolve/{REVISION}/fixture/dolly.jsonl":
+    elif request.path == f"/datasets/{ID}/resolve/{REVISION}/fixture/z-original.jsonl":
         return b'{"instruction":"File question","response":"File answer"}\n', None
     else:
         raise AssertionError("Unexpected fixture request")
