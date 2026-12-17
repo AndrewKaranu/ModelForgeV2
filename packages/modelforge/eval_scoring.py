@@ -49,8 +49,11 @@ def _finite_float(text: str) -> Decimal:
         raise ValueError("Unsupported JSON number") from None
 
 
+_STRICT_JSON = json.JSONDecoder(object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
+
+
 def _strict_json(output: str) -> Any:
-    return json.loads(output, object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
+    return _STRICT_JSON.decode(output)
 
 
 def _object(output: str) -> dict[str, Any] | None:
@@ -150,7 +153,7 @@ def _parse_calls(output: str, *, allow_wrapped: bool = False) -> list[ParsedCall
     return calls
 
 
-_QWEN_TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+_QWEN_TOOL_OPEN, _QWEN_TOOL_CLOSE = "<tool_call>", "</tool_call>"
 
 
 def parse_qwen_tool_calls(output: str) -> list[ParsedCall] | None:
@@ -158,17 +161,22 @@ def parse_qwen_tool_calls(output: str) -> list[ParsedCall] | None:
     remaining = output.strip()
     results = []
     while remaining:
-        match = _QWEN_TOOL_BLOCK.match(remaining)
-        if match is None:
+        if not remaining.startswith(_QWEN_TOOL_OPEN):
             return None
-        record = _object(match[1])
-        if record is None or record.keys() != {"name", "arguments"}:
+        remaining = remaining[len(_QWEN_TOOL_OPEN):].lstrip()
+        try:
+            record, end = _STRICT_JSON.raw_decode(remaining)
+        except (ValueError, RecursionError):
+            return None
+        remaining = remaining[end:].lstrip()
+        if (not remaining.startswith(_QWEN_TOOL_CLOSE) or not isinstance(record, dict)
+                or record.keys() != {"name", "arguments"}):
             return None
         name, arguments = record["name"], record["arguments"]
         if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
             return None
         results.append((name, arguments))
-        remaining = remaining[match.end():].strip()
+        remaining = remaining[len(_QWEN_TOOL_CLOSE):].lstrip()
     return results or None
 
 
