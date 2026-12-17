@@ -170,13 +170,17 @@ async function serveSaved(page, label, change = saved => saved) {
   const requests = [];
   await page.route(url => url.pathname.startsWith('/api/runs'), route => {
     const url = new URL(route.request().url());
-    requests.push(url.pathname + url.search);
+    requests.push([route.request().method(), url.pathname + url.search]);
     const [, , , runId, part, attemptId, report] = url.pathname.split('/');
     if (!runId) return route.fulfill({ json: { runs: [run], next_offset: null } });
     if (runId !== run.run_id) return route.fulfill({ status: 404, json: { code: 'run_not_found', message: 'Not found.', issues: [], total_issues: 0 } });
     if (!part) return route.fulfill({ json: run });
     if (report === 'preflight') return route.fulfill({ json: saved[`preflight-${numbers.get(attemptId)}`] });
     if (part === 'artifact') return route.fulfill({ json: saved.model });
+    if (part === 'deployment-exports' && !attemptId && route.request().method() === 'GET') {
+      const idle = { state: 'idle' };
+      return route.fulfill({ json: { merged: idle, gguf: idle, ollama: idle } });
+    }
     if (part === 'attempts' || part === 'checkpoints') {
       const items = part === 'attempts' ? saved.attempts.toSorted((a, b) => b.number - a.number) : saved.checkpoints;
       return route.fulfill({ json: { [part]: items, next_offset: null } });
@@ -312,7 +316,7 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   assert.equal(await page.locator('.chart-resume').count(), 0);
   await page.getByRole('button', { name: 'Show the current attempt' }).click();
 
-  // Changing tabs keeps the page where it is, and loads nothing again.
+  // Changing tabs keeps the scroll position and reuses the loaded run details.
   await page.evaluate(() => window.scrollTo(0, 200));
   const before = requests.length;
   const tabs = page.getByRole('navigation', { name: 'Run details' });
@@ -332,12 +336,17 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   assert.equal(await removed.count(), 1);
   assert.match(await removed.textContent(), /^Step 10Attempt 1 · Saved .*Attempt 3 started here/);
 
+  assert.deepEqual(requests.slice(before), []);
+
   await tabs.getByRole('link', { name: 'Model' }).click();
   await page.getByText('This shows the files work, not how good the model is.', { exact: false }).waitFor();
   const files = page.locator('.detail-panel tbody tr');
   assert.deepEqual(await files.locator('td:first-child').allTextContents(), saved.model.files.map(file => file.path));
   assert.deepEqual(await files.locator('td:last-child').allTextContents(), saved.model.files.map(file => file.artifact.sha256));
-  assert.equal(requests.length, before);
+  // Only the new Model tab's deployment statuses load; no run details are fetched again.
+  await page.getByRole('region', { name: 'Deployment exports' })
+    .getByRole('button', { name: 'Build GGUF', exact: true }).waitFor();
+  assert.deepEqual(requests.slice(before), [['GET', `/api/runs/${runId}/deployment-exports`]]);
 
   // A refresh opens the same tab.
   await page.reload();
