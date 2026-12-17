@@ -9,7 +9,7 @@ type Statuses = Record<Target, Status>;
 const url = '/api/runs/{run_id}/deployment-exports';
 const fallback = 'The deployment export could not be checked. Try again.';
 const options: Record<Target, { title: string; help: string; action: string; busy: string; download?: string }> = {
-  merged: { title: 'Merged Safetensors', help: 'Standalone Transformers weights and tokenizer. Larger than the adapter; no separate base needed.',
+  merged: { title: 'Merged Safetensors', help: 'Standalone Transformers weights and tokenizer, built on the CPU from a supported dense base.',
     action: 'Build Safetensors ZIP', busy: 'Merging the model…', download: 'Download Safetensors ZIP' },
   gguf: { title: 'GGUF (Q4_K_M)', help: 'Smaller, quantized model for llama.cpp and compatible local runners.',
     action: 'Build GGUF', busy: 'Building the GGUF…', download: 'Download GGUF' },
@@ -23,7 +23,7 @@ function isStatus(value: unknown): value is Status {
     && (!('message' in value) || value.message === null || typeof value.message === 'string')
     && (!('download' in value) || typeof value.download === 'boolean')
     && (!('ollama_model' in value) || value.ollama_model === null
-      || (typeof value.ollama_model === 'string' && /^modelforge-[a-f0-9]{24}$/.test(value.ollama_model)));
+      || (typeof value.ollama_model === 'string' && /^modelforge-v2-[a-f0-9]{24}$/.test(value.ollama_model)));
 }
 
 function readStatuses(value: unknown): Statuses | null {
@@ -132,9 +132,12 @@ export function DeploymentExports({ client, runId }: { client: Client; runId: st
               })}>{option.download}</a>
             ) : modelName && (
               <div>
-                <p>Last import verified in Ollama. Run <code>ollama run {modelName}</code> to try it.</p>
+                <p>Registration checked in Ollama. Run <code>ollama run {modelName}</code> to try it.</p>
                 <button type="button" className="button button-secondary" onClick={() => void copyCommand(modelName)}>
                   Copy Ollama command
+                </button>{' '}
+                <button type="button" className="button button-secondary" onClick={() => setRefresh(value => value + 1)}>
+                  Recheck Ollama
                 </button>
                 {copyStatus && <p role="status">{copyStatus}</p>}
               </div>
