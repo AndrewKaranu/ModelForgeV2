@@ -25,7 +25,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import ssh_worker
-from .compute_workers import PROFILE_DIR, _WORKER_ID, _parse_profile, _read_profile
+from .compute_workers import PROFILE_DIR, _parse_profile, _read_profile
+from .job_ledger import TrainingAttempt
 from .ssh_attempt_host import SshAttemptHost
 from .ssh_enrollment import EnrollmentError, _absolute_path, _check_identity, _directory, _store_directory
 from .ssh_grants import exact_grant, lookup_grant
@@ -83,19 +84,21 @@ def parse_targets(raw: str | None) -> tuple[str, ...]:
     return tuple(listed)
 
 
-def _pin_copy(directory: Path, worker_id: str, pin: str) -> Path:
+def _pin_copy(directory: Path, worker_id: str, pin: str, *, create: bool = True) -> Path:
     """A controller-private copy of the verified pin that lives as long as the controller does."""
     content = pin.encode("ascii")
     digest = sha256(content).hexdigest()
     path = directory / f"{worker_id.lower()}.{digest}.known_hosts"
-    try:
-        write_new(path, content)
-    except FileExistsError:
-        with open_worker_file(directory, path.name) as stream:
-            info = os.fstat(stream.fileno())
-            if (info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1
-                    or stream.read(len(content) + 1) != content):
-                raise UnsafeFileError("The saved SSH pin does not match the verified profile")
+    if create:
+        try:
+            write_new(path, content)
+        except FileExistsError:
+            pass
+    with _directory(directory) as descriptor, open_worker_file(directory, path.name) as stream:
+        parent, info = os.fstat(descriptor), os.fstat(stream.fileno())
+        if (parent.st_uid != os.geteuid() or parent.st_mode & 0o077 or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or stream.read(len(content) + 1) != content):
+            raise UnsafeFileError("The saved SSH pin does not match the verified profile")
     return path
 
 
@@ -135,22 +138,41 @@ def describe_target(data_dir: Path, worker_id: str) -> str:
 
 def _host(
     data_dir: Path, worker_id: str, launch: Path, preparation: PreparationTransport, reads: ReadTransport,
+    *, retained: TrainingAttempt | None = None,
 ) -> SshAttemptHost | None:
     try:
         record = _profile(data_dir, worker_id)
         identity = Path(record.identity_file)
         pins = launch / "pins"
-        _private_directory(pins)
-        _private_directory(launch / "attempts")
+        if retained is None:
+            _private_directory(pins)
+            _private_directory(launch / "attempts")
         config = SshWorkerConfig(
             host=record.host, port=record.port, user=record.user, host_id=record.host_id,
-            identity_file=identity, known_hosts=_pin_copy(pins, worker_id, record.host_key_pin),
+            identity_file=identity, known_hosts=_pin_copy(pins, worker_id, record.host_key_pin, create=retained is None),
             timeout=max(float(record.timeout), MIN_LAUNCH_PREVIEW_TIMEOUT),
         )
-        return SshAttemptHost(config, state_dir=launch / "attempts", preparation=preparation, reads=reads,
-                              target_sha256=_target(record))
+        host = SshAttemptHost(config, state_dir=launch / "attempts", preparation=preparation, reads=reads,
+                              target_sha256=_target(record), recover_only=retained is not None)
+        if retained is not None and not host.matches_saved_attempt(retained.run_id, retained.attempt_id, retained.fence):
+            return None
+        return host
     except (EnrollmentError, OSError, ValueError, UnsafeFileError):
         return None
+
+
+def retained_ssh_host(
+    data_dir: Path, attempt: TrainingAttempt, *, reads: ReadTransport | None = None,
+) -> SshAttemptHost | None:
+    """Observe, read or stop only a previously launched, still-owned attempt.
+
+    Restarts can preserve those operations after new launches are disabled. Refuse an unknown,
+    changed, missing or unsafe profile, saved attempt record or pin; never write a replacement.
+    """
+    if os.name != "posix" or not attempt.launched or attempt.worker_id in (None, "local") or attempt.kind != "sft":
+        return None
+    return _host(data_dir, attempt.worker_id, data_dir / LAUNCH_DIR,
+                 _exchange, reads or exchange_spooled, retained=attempt)
 
 
 def load_ssh_launch_preview(

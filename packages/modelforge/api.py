@@ -28,7 +28,7 @@ from .local_requests import LocalRequestMiddleware
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment import EnrollmentError
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
-from .ssh_launch_preview import ENV as SSH_LAUNCH_PREVIEW_ENV, load_ssh_launch_preview
+from .ssh_launch_preview import ENV as SSH_LAUNCH_PREVIEW_ENV, load_ssh_launch_preview, retained_ssh_host
 from .ssh_preparation_client import PreparationTransport
 from .ssh_read_client import ReadTransport
 from .ssh_recipe_metadata import load_pinned_remote_recipes
@@ -134,6 +134,7 @@ def build_local_app(
         remote_ready=preview.ready if preview is not None else None,
         remote_grant=preview.grant if preview is not None else None,
         remote_verify=preview.verify if preview is not None else None,
+        recover_host=lambda attempt: retained_ssh_host(data_dir, attempt, reads=ssh_reads),
     )
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.

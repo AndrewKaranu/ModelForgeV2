@@ -333,6 +333,87 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         ], stdout=io.StringIO()), 0)
         self.assert_succeeded_once(self.finish(training.ledger.get(run["run_id"]), training=training))
 
+    def test_restart_with_new_starts_disabled_collects_the_original_attempt_only(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "retained-owner", worker_id=WORKER).json()
+        waiting = self.post(client, "unstarted", worker_id=WORKER).json()
+        self.grant(run)
+        self.grant(waiting)
+        self.plan(train={"wait_for": "go"})
+        self.drive((self.control / "train.waiting").exists, training=training)
+        position = training.ledger.training_attempts()[0].journal_position
+        self.assertGreater(position, 0)
+        restarted, read_only = self.app(preview="")
+        self.assertEqual(read_only.get("/api/training/options").json()["workers"], [])
+        self.assertEqual(self.post(read_only, "new-disabled-target", worker_id=WORKER).status_code, 422)
+        after_restart = len(self.operations)
+        self.release("go")
+        done = self.finish(training.ledger.get(run["run_id"]), training=restarted.state.training)
+        self.assert_succeeded_once(done)
+        self.assertEqual(done.attempt_id, run["attempt_id"])
+        self.assertEqual(restarted.state.training.ledger.get(waiting["run_id"]).state, "queued")
+        operations = {name for name, _ in self.operations[after_restart:]}
+        self.assertTrue({"probe", "read_journal", "read_artifact"} <= operations)
+        self.assertTrue(operations <= {"probe", "read_journal", "read_artifact", "request_stop"})
+        self.assertEqual(len(self.stages("train")), 1)
+
+    def test_disabled_launch_never_replaces_a_pin_or_retries_a_pending_start(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "retained-pending", worker_id=WORKER).json()
+        self.grant(run)
+        self.assertTrue(training.tick())
+        with patch.object(training.hosts[WORKER], "launch", side_effect=SshUnavailable("simulated lost start")):
+            training.tick()
+        self.assertTrue(training.ledger.get(run["run_id"]).worker_active)
+        profile = self.root / "ssh-workers" / f"{WORKER}.json"
+        original = profile.read_bytes()
+        mark = len(self.operations)
+        profile.write_text(json.dumps(json.loads(original) | {"user": "another-user"}))
+        restarted, _ = self.app(preview="")
+        restarted.state.training.tick()
+        self.assertEqual(len(self.operations), mark)
+        self.assertTrue(training.ledger.get(run["run_id"]).worker_active)
+        profile.write_bytes(original)
+        (pin,) = (self.launch / "pins").glob("*.known_hosts")
+        pin_backup = pin.with_suffix(".backup")
+        pin.rename(pin_backup)
+        restarted.state.training.tick()
+        self.assertFalse(pin.exists())  # Recovery cannot recreate its missing pin.
+        self.assertEqual(len(self.operations), mark)
+        pin_backup.rename(pin)
+        restarted.state.training.tick()
+        self.assertIn(("probe", 0), self.operations[mark:])
+        self.assertFalse(any(name == "launch" for name, _ in self.operations))
+        self.assertEqual(self.stages(), [])
+        cancel(training.ledger, run["run_id"])
+        restarted.state.training.tick()
+        self.assertIn(("request_stop", 0), self.operations[mark:])
+        self.assertFalse(training.ledger.get(run["run_id"]).worker_active)
+
+    def test_cancel_during_failed_remote_read_stops_the_original_process_that_tick(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "cancel-during-read", worker_id=WORKER).json()
+        self.grant(run)
+        self.plan(train={"wait_for": "go"})
+        self.drive((self.control / "train.waiting").exists, training=training)
+        mark = len(self.operations)
+        def cancel_during_read(*args):
+            cancel(training.ledger, run["run_id"])
+            raise SshUnavailable("simulated journal transport loss")
+        with patch.object(training.hosts[WORKER], "read_messages", side_effect=cancel_during_read) as read:
+            training.tick()
+        read.assert_called_once()
+        self.assertEqual([pair for pair in self.operations[mark:] if pair[0] == "request_stop"], [("request_stop", 0)])
+        self.assertTrue(training.ledger.get(run["run_id"]).worker_active)
+        done = self.finish(training.ledger.get(run["run_id"]), training=training)
+        self.assertEqual(done.state, "cancelled")
+        self.assertEqual([pair for pair in self.operations[mark:] if pair[0] == "request_stop"], [("request_stop", 0)])
+        self.assertNotIn(("launch", 0), self.operations[mark:])
+        self.assertEqual(len(self.stages("train")), 1)
+
     def test_worker_read_receipt_removed_after_claim_refuses_preparation_until_restored(self):
         app, client = self.app()
         training = app.state.training
@@ -361,13 +442,15 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         self.drive((self.control / "train.waiting").exists, training=training)
         receipt.unlink()
         (self.worker_grants / f"{run['attempt_id']}.start.json").unlink()
+        mark = len(self.operations)
         cancel(training.ledger, run["run_id"])
         self.drive(lambda: not training.ledger.get(run["run_id"]).worker_active, training=training)
         current = training.ledger.get(run["run_id"])
         self.assertEqual(current.state, "cancelled")
         self.assertIn(("request_stop", 0), self.operations)
         self.assertTrue((self.worker_grants / f"{run['attempt_id']}.read.json").is_file())
-        self.assertEqual(self.operations.count(("launch", 0)), 1)
+        self.assertNotIn(("launch", 0), self.operations[mark:])
+        self.assertEqual(len(self.stages("train")), 1)
 
     def test_controller_reads_pinned_recipes_without_a_local_runtime(self):
         runtime = Path(__file__).resolve().parents[1] / "runtimes" / "unsloth"

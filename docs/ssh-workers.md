@@ -181,14 +181,14 @@ The check starts no training and changes nothing saved. It is never automatic: l
 
 ## Disconnects and failures
 
-There is no persistent session and no heartbeat. Each enrollment or test is a separate, bounded one-shot SSH call. "Disconnected" therefore means the current call failed or timed out; it is not a stored connection state.
+There is no persistent session. Each enrollment or connection test is a separate, bounded one-shot SSH call. A running attempt has its own fenced probes, and the run page shows when the original worker last answered.
 
 - A check that returns one of the unavailable states keeps **Unavailable**; a changed worker shows **Changed**; a request that never gets an answer shows **Not checked**. In every case the saved profile and the list are unchanged, and the button reads **Test again**; a later page load starts from **Saved, not connected**.
 - A timeout means no verified acknowledgment arrived within the five-second deadline. The worker may still have received the handshake. ModelForge does not retry automatically.
 - A WSL2 distro that has stopped can time out. Start the distro and its SSH server yourself; ModelForge does not wake it and does not launch a replacement.
 - A controller restart keeps the profiles on disk. The browser confirmation token changes, in-memory test results are forgotten, and the page shows **Saved, not connected** again.
 - A saved worker whose agent version or capabilities changed is reported as **Changed**. Nothing updates it. To enroll the same ID again, stop the controller, remove only `ssh-workers/<lowercase-id>.json` from the data directory, and enroll again with the new expected facts.
-- A disconnected worker is not assumed to have stopped. The controller retains that attempt's worker and cursor until it can verify progress or exit. Do not reuse the worker ID for another host while there is active or uncollected work. Removing a target from the launch allowlist does not cancel a run; restore the original target and private route to reconcile it.
+- A disconnected worker is not assumed to have stopped. The controller retains that attempt's worker and cursor until it can verify progress or exit. Do not reuse the worker ID for another host while there is active or uncollected work. Removing a target from the launch allowlist prevents new starts but does not cancel a run. After restart, the controller can still observe, collect, and stop attempts already launched on the same saved endpoint and host key. It does not send preparation or launch requests in this recovery mode. If the original profile, pinned key, credential, or private route is missing or has changed, restore it to reconnect; the controller will not substitute another host.
 
 ## Troubleshooting
 
@@ -307,7 +307,7 @@ Select the worker in **Start Run**, review the dataset and model, then start to 
      --controller-data-dir /absolute/path/to/controller-data
    ```
 
-The controller checks its own receipt and asks the pinned worker to confirm exact approval before sending a spec or input. A missing or mismatched receipt leaves the attempt queued. Repeating an identical install is safe; it never replaces a different receipt. New runs and retries have new attempt IDs and require new receipts.
+The controller checks its own receipt and asks the pinned worker to confirm exact approval before sending a spec or input. A missing or mismatched receipt leaves the attempt queued. Repeating an identical install is safe; it never replaces a different receipt. New runs and retries have new attempt IDs and require new receipts. Reservations are served in order for each worker; approve or cancel an earlier reservation before expecting the next one to run.
 
 To withdraw permission for **new work** independently on either machine, remove only that attempt's `ATTEMPT_ID.start.json` from that machine's grant folder (on the controller: `<data-dir>/ssh-launch/grants`). It does not stop an already-started process; use **Cancel** for a fenced stop. Retain the worker's `ATTEMPT_ID.read.json` until the controller verifies final files and the worker is no longer active. Expired receipts and temporary worker files can then be archived or removed by the operator; this version does not delete them remotely. A rehearsal attempt saved before endpoint binding was added is not adopted without a new reservation. Do not delete ambiguous old state to make it appear stopped.
 

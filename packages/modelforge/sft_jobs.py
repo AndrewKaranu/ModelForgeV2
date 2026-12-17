@@ -29,6 +29,7 @@ from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import LocalAttemptHost, input_files
 from .run_contracts import JobRun, LaunchTarget, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
+from .ssh_attempt_host import SshAttemptHost
 from .ssh_attempt_observer import SshAttemptObserver
 from .sft_preflight import check_row_support
 from .training_contracts import (
@@ -65,6 +66,7 @@ _CHOOSE_WORKER = "Choose one of the workers listed by the training options, or l
 # How long an attempt has to stop before all of its processes are killed. The supervisor
 # itself gives a stage 10 seconds to exit.
 _KILL_SECONDS = 30.0
+_SSH_STOP_RETRY_SECONDS = 2.0
 _MAX_LAUNCHES = 3
 # How often to look for files left by a stopped controller or a failed cleanup.
 _CLEAN_SECONDS = 300.0
@@ -187,6 +189,7 @@ class SftCoordinator:
         remote_ready: Callable[[AttemptHost], bool] | None = None,
         remote_grant: Callable[[AttemptHost, AttemptSpec], bool] | None = None,
         remote_verify: Callable[[AttemptHost, AttemptSpec], bool] | None = None,
+        recover_host: Callable[[TrainingAttempt], AttemptHost | None] | None = None,
     ):
         """Inject remote observers by attempt ID and pinned hosts by worker ID.
 
@@ -200,6 +203,7 @@ class SftCoordinator:
         # Start requires both the offline controller receipt and proof from the pinned agent.
         self._remote_grant = remote_grant
         self._remote_verify = remote_verify
+        self._recover_host = recover_host
         self._next_remote_check: dict[str, float] = {}
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
@@ -222,6 +226,7 @@ class SftCoordinator:
         # Clean up once at startup, then every few minutes.
         self._next_cleanup = 0.0
         self._stop_requested: dict[str, float] = {}
+        self._next_stop_retry: dict[str, float] = {}
         self._contacts: dict[str, datetime] = {}
 
     @property
@@ -508,9 +513,11 @@ class SftCoordinator:
         try:
             problem = self._save_messages(attempt, host=host) if attempt.active else None
         except ConnectionError as error:
-            # A journal or file that couldn't be fetched says nothing about the attempt. Even if the
-            # probe said `exited`, leave it owned and read again from the saved cursor next tick.
+            # No artifact or completion can be inferred from a failed read. But a cancel
+            # arriving during that read must still be able to issue a fenced stop.
             _LOGGER.warning("Could not read a pinned attempt's journal (%s)", type(error).__name__)
+            if not self._is_active(attempt) and self.ledger.get(attempt.run_id).state == "cancelled":
+                self._finish(attempt, state, None, host)
             return
         self._save_contact(attempt, host)
         active = self._is_active(attempt)
@@ -518,7 +525,9 @@ class SftCoordinator:
             if state == "running" and host.has_started(attempt.attempt_id):
                 return
             if state in ("running", "not_started"):
-                self._launch(attempt, state, host)
+                if host is self.host or self.hosts.get(attempt.worker_id or "") is host:
+                    self._launch(attempt, state, host)
+                # A retained target may be observed or stopped but never launch or prepare.
                 return
             problem = _DISCONNECTED
         self._finish(attempt, state, problem if active else None, host)
@@ -529,9 +538,13 @@ class SftCoordinator:
             return self.host
         if (pinned := self.hosts.get(attempt.worker_id or "")) is not None:
             return pinned
+        if (self._recover_host is not None and attempt.launched and
+                (retained := self._recover_host(attempt)) is not None and retained.worker_id == attempt.worker_id):
+            return retained
         if attempt.attempt_id not in self._refused:
             self._refused.add(attempt.attempt_id)
-            _LOGGER.warning("No host is configured for a launched training attempt's worker; leaving it alone")
+            _LOGGER.warning("Cannot recover the pinned worker for a launched attempt; restore its original profile, "
+                            "host pin, credential and private route. Leaving the attempt owned.")
         return None
 
     def _refuse_assignment(self, attempt: TrainingAttempt) -> None:
@@ -587,8 +600,19 @@ class SftCoordinator:
         host = host or self.host
         assert host is not None
         attempt_id = attempt.attempt_id
-        host.request_stop(attempt_id)
-        requested = self._stop_requested.setdefault(attempt_id, time.monotonic())
+        now = time.monotonic()
+        if isinstance(host, SshAttemptHost):
+            # An acknowledged stop marker is durable. Retry losses with a short bound,
+            # but don't send the same operation every poll while the process exits.
+            if attempt_id not in self._stop_requested:
+                if now < self._next_stop_retry.get(attempt_id, 0):
+                    return
+                self._next_stop_retry[attempt_id] = now + _SSH_STOP_RETRY_SECONDS
+                host.request_stop(attempt_id)
+                self._next_stop_retry.pop(attempt_id, None)
+        else:
+            host.request_stop(attempt_id)
+        requested = self._stop_requested.setdefault(attempt_id, now)
         if time.monotonic() - requested > _KILL_SECONDS:
             # If the supervisor exits first, its guard ends the stages without this.
             host.kill(attempt_id)
@@ -606,7 +630,7 @@ class SftCoordinator:
 
     def _release(self, attempt_id: str) -> None:
         self.ledger.mark_released(attempt_id)
-        for saved in (self._launches, self._launched_at, self._stop_requested, self._contacts):
+        for saved in (self._launches, self._launched_at, self._stop_requested, self._next_stop_retry, self._contacts):
             saved.pop(attempt_id, None)
 
     def _record(self, attempt: TrainingAttempt, error: RunError) -> None:
@@ -794,9 +818,15 @@ class SftCoordinator:
 
     def _save_contact(self, attempt: TrainingAttempt, host: AttemptHost) -> None:
         contact = host.last_contact(attempt.attempt_id)
-        if contact is not None and contact != self._contacts.get(attempt.attempt_id):
-            self.ledger.record_contact(attempt.attempt_id, contact)
-            self._contacts[attempt.attempt_id] = contact
+        prior = self._contacts.get(attempt.attempt_id)
+        if contact is None or contact == prior:
+            return
+        # Retained SSH hosts are reconstructed from their pinned owner record on each poll.
+        # Rate-limit heartbeat writes while still reporting real, verified probe contact.
+        if isinstance(host, SshAttemptHost) and prior is not None and (contact - prior).total_seconds() < 10:
+            return
+        self.ledger.record_contact(attempt.attempt_id, contact)
+        self._contacts[attempt.attempt_id] = contact
 
 
 def _datasets(config: ResolvedSftConfig) -> Iterator[tuple[DatasetSplit, DatasetVersionRef]]:

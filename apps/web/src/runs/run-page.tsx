@@ -219,6 +219,9 @@ function RunHeader({ run, snapshot, loadedAt, heading }: {
           )}
         </section>
       )}
+      {run.requested_worker_id && run.worker_active && run.worker?.health !== 'connected' && (
+        <p className="notice">Waiting for the original SSH worker, {run.requested_worker_id}. Check its private network route, saved profile, host key and dedicated credential. The attempt stays reserved until the controller can verify what happened.</p>
+      )}
       {run.requested_worker_id && run.state === 'finalizing' && (
         <p className="notice">Collecting and verifying files from {run.requested_worker_id}. Large transfers can take longer than training. The download is available only after verification.</p>
       )}

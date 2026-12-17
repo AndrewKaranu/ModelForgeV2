@@ -25,7 +25,7 @@ import re
 import stat
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO
@@ -33,6 +33,7 @@ from typing import BinaryIO
 from .artifact_store import ArtifactIntegrityError
 from .attempt_host import OutputChunk, ProcessState, SpecChangedError
 from .dataset_contracts import ArtifactRef
+from .ssh_enrollment import EnrollmentError, _directory
 from .ssh_preparation_client import PreparationTransport, SshPreparationClient
 from .ssh_read_client import ReadTransport, SshAttemptJournal, exchange_spooled
 from .ssh_worker import _TOKEN, _unique_fields, SshUnavailable, SshWorkerConfig, SshWorkerError, SshWorkerTransport
@@ -59,7 +60,7 @@ class SavedAttempt:
 class SshAttemptHost:
     def __init__(
         self, config: SshWorkerConfig, *, state_dir: Path, preparation: PreparationTransport,
-        reads: ReadTransport = exchange_spooled, target_sha256: str,
+        reads: ReadTransport = exchange_spooled, target_sha256: str, recover_only: bool = False,
     ) -> None:
         if not state_dir.is_absolute():
             raise ValueError("The attempt record directory must be an absolute path")
@@ -70,6 +71,8 @@ class SshAttemptHost:
         self._state_dir = state_dir
         self._preparation = preparation
         self._reads = reads
+        self._recover_only = recover_only
+        self._last_contact: dict[str, datetime] = {}
         self._worker = SshWorkerTransport(config)
         # The last verified process state per attempt. `has_started` answers from it, so the
         # coordinator must probe first, as it does.
@@ -113,12 +116,16 @@ class SshAttemptHost:
     def _load(self, attempt_id: str) -> SavedAttempt:
         path = self._path(attempt_id)
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
-                    or info.st_nlink != 1 or not 0 < info.st_size <= 4096):
-                raise UnsafeFileError("The saved attempt record must be private")
-            content = stream.read(4097)
+        with _directory(path.parent) as directory:
+            parent = os.fstat(directory)
+            if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+                raise UnsafeFileError("The saved attempt directory must be private")
+            with os.fdopen(os.open(path.name, flags, dir_fd=directory), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                        or info.st_nlink != 1 or not 0 < info.st_size <= 4096):
+                    raise UnsafeFileError("The saved attempt record must be private")
+                content = stream.read(4097)
         if len(content) > 4096:
             raise ValueError("The saved attempt record exceeds its size limit")
         fields = json.loads(content, object_pairs_hook=_unique_fields)
@@ -130,6 +137,16 @@ class SshAttemptHost:
         ):
             raise ValueError("The saved attempt record does not belong to this worker")
         return saved
+
+    def matches_saved_attempt(self, run_id: str, attempt_id: str, fence: str) -> bool:
+        """Bind recovery to the known run and endpoint without contacting the worker."""
+        try:
+            saved = self._load(attempt_id)
+            # Only the current attempt has a fence on the run row; for previous launched
+            # attempts the immutable record carries the old fence for observation and cleanup.
+            return saved.run_id == run_id and (not fence or saved.fence == fence)
+        except (EnrollmentError, OSError, TypeError, UnsafeFileError, ValueError):
+            return False
 
     def _journal(self, attempt_id: str) -> SshAttemptJournal:
         saved = self._load(attempt_id)
@@ -145,6 +162,8 @@ class SshAttemptHost:
         open_checkpoint: Callable[[ArtifactFile], BinaryIO],
     ) -> None:
         """Send the spec and every declared input, then publish. Each step is safe to repeat."""
+        if self._recover_only:
+            raise SshUnavailable("A retained remote attempt cannot prepare new work")
         if not isinstance(spec, AttemptSpec):
             raise ValueError("SSH workers run only training attempts")
         content = spec.encode()
@@ -172,11 +191,15 @@ class SshAttemptHost:
 
     def verify_authorized(self, spec: AttemptSpec) -> bool:
         """Confirm the pinned agent's exact start/read grants without sending job inputs."""
+        if self._recover_only:
+            return False
         worker = SshWorkerTransport(replace(self._config, timeout=min(self._config.timeout, 8)))
         return worker.verify_authorized(spec.attempt_id, fence=spec.fence, spec_sha256=sha256(spec.encode()).hexdigest())
 
     def launch(self, spec: AttemptSpec | EvalAttemptSpec) -> None:
         """Ask the agent to launch the saved digest. A lost reply raises; repeating it is safe."""
+        if self._recover_only:
+            raise SshUnavailable("A retained remote attempt cannot launch new work")
         saved = self._load(spec.attempt_id)
         if sha256(spec.encode()).hexdigest() != saved.spec_sha256 or spec.fence != saved.fence:
             raise SpecChangedError("The attempt's spec is not the one that was sent")
@@ -188,9 +211,10 @@ class SshAttemptHost:
         try:
             saved = self._load(attempt_id)
             state = self._worker.probe(attempt_id, fence=saved.fence)
-        except (OSError, ValueError, TypeError, UnsafeFileError, SshWorkerError):
+        except (EnrollmentError, OSError, ValueError, TypeError, UnsafeFileError, SshWorkerError):
             # A missing or unreadable local record, or no verified answer. None of this says the attempt ended.
             return "unknown"
+        self._last_contact[attempt_id] = datetime.now(UTC)
         if state == "not_started":
             self._seen_started.discard(attempt_id)
         else:
@@ -210,7 +234,7 @@ class SshAttemptHost:
         """Return only after the agent acknowledges the fenced stop. Anything else raises."""
         try:
             saved = self._load(attempt_id)
-        except (OSError, ValueError, TypeError, UnsafeFileError):
+        except (EnrollmentError, OSError, ValueError, TypeError, UnsafeFileError):
             raise SshUnavailable("No saved identity for this attempt, so no verified stop is possible") from None
         self._worker.request_stop(attempt_id, fence=saved.fence)
 
@@ -218,7 +242,7 @@ class SshAttemptHost:
         """No wire operation exists. The coordinator keeps probing and retrying the stop."""
 
     def last_contact(self, attempt_id: str) -> datetime | None:
-        return None
+        return self._last_contact.get(attempt_id)
 
     def read_output(self, attempt_id: str, offset: int, *, final: bool) -> OutputChunk:
         raise UnsafeFileError("Terminal output is not served over SSH yet")
@@ -236,6 +260,8 @@ class SshAttemptHost:
 
     def discard_files(self, attempt_id: str) -> None:
         """No wire operation exists, so the worker keeps its files."""
+        self._last_contact.pop(attempt_id, None)
+        self._seen_started.discard(attempt_id)
 
     def attempts_to_clean(self) -> set[str]:
         return set()
