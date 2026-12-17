@@ -148,7 +148,7 @@ def _check_content(
     for index, message in enumerate(row.messages):
         is_assistant = isinstance(message, AssistantMessage)
         if final_reply_only and is_assistant and index not in spans:
-            continue  # Each earlier reply is checked in its own inference context.
+            continue  # Earlier replies are checked separately in the actual inference prompt.
         # Compare an assistant message without later ones, which may depend on its calls.
         start, end = spans.get(index, (0, len(full)))
         following = () if is_assistant else row.messages[index + 1:]
@@ -173,6 +173,45 @@ def _check_content(
         others = row.tools[:number] + row.tools[number + 1:]
         if not _includes(full, tool.name) or unchanged(full, row.messages, others):
             raise RenderError("content_not_rendered", "The chat template leaves out a tool definition.")
+
+
+def _check_assistant_history(
+    tokenizer: Any, recipe: ModelRecipe, history: Sequence[Message], tools: Sequence[ToolDefinition], prompt: str,
+) -> None:
+    """Require earlier assistant meaning in this inference context, not its original formatting."""
+    # A matching string elsewhere (e.g. tool definition or result) is not proof the earlier turn survived.
+    marker = "modelforge_history_probe"
+    while marker in prompt:
+        marker += "_"
+
+    for index, message in enumerate(history):
+        if not isinstance(message, AssistantMessage):
+            continue
+
+        def shows_change(**fields: Any) -> bool:
+            changed = (*history[:index], message.model_copy(update=fields), *history[index + 1:])
+            try:
+                updated = render_chat(tokenizer, recipe, changed, tools, add_generation_prompt=True)
+            except RenderError:
+                return False  # Failure is not evidence that historical content is preserved.
+            return marker in updated
+
+        text = (message.content or "").strip()
+        if text and (not _includes(prompt, text) or not shows_change(content=marker)):
+            raise RenderError(
+                "content_not_rendered", f"The inference prompt leaves out text from earlier message {index + 1}.",
+            )
+        for number, call in enumerate(message.tool_calls):
+            calls = message.tool_calls
+            # Keep call IDs and position so linked results and ordinary renderer semantics are preserved.
+            changed_name = call.model_copy(update={"name": marker})
+            changed_args = call.model_copy(update={"arguments": {**call.arguments, marker: marker}})
+            if (not _includes(prompt, call.name)
+                    or not shows_change(tool_calls=(*calls[:number], changed_name, *calls[number + 1:]))
+                    or (call.arguments and not shows_change(tool_calls=(*calls[:number], changed_args, *calls[number + 1:])))):
+                raise RenderError(
+                    "content_not_rendered", f"The inference prompt leaves out a tool call from earlier message {index + 1}.",
+                )
 
 
 def _tokenize(tokenizer: Any, text: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -241,6 +280,7 @@ def encode_reply_rows(tokenizer: Any, recipe: ModelRecipe, row: ConversationRow)
             raise RenderError("prefix_unstable", f"Message {index + 1} doesn't follow its inference prompt.")
         start, end = len(prefix), len(full)
         _check_content(tokenizer, recipe, turn, full, {index: (start, end)}, final_reply_only=True)
+        _check_assistant_history(tokenizer, recipe, turn.messages[:-1], turn.tools, prefix)
         try:
             encoded = tokenizer(full, add_special_tokens=False, return_offsets_mapping=True)
             ids = tuple(encoded["input_ids"])

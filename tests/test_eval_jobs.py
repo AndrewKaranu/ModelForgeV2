@@ -20,6 +20,7 @@ from test_evaluation import rows
 from test_sft_jobs import TrainingTestCase, publish
 
 from modelforge.api import build_local_app
+from modelforge.eval_jobs import EvalConfigError
 from modelforge.eval_scoring import case_from_row
 from modelforge.evaluation_contracts import EvalReport, EvalRequest, ResolvedEvalConfig
 from modelforge.job_ledger import JobError
@@ -130,6 +131,54 @@ class EvaluationJobTests(TrainingTestCase):
                     self.assertEqual(restored, {**adapted, "overlap": None})
                     comparison = client.get(f"/api/evaluations/compare?base={base.run_id}&tuned={tuned.run_id}")
                     self.assertEqual(comparison.json(), {**counts, "tuned_overlap": None})
+
+    def test_older_local_adapter_uses_current_compatible_evidence_without_rewriting_lineage(self):
+        recipe_id = "local-hf-" + "a" * 24
+        original = RECIPE.model_copy(update={"recipe_id": recipe_id, "local_worker_sha256": "1" * 64})
+        newer = original.model_copy(update={"runtime_id": "updated-local-lock", "local_worker_sha256": "2" * 64})
+        active = {recipe_id: original}
+        self.training.recipes = active
+        self.training.recipe_catalog = lambda: (active, ())
+        sft = self.request.sft.model_copy(update={"recipe": original.ref})
+        trained = self.finish(self.training.submit(self.request.model_copy(update={"sft": sft}), "original-local"))
+        self.assertEqual(trained.state, "succeeded")
+        with self.ledger.artifacts.open(trained.artifact) as stream:
+            before = stream.read()
+        manifest = ModelArtifactManifest.model_validate_json(before)
+        self.assertEqual(manifest.resolved_config.recipe, original)
+        evaluate = self.request_for(adapter=trained.run_id)
+
+        def refuse(candidate, text):
+            active[recipe_id] = candidate
+            with self.assertRaises(EvalConfigError) as found:
+                self.training.submit_evaluation(evaluate, "local-eval")
+            self.assertIn(text, str(found.exception))
+
+        refuse(newer.model_copy(update={"status": "unverified", "local_worker_sha256": None}), "smoke test")
+        for changed in ({"tokenizer_revision": "3" * 40}, {"chat_template_sha256": "4" * 64},
+                        {"recipe_version": original.recipe_version + 1}):
+            with self.subTest(changed=changed):
+                refuse(newer.model_copy(update=changed), "not compatible")
+        active[recipe_id] = newer
+        tuned = self.finish(self.training.submit_evaluation(evaluate, "local-eval"))
+        self.assertEqual(tuned.state, "succeeded")
+        with self.ledger.artifacts.open(tuned.artifact) as stream:
+            report = EvalReport.model_validate_json(stream.read())
+        self.assertEqual(report.model.manifest, trained.artifact)
+        self.assertEqual(report.model.recipe, original.ref)
+        self.assertEqual(report.protocol.runtime_id, newer.runtime_id)
+        self.assertEqual(report.runtime.runtime_id, newer.runtime_id)
+        with self.ledger.artifacts.open(trained.artifact) as stream:
+            self.assertEqual(stream.read(), before)
+
+        queued = self.training.submit_evaluation(evaluate, "queued-before-retest")
+        activity = len(self.stages())
+        self.assertTrue(self.training.tick())
+        active[recipe_id] = newer.model_copy(update={"status": "unverified", "local_worker_sha256": None})
+        ended = self.finish(queued)
+        self.assertEqual(ended.state, "failed")
+        self.assertEqual(ended.error.code, "config_invalid")
+        self.assertEqual(len(self.stages()), activity)
 
     def test_a_queued_legacy_evaluation_retries_with_its_original_scorer(self):
         serialize = ResolvedEvalConfig.model_dump_json

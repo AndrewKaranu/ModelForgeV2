@@ -9,8 +9,9 @@ from typing import Any
 from .base_snapshot import BaseModelUnavailableError, find_base_snapshot
 from .chat_rendering import RecipeRefusedError, RenderError, prompt_sha256, render_chat
 from .dataset_contracts import TextMessage
+from .greedy_decode import decode_greedy
 from .playground_contracts import (
-    PLAYGROUND_INPUT_BYTES, PLAYGROUND_TIMEOUT, PlaygroundFailure, PlaygroundReply, PlaygroundResult, PlaygroundSpec,
+    PLAYGROUND_SPEC_BYTES, PLAYGROUND_TIMEOUT, PlaygroundFailure, PlaygroundReply, PlaygroundResult, PlaygroundSpec,
 )
 from .unsloth_loading import load_adapter, load_base, load_tokenizer
 from .worker_preflight import check_runtime
@@ -22,22 +23,10 @@ class PlaygroundRefused(Exception):
 
 
 def _generate(model: Any, tokenizer: Any, torch: Any, inputs: Any, limit: int) -> PlaygroundReply:
-    prompt_length = inputs["input_ids"].shape[1]
-    with torch.no_grad():
-        answer = model.generate(
-            **inputs, max_new_tokens=limit, do_sample=False, num_beams=1,
-            temperature=None, top_p=None, pad_token_id=tokenizer.pad_token_id, return_dict_in_generate=True,
-        )
-    tokens = answer.sequences[0, prompt_length:]
-    if not 0 < len(tokens) <= limit:
+    reply = decode_greedy(model, tokenizer, torch, inputs, limit)
+    if reply.finish == "error" or not reply.text.strip():
         raise PlaygroundRefused("no_reply")
-    eos = model.generation_config.eos_token_id
-    stop_ids = (eos,) if isinstance(eos, int) else eos or ()
-    finish = "length" if len(tokens) == limit and int(tokens[-1]) not in stop_ids else "stop"
-    text = tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-    if not text.strip():
-        raise PlaygroundRefused("no_reply")
-    return PlaygroundReply(text=text, finish=finish)
+    return PlaygroundReply(text=reply.text, finish=reply.finish)
 
 
 def compare(spec: PlaygroundSpec, runtime_dir: Path, adapter_dir: Path) -> PlaygroundResult:
@@ -59,7 +48,9 @@ def compare(spec: PlaygroundSpec, runtime_dir: Path, adapter_dir: Path) -> Playg
     inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
     limit = request.max_new_tokens
     count = inputs["input_ids"].shape[1]
-    if not count or count + limit > recipe.max_seq_length_limit:
+    if not count:
+        raise PlaygroundRefused("prompt_not_renderable")
+    if count + limit > recipe.max_seq_length_limit:
         raise PlaygroundRefused("prompt_too_long")
     inputs = inputs.to("cuda")
 
@@ -67,10 +58,12 @@ def compare(spec: PlaygroundSpec, runtime_dir: Path, adapter_dir: Path) -> Playg
                       max_seq_length=count + limit)
     FastLanguageModel.for_inference(model)
     if getattr(model, "max_seq_length", 0) < count + limit:
-        raise PlaygroundRefused("prompt_too_long")
+        raise PlaygroundRefused("runtime_mismatch")
     base = _generate(model, tokenizer, torch, inputs, limit)
     tuned_model = load_adapter(model, adapter_dir)
     FastLanguageModel.for_inference(tuned_model)
+    if getattr(tuned_model, "max_seq_length", 0) < count + limit:
+        raise PlaygroundRefused("runtime_mismatch")
     tuned = _generate(tuned_model, tokenizer, torch, inputs, limit)
     return PlaygroundResult(prompt_sha256=prompt_sha256(prompt), runtime=checked.runtime, base=base, tuned=tuned)
 
@@ -84,14 +77,16 @@ def main(arguments: list[str]) -> int:
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
     try:
         # This comes from the controller, not a browser-selected file or executable.
-        spec = PlaygroundSpec.model_validate_json(sys.stdin.buffer.read(PLAYGROUND_INPUT_BYTES))
+        spec = PlaygroundSpec.model_validate_json(sys.stdin.buffer.read(PLAYGROUND_SPEC_BYTES + 1))
         answer = compare(spec, Path(runtime), Path(adapter))
     except PlaygroundRefused as error:
         answer = error.failure
     except BaseModelUnavailableError:
         answer = PlaygroundFailure(code="base_unavailable")
-    except (RecipeRefusedError, RenderError):
-        answer = PlaygroundFailure(code="invalid_prompt")
+    except RecipeRefusedError:
+        answer = PlaygroundFailure(code="recipe_unavailable")
+    except RenderError:
+        answer = PlaygroundFailure(code="prompt_not_renderable")
     except Exception:
         # Library errors may contain file paths or prompt text. Don't reflect or log them.
         answer = PlaygroundFailure(code="generation_failed")

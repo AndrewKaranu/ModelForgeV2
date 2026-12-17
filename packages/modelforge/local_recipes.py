@@ -4,6 +4,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 import tomllib
@@ -16,13 +17,17 @@ from uuid import uuid4
 
 from .base_snapshot import HUB_ENDPOINT, LOCAL_MODEL_FILES, download_local_snapshot
 from .chat_rendering import render_chat
+from .compute_inventory import _nvidia_smi
 from .dataset_contracts import ArtifactRef, ConversationRow, _Contract
 from .eval_scoring import parse_qwen_tool_calls, supports_tool_calls
-from .local_attempt_host import LocalAttemptHost, input_files
+from .local_attempt_host import LocalAttemptHost, input_files, worker_environment
+from .process_lock import try_lock
 from .training_contracts import (
     DatasetVersionRef, ModelArtifactManifest, ModelRecipe, RuntimeFingerprint, SftRequest, resolve_sft_request,
 )
-from .worker_preflight import STAGE_FILE, _runtime_id, check_host, machine_sha256, worker_sha256
+from .worker_preflight import (
+    STAGE_FILE, TRAINER_SOURCES, _runtime_id, check_host, machine_sha256, trainer_sha256, worker_sha256,
+)
 from .worker_protocol import (
     START_SECONDS, AttemptFailed, AttemptSpec, ModelSaved, PreflightReported, sync_directory, write_new,
 )
@@ -41,6 +46,8 @@ _TARGETS = {
     "phi3": ("qkv_proj", "o_proj"),
     "deepseek_v3": ("q_b_proj", "kv_b_proj", "o_proj"),
 }
+_GPU_ID = re.compile(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_DRIVER = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 _METADATA = tuple(name for name in LOCAL_MODEL_FILES if "safetensors" not in name)
 
 
@@ -52,6 +59,7 @@ class LocalRecipeRecord(_Contract):
     recipe: ModelRecipe
     tested_at: datetime | None = None
     machine: str | None = None
+    gpu_inventory: str | None = None
     runtime: RuntimeFingerprint | None = None
 
 
@@ -71,11 +79,59 @@ def runtime_id(runtime_dir: Path) -> str:
     return _runtime_id(raw, unsloth)
 
 
+def _gpu_inventory_sha256() -> str:
+    """Detect an inventory, driver or visibility change without importing CUDA/torch."""
+    tool = _nvidia_smi()
+    if tool is None:
+        raise LocalRecipeError("Could not identify the current NVIDIA GPU. Check nvidia-smi, then rerun the smoke test.")
+    try:
+        result = subprocess.run(
+            [tool, "--query-gpu=uuid,driver_version", "--format=csv,noheader"],
+            env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=3, check=True,
+        )
+        if not 0 < len(result.stdout) <= 8192:
+            raise ValueError
+        rows = [tuple(field.strip() for field in line.split(",")) for line in result.stdout.decode("ascii").splitlines()]
+        if any(len(row) != 2 or not _GPU_ID.fullmatch(row[0]) or not _DRIVER.fullmatch(row[1]) for row in rows):
+            raise ValueError
+        if len({row[0] for row in rows}) != len(rows):
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise LocalRecipeError(
+            "Could not identify the current NVIDIA GPU. Check nvidia-smi, then rerun the smoke test.",
+        ) from None
+    # Preserve device order. CUDA selection may be by physical index or UUID.
+    visible = worker_environment().get("CUDA_VISIBLE_DEVICES")
+    return sha256(json.dumps([rows, visible], separators=(",", ":")).encode()).hexdigest()
+
+
+def _verification_context(runtime_dir: Path) -> tuple[str, str, str]:
+    return (
+        machine_sha256(), _gpu_inventory_sha256(),
+        trainer_sha256((*TRAINER_SOURCES, runtime_dir / STAGE_FILE)),
+    )
+
+
+def _verification_matches(saved: LocalRecipeRecord, current: str, context: tuple[str, str, str] | None) -> bool:
+    if context is None or saved.tested_at is None or saved.runtime is None:
+        return False
+    machine, gpus, trainer = context
+    return (
+        saved.machine == machine and saved.gpu_inventory == gpus
+        and saved.recipe.runtime_id == saved.runtime.runtime_id == current
+        and saved.runtime.packages.get("modelforge_trainer") == trainer
+        and worker_sha256(saved.runtime, machine=machine) == saved.recipe.local_worker_sha256
+    )
+
+
 def load_recipe_catalog(runtime_dir: Path, data_dir: Path | None = None) -> tuple[dict[str, ModelRecipe], tuple[str, ...]]:
     """Keep valid entries available and surface per-file failures separately."""
     recipes: dict[str, ModelRecipe] = {}
     duplicates = set()
     warnings = []
+    checked_context = False
+    context = None
     for path, local in _catalog_files(runtime_dir, data_dir):
         try:
             if path.is_symlink() or path.stat().st_size > 1024 * 1024 or not path.is_file():
@@ -87,14 +143,18 @@ def load_recipe_catalog(runtime_dir: Path, data_dir: Path | None = None) -> tupl
                 if path.stem != recipe.recipe_id or not _RECIPE_ID.fullmatch(recipe.recipe_id):
                     raise ValueError("Not a valid local recipe file")
                 current = runtime_id(runtime_dir)
-                if recipe.status == "verified" and (
-                    recipe.runtime_id != current or saved.machine != machine_sha256()
-                    or saved.runtime is None or worker_sha256(saved.runtime) != recipe.local_worker_sha256
-                ):
-                    warnings.append(f"Local recipe {recipe.recipe_id} needs its smoke test again.")
-                    recipe = recipe.model_copy(update={
-                        "runtime_id": current, "status": "unverified", "local_worker_sha256": None,
-                    })
+                if recipe.status == "verified":
+                    if not checked_context:
+                        checked_context = True
+                        try:
+                            context = _verification_context(runtime_dir)
+                        except (OSError, RuntimeError, ValueError):
+                            pass  # An unmeasurable worker is not a currently verified one.
+                    if not _verification_matches(saved, current, context):
+                        warnings.append(f"Local recipe {recipe.recipe_id} needs its smoke test again.")
+                        recipe = recipe.model_copy(update={
+                            "runtime_id": current, "status": "unverified", "local_worker_sha256": None,
+                        })
             else:
                 recipe = ModelRecipe.model_validate_json(raw)
                 if recipe.recipe_id.startswith(_LOCAL):
@@ -371,20 +431,37 @@ def _smoke(recipe: ModelRecipe, runtime: Path, scratch: Path, timeout: int) -> M
 def verify_recipe(
     recipe_id: str, runtime: Path, data_dir: Path, *, use_hf_token: bool = False, timeout: int = 1200,
 ) -> ModelRecipe:
-    record = _read(data_dir, recipe_id)
-    candidate = record.recipe.model_copy(update={
-        "runtime_id": runtime_id(runtime), "status": "unverified", "local_worker_sha256": None,
-    })
-    machine_sha256()  # Require a machine identity before doing expensive work.
-    if issues := check_host():
-        raise LocalRecipeError(" ".join(issue.message for issue in issues))
-    download_local_snapshot(candidate, hf_token=_auth(use_hf_token))
-    with TemporaryDirectory(prefix="recipe-smoke-", dir=data_dir) as work:
-        manifest = _smoke(candidate, runtime, Path(work), timeout)
-    promoted = candidate.model_copy(update={"status": "verified", "local_worker_sha256": worker_sha256(manifest.runtime)})
-    _save(data_dir, LocalRecipeRecord(recipe=promoted, tested_at=datetime.now(UTC),
-                                    machine=machine_sha256(), runtime=manifest.runtime), replace=True)
-    return promoted
+    path = _recipe_path(data_dir, recipe_id)
+    # Serialize retests of the same record; only the retest that owns this lock can publish evidence.
+    if not path.parent.is_dir():
+        raise LocalRecipeError("This local recipe file is missing or unreadable. Add the model again.")
+    lock = try_lock(path.with_suffix(".verify.lock"))
+    if lock is None:
+        raise LocalRecipeError("This recipe is already being retested.")
+    try:
+        record = _read(data_dir, recipe_id)
+        candidate = record.recipe.model_copy(update={"status": "unverified", "local_worker_sha256": None})
+        # Invalidate before any dependency, GPU, credential, or smoke check can fail or be interrupted.
+        _save(data_dir, LocalRecipeRecord(recipe=candidate), replace=True)
+        candidate = candidate.model_copy(update={"runtime_id": runtime_id(runtime)})
+        if issues := check_host():
+            raise LocalRecipeError(" ".join(issue.message for issue in issues))
+        machine, gpus, trainer = _verification_context(runtime)
+        download_local_snapshot(candidate, hf_token=_auth(use_hf_token))
+        with TemporaryDirectory(prefix="recipe-smoke-", dir=data_dir) as work:
+            manifest = _smoke(candidate, runtime, Path(work), timeout)
+        if (runtime_id(runtime) != candidate.runtime_id or _verification_context(runtime) != (machine, gpus, trainer)
+                or manifest.runtime.runtime_id != candidate.runtime_id
+                or manifest.runtime.packages.get("modelforge_trainer") != trainer):
+            raise LocalRecipeError("The GPU or runtime changed during the smoke test. Run it again.")
+        promoted = candidate.model_copy(update={
+            "status": "verified", "local_worker_sha256": worker_sha256(manifest.runtime, machine=machine),
+        })
+        _save(data_dir, LocalRecipeRecord(recipe=promoted, tested_at=datetime.now(UTC),
+                                        machine=machine, gpu_inventory=gpus, runtime=manifest.runtime), replace=True)
+        return promoted
+    finally:
+        os.close(lock)
 
 
 def main(arguments: list[str] | None = None) -> int:

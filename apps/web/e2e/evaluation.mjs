@@ -200,6 +200,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
     const random = crypto.getRandomValues.bind(crypto);
     crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 0, array) : random(array));
   });
+  await page.getByText(/Start blind review before exposing the labeled case outputs/).waitFor();
   await page.getByRole('link', { name: 'Start blind review' }).click();
   await page.getByRole('heading', { name: 'Blind review', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
@@ -207,6 +208,27 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
   assert.equal(await page.getByRole('table').count(), 0);
+  const assignment = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('modelforge.blind-vote.v1:')));
+  assert(assignment);
+  assert.deepEqual(JSON.parse(assignment[1]), { aIsBase: true });
+  const firstShown = await page.locator('.evaluation-output pre').allTextContents();
+  await page.getByRole('button', { name: 'Skip to next case', exact: true }).click();
+  await page.getByRole('heading', { name: 'Case 2 of 32', exact: true }).waitFor();
+  await page.evaluate(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
+  await page.getByRole('button', { name: 'Previous case', exact: true }).click();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.evaluation-output pre').allTextContents(), firstShown);
+  await page.addInitScript(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
+  await page.reload();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.evaluation-output pre').allTextContents(), firstShown);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), assignment[0]), assignment[1]);
   const otherTab = await context.newPage();
   await otherTab.addInitScript(() => {
     const random = crypto.getRandomValues.bind(crypto);
@@ -215,13 +237,17 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await otherTab.goto(page.url());
   await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   const beforeVote = await otherTab.locator('.evaluation-output pre').allTextContents();
+  assert.deepEqual(beforeVote, firstShown);
   await page.getByRole('button', { name: 'Prefer A', exact: true }).focus();
   await page.keyboard.press('Enter');
   await until(() => page.getByText('Vote recorded: Prefer A.', { exact: true }).evaluate(element => element === document.activeElement), 'keyboard focus on confirmation');
+  await otherTab.getByText(/Preference totals \(1 of 32 voted\)/).waitFor();
+  // A vote from another tab refreshes the counts, but should not reveal this tab's ballot.
+  await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   await otherTab.getByRole('button', { name: 'Prefer B', exact: true }).click();
   await otherTab.getByText(/A vote was already recorded in this browser/).waitFor();
-  await otherTab.getByRole('heading', { name: 'Response A (tuned)', exact: true }).waitFor();
-  await otherTab.getByText(/Prefer B was the saved choice/).waitFor();
+  await otherTab.getByRole('heading', { name: 'Response A (base)', exact: true }).waitFor();
+  await otherTab.getByText(/Prefer A was the saved choice/).waitFor();
   assert.deepEqual(await otherTab.locator('.evaluation-output pre').allTextContents(), beforeVote);
   await otherTab.close();
   const identity = await page.getByRole('heading', { name: /^Response A \(/ }).innerText();

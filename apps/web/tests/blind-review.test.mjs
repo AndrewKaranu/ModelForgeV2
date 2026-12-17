@@ -51,3 +51,42 @@ test('blind review routes preserve selected evaluation IDs', async t => {
   assert.deepEqual(parseEvaluationRoute(blindReviewPath('base/a', 'adapt b')), { page: 'blind', base: 'base/a', tuned: 'adapt b' });
   assert.deepEqual(parseEvaluationRoute('#/evaluations/blind/../tuned'), { page: 'not-found' });
 });
+
+test('first exposure fixes order before a vote and concurrent tabs retain the first vote', async t => {
+  const load = await moduleLoader(t);
+  const { exposeBallot, readBlindVote, submitBlindVote } = await load('/src/evaluation/blind-review-data.ts');
+  const entries = new Map();
+  const storage = () => ({ getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) });
+  let chain = Promise.resolve();
+  const lock = (_key, work) => {
+    const next = chain.then(work);
+    chain = next.then(() => {}, () => {});
+    return next;
+  };
+  const [a, b] = await Promise.all([
+    exposeBallot('pair', storage, lock, () => true), exposeBallot('pair', storage, lock, () => false),
+  ]);
+  assert.deepEqual(a, { ballot: { aIsBase: true }, persisted: true });
+  assert.deepEqual(b, a);
+  assert.equal(entries.get('pair'), '{"aIsBase":true}');
+  assert.equal(readBlindVote('pair', storage), null);
+  const [first, second] = await Promise.all([
+    submitBlindVote('pair', { aIsBase: true, choice: 'a' }, storage, lock),
+    submitBlindVote('pair', { aIsBase: true, choice: 'b' }, storage, lock),
+  ]);
+  assert.equal(first.alreadyVoted, false);
+  assert.equal(second.alreadyVoted, true);
+  assert.deepEqual(second.vote, first.vote);
+  assert.deepEqual(readBlindVote('pair', storage), first.vote);
+});
+
+test('blocked storage or locks still give the same side order without prompts', async t => {
+  const load = await moduleLoader(t);
+  const { exposeBallot } = await load('/src/evaluation/blind-review-data.ts');
+  const denied = () => { throw new Error('Blocked by browser'); };
+  const [a, b] = await Promise.all([
+    exposeBallot('pair', denied, denied, () => true), exposeBallot('pair', denied, denied, () => false),
+  ]);
+  assert.deepEqual(a, b);
+  assert.equal(a.persisted, false);
+});
