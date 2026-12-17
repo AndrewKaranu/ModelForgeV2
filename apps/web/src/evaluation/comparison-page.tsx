@@ -32,6 +32,10 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
           <a href={runPath(base, 'results')}>Base results · <code title={base}>{base.slice(0, 8)}</code></a>
           <a href={runPath(tuned, 'results')}>Tuned results · <code title={tuned}>{tuned.slice(0, 8)}</code></a>
         </div>
+        <div role="status" className="visually-hidden">
+          {answer?.comparable && !!answer.tuned_overlap &&
+            'Training or validation overlap detected. Scores may be inflated.'}
+        </div>
         {failed ? <p role="alert">The comparison couldn’t be loaded.
           {' '}<button className="text-button" onClick={() => setReload(reload + 1)}>Retry comparison</button></p>
           : !answer ? <p role="status">Checking compatibility…</p>
@@ -55,7 +59,10 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
   );
 }
 
+const pageSize = 50;
+
 function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProps & { changes: ComparableEval['rows'] }) {
+  const [pages, setPages] = useState({ fixed: 0, regressed: 0, not_paired: 0 });
   const [opened, setOpened] = useState<string | null>(null);
   const [reports, setReports] = useState<{ base: EvalReport; tuned: EvalReport } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -87,12 +94,28 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
       {(['fixed', 'regressed', 'not_paired'] as const).map(change => {
         const group = changes.filter(row => row.change === change);
         if (change === 'not_paired' && !group.length) return null;
+        const label = change === 'fixed' ? 'Improved' : change === 'regressed' ? 'Regressed' : 'Not scored by both models';
+        const start = pages[change] * pageSize;
+        const end = Math.min(group.length, start + pageSize);
+        function goTo(page: number) {
+          setOpened(null);
+          setPages(previous => ({ ...previous, [change]: page }));
+        }
         return (
           <section key={change} className="evaluation-changes">
-            <h3>{change === 'fixed' ? 'Improved' : change === 'regressed' ? 'Regressed' : 'Not scored by both models'} ({group.length})</h3>
+            <h3>{label} ({group.length})</h3>
+            {group.length > pageSize && (
+              <nav aria-label={`${label} cases`}>
+                <button type="button" className="text-button" disabled={!start}
+                  onClick={() => goTo(pages[change] - 1)}>Previous</button>
+                <span role="status"> {start + 1}–{end} of {group.length} </span>
+                <button type="button" className="text-button" disabled={end === group.length}
+                  onClick={() => goTo(pages[change] + 1)}>Next</button>
+              </nav>
+            )}
             {!group.length && <p className="detail-note">No cases in this group.</p>}
             <ul className="evaluation-cases">
-              {group.map(item => (
+              {group.slice(start, end).map(item => (
                 <li key={item.row_id}>
                   <button type="button" className="evaluation-case-toggle" aria-expanded={opened === item.row_id}
                     onClick={() => setOpened(opened === item.row_id ? null : item.row_id)}>
