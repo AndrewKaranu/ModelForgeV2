@@ -200,7 +200,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
     </div>
   );
   const back = <a className="back-link" href={runsPath}>← Runs</a>;
-  const warnings = (loaded?.options as (TrainingOptions & { recipe_warnings?: string[] }) | undefined)?.recipe_warnings ?? [];
+  const warnings = loaded?.options.recipe_warnings ?? [];
   const addRecipe = <AddLocalRecipe errors={warnings} refresh={() => setReload(value => value + 1)} />;
   // A saved request can be sent again whatever else the page shows, even if training is no longer available.
   const messages = (
@@ -244,7 +244,9 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
   if (!loaded.options.available) {
     return (
       <>
-        {back}{heading}{messages}{addRecipe}
+        {back}{heading}{messages}
+        {loaded.options.local_recipe_intake_available ? addRecipe
+          : warnings.length > 0 && <details><summary>Recipe warnings</summary><ul>{warnings.map(text => <li key={text}>{text}</li>)}</ul></details>}
         <section className="panel empty-state">
           <h2>Training isn’t available</h2>
           <p>This controller can’t start training. It needs the GPU training runtime, which runs on Linux or in WSL2. Existing runs can still be viewed.</p>

@@ -4967,6 +4967,11 @@
             "title": "Available",
             "type": "boolean"
           },
+          "local_recipe_intake_available": {
+            "default": false,
+            "title": "Local Recipe Intake Available",
+            "type": "boolean"
+          },
           "recipe_warnings": {
             "default": [],
             "items": {

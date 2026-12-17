@@ -2636,6 +2636,10 @@ export type TrainingOptions = {
      */
     available: boolean;
     /**
+     * Local Recipe Intake Available
+     */
+    local_recipe_intake_available?: boolean;
+    /**
      * Recipe Warnings
      */
     recipe_warnings?: Array<string>;

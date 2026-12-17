@@ -191,7 +191,10 @@ class SftCoordinator:
         """The recipes a new run can use. None are listed when training can't start."""
         recipes, warnings = self._recipe_catalog()
         usable = [recipes[key] for key in sorted(recipes) if self._usable(recipes[key])] if self.available else []
-        return TrainingOptions(available=bool(usable), recipes=tuple(usable), recipe_warnings=warnings)
+        return TrainingOptions(
+            available=bool(usable), recipes=tuple(usable), recipe_warnings=warnings,
+            local_recipe_intake_available=self.recipe_catalog is not None,
+        )
 
     def _recipe_catalog(self) -> tuple[Mapping[str, ModelRecipe], tuple[str, ...]]:
         return self.recipe_catalog() if self.recipe_catalog is not None else (self.recipes, ())
