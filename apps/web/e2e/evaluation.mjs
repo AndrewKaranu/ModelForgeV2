@@ -231,7 +231,8 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.deepEqual(JSON.parse(assignment[1]), { aIsBase: true });
   const firstShown = await page.locator('.evaluation-output pre').allTextContents();
   await page.getByRole('button', { name: 'Skip to next case', exact: true }).click();
-  await page.getByRole('heading', { name: 'Case 2 of 32', exact: true }).waitFor();
+  // The failed base generation remains in the evaluation, but not in blind voting.
+  await page.getByRole('heading', { name: 'Case 2 of 31', exact: true }).waitFor();
   await page.evaluate(() => {
     const random = crypto.getRandomValues.bind(crypto);
     crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
@@ -259,7 +260,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('button', { name: 'Prefer A', exact: true }).focus();
   await page.keyboard.press('Enter');
   await until(() => page.getByText('Vote recorded: Prefer A.', { exact: true }).evaluate(element => element === document.activeElement), 'keyboard focus on confirmation');
-  await otherTab.getByText(/Preference totals \(1 of 32 voted\)/).waitFor();
+  await otherTab.getByText(/Preference totals \(1 of 31 voted\)/).waitFor();
   // A vote from another tab refreshes the counts, but should not reveal this tab's ballot.
   await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   await otherTab.getByRole('button', { name: 'Prefer B', exact: true }).click();
