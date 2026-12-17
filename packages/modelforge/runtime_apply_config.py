@@ -180,7 +180,7 @@ class RuntimeLaunchConfig:
             raise RuntimeConfigError("The active runtime changed during startup. Try again.")
         return ActiveRuntime(candidate, recover_activation=activation if state == "switching" else None)
 
-    def service(self, active: ActiveRuntime | None = None) -> RuntimeApplyService:
+    def service(self, active: ActiveRuntime | None = None, *, use_managed: bool = True) -> RuntimeApplyService:
         # First create only the private root for this controller's resolved data directory.
         self.root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.mkdir(mode=0o700, exist_ok=True)
@@ -194,7 +194,7 @@ class RuntimeLaunchConfig:
 
         service = RuntimeApplyService(orchestrator, self.release, prepare_payload=self.prepare_payload,
                                       startup_activation=active.recover_activation if active else None,
-                                      startup_check=check_pinned_runtime if active is not None else None)
+                                      startup_check=check_pinned_runtime if use_managed else None)
         if not service.available:
             raise RuntimeConfigError("The configured runtime release changed before Browser Apply was enabled.")
         return service

@@ -192,13 +192,26 @@ class Activation(base.Fixture):
         self.assert_old_untouched(before)
 
     # -- interrupted -----------------------------------------------------------------------------------------------
-    def test_failed_post_switch_validation_restores_previous_target(self):
-        before_tree, (before_target, _) = self.old_state()
+    def test_failed_post_switch_validation_restores_previous_pointer_identity(self):
+        before_tree, before_pointer = self.old_state()
         with patch.object(ra, "load_training_setup", side_effect=[None, RuntimeError("post check")]):
             record = self.activate()
         self.assertEqual((record["state"], record["reason"]), ("failed", "post_switch_rolled_back"))
-        self.assertEqual(self.act.pointer()[0], before_target)
+        self.assertEqual(self.act.pointer(), before_pointer)
         self.assertEqual(snapshot(self.act.releases / "r1"), before_tree)
+
+    def test_unavailable_rollback_link_does_not_switch_the_pointer(self):
+        before = self.old_state()
+        real_link = os.link
+
+        def link(source, target, **options):
+            if Path(target).name.startswith(".active.rollback."):
+                raise OSError("cannot preserve symlink")
+            return real_link(source, target, **options)
+
+        with patch.object(ra.os, "link", side_effect=link):
+            self.assertEqual(self.activate()["reason"], "rollback_pointer_unavailable")
+        self.assert_old_untouched(before)
 
     def test_failed_post_switch_validation_does_not_overwrite_a_replacement(self):
         other = self.act.root / ".external-pointer"

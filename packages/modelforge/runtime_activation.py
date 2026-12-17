@@ -12,9 +12,10 @@ Layout under the orchestrator's root: `releases/<name>` (the verified payload, w
 `runtimes/<name>` (symlinks to those members plus `.venv` -> the job's venv: the folder `load_training_setup` reads),
 `active` (a relative symlink to `runtimes/<name>`), `activation/` (lock, records, intents) and `payload-intents/`.
 
-The switch is one `os.replace` of a fresh symlink. If the synchronous post-check fails, restore the previous pointer
-only while the activation lock is held and the pointer still matches the switch intent. Nothing mutates the previous
-runtime, release or venv. An activation ID is used at most once. Recovery never switches, rolls back or repairs.
+The switch is one `os.replace` of a fresh symlink. Before switching, retain a hard link to the previous symlink.
+If the synchronous post-check fails, rename that link back so the restored pointer keeps the original inode and
+still matches its earlier activation. Do so only while the lock is held and both pointer identities still match.
+Nothing mutates the previous runtime, release or venv. Recovery never switches, rolls back or repairs.
 """
 
 import json
@@ -100,8 +101,12 @@ class RuntimeActivator:
             return None
 
     def pointer(self) -> tuple[str | None, int | None]:
+        return self._pointer_at(self.active)
+
+    @staticmethod
+    def _pointer_at(path: Path) -> tuple[str | None, int | None]:
         try:
-            return os.readlink(self.active), os.lstat(self.active).st_ino
+            return os.readlink(path), path.lstat().st_ino
         except FileNotFoundError:
             return None, None
 
@@ -120,6 +125,8 @@ class RuntimeActivator:
         if not isinstance(release_name, str) or not RELEASE_NAME.fullmatch(release_name):
             raise ActivationRefused("release name is not acceptable")
         lock = self._lock()
+        rollback: Path | None = None
+        saved_identity: tuple[str | None, int | None] | None = None
         try:
             if (existing := self.record(activation_id)) is not None:
                 return existing  # replay: at most once, nothing re-run
@@ -171,6 +178,20 @@ class RuntimeActivator:
                 return failed("runtime_unusable")
             if not reconcile().verified:  # inside the lock, right before the rename
                 return failed("candidate_changed")
+            if self.pointer() != (before_target, before_inode):
+                return self._save({**base, "state": "unknown", "reason": "pointer_changed"})
+            if before_target is not None:
+                rollback = self.root / f".active.rollback.{activation_id}"
+                try:
+                    # Hard-link the symlink itself, never its target. A recreated symlink would invalidate
+                    # the previous release's persisted activation intent even if its pathname is identical.
+                    os.link(self.active, rollback, follow_symlinks=False)
+                    saved_identity = self._pointer_at(rollback)
+                    if saved_identity != (before_target, before_inode):
+                        return self._save({**base, "state": "unknown", "reason": "pointer_changed"})
+                    sync_directory(self.root)
+                except (OSError, NotImplementedError):
+                    return failed("rollback_pointer_unavailable")
             temporary = self.root / f".active.tmp.{activation_id}"
             os.symlink(base["to_target"], temporary)
             installed_pointer = (base["to_target"], os.lstat(temporary).st_ino)
@@ -194,20 +215,30 @@ class RuntimeActivator:
                     if before_target is None:
                         self.active.unlink()
                     else:
-                        rollback = self.root / f".active.rollback.{activation_id}"
-                        os.symlink(before_target, rollback)
+                        if rollback is None or self._pointer_at(rollback) != (before_target, before_inode):
+                            return self._save({**base, "state": "unknown", "reason": "rollback_failed"})
                         if self.pointer() != installed_pointer:
                             return self._save({**base, "state": "unknown", "reason": "pointer_changed"})
                         _switch(rollback, self.active)
                     sync_directory(self.root)
                 except OSError:
                     return self._save({**base, "state": "unknown", "reason": "rollback_failed"})
+                if self.pointer() != (before_target, before_inode):
+                    return self._save({**base, "state": "unknown", "reason": "pointer_changed"})
                 return failed("post_switch_rolled_back")
             if self.pointer() != installed_pointer:
                 return self._save({**base, "state": "unknown", "reason": "pointer_changed"})
             return self._save({**base, "state": "active"})
         finally:
-            os.close(lock)
+            try:
+                # Discard only the link we created, not a replacement put there by another writer.
+                if rollback is not None and saved_identity is not None and self._pointer_at(rollback) == saved_identity:
+                    rollback.unlink()
+                    sync_directory(self.root)
+            except OSError:
+                pass  # A leftover private backup must not change the outcome of the pointer operation.
+            finally:
+                os.close(lock)
 
     def _assemble(self, candidate: Path, release: Path, venv: Path) -> None:
         """Symlinks only, into a draft that is renamed into place. Never touches `releases/` or the venv."""

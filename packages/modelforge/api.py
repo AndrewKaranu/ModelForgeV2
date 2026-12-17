@@ -106,7 +106,7 @@ def local_app() -> FastAPI:
     active = installer.active_runtime() if installer and not runtime else None
     selected = Path(runtime).expanduser() if runtime else active.path if active else None
     setup = load_training_setup(selected) if selected is not None else None
-    return build_local_app(setup, data_dir=data_dir, runtime_apply=installer.service(active) if installer else None)
+    return build_local_app(setup, data_dir=data_dir, runtime_apply=installer.service(active, use_managed=not runtime) if installer else None)
 
 
 def build_local_app(

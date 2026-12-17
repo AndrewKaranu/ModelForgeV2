@@ -30,7 +30,7 @@ chmod 700 "$UV_PROJECT_ENVIRONMENT/bin/python"
 """
 
 
-def make_fixture(root: Path) -> dict:
+def make_fixture(root: Path, *, name: str = RELEASE_NAME, fixture_exit: int = 88) -> dict:
     root = root.resolve()
     scratch = root / "inputs"
     scratch.mkdir()
@@ -44,7 +44,7 @@ def make_fixture(root: Path) -> dict:
     payload.mkdir(mode=0o700)
     runtime = REPO / "runtimes" / "unsloth"
     recipe = sorted((runtime / "recipes").glob("*.json"))[0].read_bytes()
-    files = {"uv.lock": (runtime / "uv.lock").read_bytes(), "sft_stage.py": b"raise SystemExit(88)\n",
+    files = {"uv.lock": (runtime / "uv.lock").read_bytes(), "sft_stage.py": f"raise SystemExit({fixture_exit})\n".encode(),
              "eval_stage.py": b"raise SystemExit(88)\n", "recipes/fixture.json": recipe}
     for rel, raw in files.items():
         member = payload / rel
@@ -61,7 +61,7 @@ def make_fixture(root: Path) -> dict:
     uv.chmod(0o700)
     config = root / "operator-config.json"
     config.write_text(json.dumps({
-        "schema": 1, "name": RELEASE_NAME, "bundle": str(bundle), "descriptor": str(descriptor), "payload_manifest": str(manifest),
+        "schema": 1, "name": name, "bundle": str(bundle), "descriptor": str(descriptor), "payload_manifest": str(manifest),
         "payload_members": str(payload), "uv": str(uv),
     }), encoding="utf-8")
     return {"MODELFORGE_RUNTIME_APPLY_CONFIG": str(config),

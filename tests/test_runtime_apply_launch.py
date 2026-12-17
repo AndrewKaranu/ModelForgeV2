@@ -11,7 +11,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from local_client import TestClient
-from modelforge import cli
+from modelforge import cli, runtime_activation
 from modelforge.api import local_app
 from modelforge.runtime_launch import APPLY_CONFIG_ENV, DESCRIPTOR_PIN_ENV, RuntimeConfigError, read_runtime_config
 from runtime_apply_launch_fixture import RELEASE_NAME, make_fixture
@@ -97,6 +97,73 @@ class NormalEntry(TestCase):
         receipt.write_bytes(b"damaged")
         with self.assertRaisesRegex(RuntimeConfigError, "could not be verified"):
             read_runtime_config(self.config, self.data).active_runtime()
+
+    def test_failed_release_b_restores_release_a_for_the_normal_launcher(self):
+        def install_for(client):
+            proposal = client.get(BASE).json()
+            consent = {key: proposal[key] for key in ("confirmation_id", "plan_digest", "bundle_digest", "descriptor_sha256")}
+            response = client.post(f"{BASE}/install", json={**consent, "confirmed": True, "operation": "install"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.wait_installed(client, proposal)
+            return {**consent, "confirmed": True, "operation": "activate"}
+
+        with patch.dict(os.environ, self.config), TestClient(local_app()) as client:
+            consent = install_for(client)
+            self.assertEqual(client.post(f"{BASE}/activate", json=consent).json()["activation"], "active")
+        root = self.data / "runtime-apply"
+        release_a = root / "runtimes" / RELEASE_NAME
+        active = root / "active"
+        before = os.readlink(active), active.lstat().st_ino
+
+        folder_b = self.folder / "second"
+        folder_b.mkdir()
+        release_b = "fixture-linux-release-b"
+        config_b = {**self.config, **make_fixture(folder_b, name=release_b, fixture_exit=89)}
+        self.assertNotEqual(config_b[DESCRIPTOR_PIN_ENV], self.config[DESCRIPTOR_PIN_ENV])
+        # As with an operator rotation, keep A selected explicitly while offering B's independent pin.
+        real_loader = runtime_activation.load_training_setup
+
+        def fail_only_b_post_switch(path):
+            if path == active and os.readlink(active) == f"runtimes/{release_b}":
+                raise RuntimeError("injected post-switch failure")
+            return real_loader(path)
+
+        with patch.dict(os.environ, {**config_b, "MODELFORGE_SFT_RUNTIME": str(release_a)}), TestClient(local_app()) as client:
+            consent = install_for(client)
+            with patch.object(runtime_activation, "load_training_setup", side_effect=fail_only_b_post_switch):
+                result = client.post(f"{BASE}/activate", json=consent).json()
+            self.assertEqual((result["activation"], result["activation_reason"]), ("failed", "post_switch_rolled_back"))
+
+        self.assertEqual((os.readlink(active), active.lstat().st_ino), before)
+        opened = []
+
+        def serve(app, *, host, port, on_ready):
+            with TestClient(app) as client:
+                opened.append(client.get("/api/training/options").json()["recipes"])
+                self.assertTrue(client.get("/api/health").json()["status"] == "ok")
+            return 0
+
+        # Use the normal start command with A's original independent pin, without explicitly overriding --runtime.
+        self.assertEqual(cli.main(["start"], environ=self.config, stdout=io.StringIO(), serve=serve), 0)
+        self.assertTrue(opened[0])
+        self.assertEqual(read_runtime_config(self.config, self.data).active_runtime().path, release_a)
+
+    def test_managed_startup_rechecks_an_initially_absent_pointer_under_the_lock(self):
+        with patch.dict(os.environ, self.config):
+            stale_app = local_app()  # No pointer at initial lookup; controller has not taken the data lock yet.
+            first_app = local_app()
+        with TestClient(first_app) as client:
+            proposal = client.get(BASE).json()
+            consent = {key: proposal[key] for key in ("confirmation_id", "plan_digest", "bundle_digest", "descriptor_sha256")}
+            response = client.post(f"{BASE}/install", json={**consent, "confirmed": True, "operation": "install"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.wait_installed(client, proposal)
+            response = client.post(f"{BASE}/activate", json={**consent, "confirmed": True, "operation": "activate"})
+            self.assertEqual(response.json()["activation"], "active")
+        with self.assertRaisesRegex(RuntimeConfigError, "changed while the controller was starting"):
+            with TestClient(stale_app):
+                self.fail("A stale CPU-only setup must not start after a managed activation")
+        self.assertEqual(read_runtime_config(self.config, self.data).active_runtime().path.name, RELEASE_NAME)
 
     def test_default_off_even_if_managed_state_exists(self):
         self.data.mkdir()

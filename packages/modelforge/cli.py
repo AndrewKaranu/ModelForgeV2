@@ -457,9 +457,10 @@ def main(
         return _enroll(options, environ, out, sys.stderr if stderr is None else stderr)
     settings = _settings(options, environ)
     is_start = options.command == "start"
+    use_managed = settings.runtime is None
     try:
         installer = read_runtime_config(environ, settings.data_dir)
-        active = installer.active_runtime() if installer and settings.runtime is None else None
+        active = installer.active_runtime() if installer and use_managed else None
     except RuntimeConfigError as error:
         print(f"Runtime installer configuration: {error}", file=out)
         print(f"To turn managed runtime Apply off, unset {APPLY_CONFIG_ENV} and {DESCRIPTOR_PIN_ENV}.", file=out)
@@ -488,7 +489,7 @@ def main(
 
     try:
         setup = load_training_setup(report.runtime) if report.runtime is not None else None
-        apply = {"runtime_apply": installer.service(active)} if installer is not None else {}
+        apply = {"runtime_apply": installer.service(active, use_managed=use_managed)} if installer is not None else {}
         app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist, **apply)
     except (RuntimeConfigError, OSError):
         print("ModelForge did not start. Check the runtime directory and private installer storage.", file=out)
