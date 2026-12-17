@@ -26,10 +26,12 @@ from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
+from .ssh_enrollment import EnrollmentError
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_launch_preview import ENV as SSH_LAUNCH_PREVIEW_ENV, load_ssh_launch_preview
 from .ssh_preparation_client import PreparationTransport
 from .ssh_read_client import ReadTransport
+from .ssh_recipe_metadata import load_pinned_remote_recipes
 from .ssh_recheck import ssh_recheck_router
 
 
@@ -120,11 +122,18 @@ def build_local_app(
         data_dir, ssh_launch_preview if ssh_launch_preview is not None else os.environ.get(SSH_LAUNCH_PREVIEW_ENV),
         preparation=ssh_preparation, reads=ssh_reads,
     )
+    recipes = setup.recipes if setup is not None else None
+    if setup is None and preview is not None and (configured := os.environ.get("MODELFORGE_SSH_RECIPE_RUNTIME")):
+        try:
+            recipes = load_pinned_remote_recipes(Path(configured).expanduser().absolute())
+        except (EnrollmentError, KeyError, OSError, TypeError, ValueError):
+            _LOGGER.warning("SSH training metadata is unavailable; check the controller's pinned recipe runtime")
     training = SftCoordinator(
-        ledger, dataset_store, host, setup.recipes if setup is not None else None,
+        ledger, dataset_store, host, recipes,
         hosts=preview.hosts if preview is not None else None,
         remote_ready=preview.ready if preview is not None else None,
         remote_grant=preview.grant if preview is not None else None,
+        remote_verify=preview.verify if preview is not None else None,
     )
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.

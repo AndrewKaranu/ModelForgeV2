@@ -208,6 +208,20 @@ function RunHeader({ run, snapshot, loadedAt, heading }: {
           <dd><Time at={loadedAt} /></dd>
         </div>
       </dl>
+      {run.requested_worker_id && run.state === 'queued' && (
+        <section className="panel run-outcome tone-neutral" aria-label="Remote reservation">
+          <p>Reserved for <strong>{run.requested_worker_id}</strong>. This run waits until the operator installs its exact approval on the worker and controller and the worker confirms it. It will not start locally.</p>
+          {[run.run_id, run.attempt_id, run.requested_worker_id].every(value => /^[A-Za-z0-9_-]{1,128}$/.test(value)) && (
+            <>
+              <p>From the controller, create a private <code>~/.modelforge-receipts</code> folder (mode <code>0700</code>), then run:</p>
+              <p><code>modelforge worker grant-request --run-id {run.run_id} --attempt-id {run.attempt_id} --worker-id {run.requested_worker_id} --out "$HOME/.modelforge-receipts/{run.attempt_id}.json"</code></p>
+            </>
+          )}
+        </section>
+      )}
+      {run.requested_worker_id && run.state === 'finalizing' && (
+        <p className="notice">Collecting and verifying files from {run.requested_worker_id}. Large transfers can take longer than training. The download is available only after verification.</p>
+      )}
       {(run.error || next) && (
         <section className={`panel run-outcome tone-${state.tone}`} aria-label={`Why the run is ${state.label.toLowerCase()}`}>
           {run.error && <p>{run.error.message}</p>}

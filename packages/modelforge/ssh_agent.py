@@ -10,6 +10,7 @@ import stat
 import sys
 import time
 from collections.abc import Callable, Sequence
+from hashlib import file_digest
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -19,6 +20,8 @@ from .attempt_launch import LaunchRefused, launch_attempt
 from .attempt_input_receiver import _MAX_FILE_BYTES as _MAX_INPUT_BYTES, AttemptInputReceiver
 from .attempt_reader import serve_read
 from .local_attempt_host import LocalAttemptHost
+from .ssh_enrollment import EnrollmentError, _directory
+from .ssh_grants import worker_authorizer
 from .ssh_read_contract import READ_FIELDS
 from .ssh_worker import (
     _AGENT, _CAPABILITIES, _FRAME_LENGTH, _MAX_PAYLOAD, _TOKEN, _VERSION, SshProtocolError,
@@ -102,7 +105,7 @@ def _read_request(frame: bytes, host_id: str) -> dict[str, object]:
         fields = _REQUEST_FIELDS | _ATTEMPT_FIELDS
     elif isinstance(operation, str) and operation in _PREPARE_FIELDS:
         fields = _PREPARE_FIELDS[operation]
-    elif operation == "launch":
+    elif operation in ("launch", "authorize_attempt"):
         fields = _LAUNCH_FIELDS
     elif isinstance(operation, str) and operation in READ_FIELDS:
         fields = READ_FIELDS[operation]
@@ -259,6 +262,7 @@ def _record_stop(folder: Path) -> None:
 def serve_request(
     source: int, destination: BinaryIO, *, host_id: str, scratch_root: Path,
     authorize: Authorization | None = None, launch_command: Sequence[str] | None = None,
+    authorize_read: Authorization | None = None, permit_readiness: bool = True,
 ) -> int:
     """Return a nonzero status and no response on refusal.
 
@@ -291,9 +295,22 @@ def serve_request(
                     return 2
             elif _read_at_most(source, selector, 1, deadline):
                 raise ValueError("Expected exactly one request")
+        reader = authorize_read if authorize_read is not None else authorize
         if operation in READ_FIELDS:
-            # Read-only and fixed. Refused without an authorizer, so production serves none.
-            return serve_read(request, destination, scratch_root=scratch_root, authorize=authorize)
+            return serve_read(request, destination, scratch_root=scratch_root, authorize=reader)
+        if operation == "authorize_attempt":
+            digest = _authorized_launch(request, authorize, launch_command) if permit_readiness else None
+            if digest is not None and reader is not None:
+                try:
+                    readable = reader(cast(str, request["attempt_id"]), cast(str, request["fence"])) == digest
+                except Exception:
+                    readable = False
+            else:
+                readable = False
+            result = request | {"authorized": readable}
+            destination.write(_encode(result))
+            destination.flush()
+            return 0
         if operation == "launch":
             digest = _authorized_launch(request, authorize, launch_command)
             if digest is None or launch_command is None:
@@ -365,35 +382,67 @@ def _load_launch_grant(path: Path) -> Authorization:
     return lambda requested, supplied_fence: digest if (requested, supplied_fence) == (attempt, fence) else None
 
 
+def _trusted_stage(stage: Path, scratch: Path, expected: str | None) -> bool:
+    if not stage.is_absolute() or stage.is_relative_to(scratch):
+        return False
+    try:
+        with _directory(stage.parent) as parent:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            with os.fdopen(os.open(stage.name, flags, dir_fd=parent), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
+                        or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= 1024 * 1024):
+                    return False
+                return expected is None or (_SHA256.fullmatch(expected) is not None
+                                            and file_digest(stream, "sha256").hexdigest() == expected)
+    except (EnrollmentError, OSError, ValueError):
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog=_AGENT, allow_abbrev=False)
     parser.add_argument("--host-id", required=True)
     parser.add_argument("--scratch-root", type=Path, required=True)
-    parser.add_argument("--launch-grant", type=Path)
+    grants = parser.add_mutually_exclusive_group()
+    grants.add_argument("--launch-grant", type=Path, help="Legacy single-attempt rehearsal only.")
+    grants.add_argument("--grant-dir", type=Path, help="Private, operator-owned exact-attempt receipts.")
     parser.add_argument("--sft-stage", type=Path)
+    parser.add_argument("--sft-stage-sha256")
     config = parser.parse_args()
     if os.environ.get("SSH_ORIGINAL_COMMAND") != _AGENT:
         return 1
-    if (config.launch_grant is None) != (config.sft_stage is None):
-        return 1
-    if config.launch_grant is not None:
-        try:
-            scratch = config.scratch_root.resolve(strict=True)
+
+    start = read = None
+    command = None
+    try:
+        scratch = config.scratch_root.resolve(strict=True)
+        if scratch != config.scratch_root:
+            raise ValueError("Scratch path must be canonical")
+        if config.grant_dir is not None:
+            path = config.grant_dir
+            if not path.is_absolute() or ".." in path.parts or path.is_relative_to(scratch):
+                raise ValueError("Grants must be separate from worker scratch")
+            # Read and fenced control remain usable if start has been revoked or the runner is no
+            # longer available. An unauthenticated/missing start receipt never authorizes a write.
+            read = worker_authorizer(path, config.host_id, "read")
+            if config.sft_stage and config.sft_stage_sha256 and _trusted_stage(
+                config.sft_stage, scratch, config.sft_stage_sha256,
+            ):
+                start = worker_authorizer(path, config.host_id, "start")
+                command = (sys.executable, sys.executable, "-I", str(config.sft_stage))
+        elif config.launch_grant is not None and config.sft_stage is not None:
             if config.launch_grant.is_relative_to(scratch):
-                return 1
-            stage = config.sft_stage
-            if (not stage.is_absolute() or stage.resolve(strict=True) != stage
-                    or stage.is_relative_to(scratch) or not stage.is_file()):
-                return 1
-            authorize = _load_launch_grant(config.launch_grant)
-        except (OSError, ValueError, RecursionError, UnsafeFileError):
-            return 1
-        return serve_request(
-            sys.stdin.fileno(), sys.stdout.buffer, host_id=config.host_id, scratch_root=config.scratch_root,
-            authorize=authorize, launch_command=(sys.executable, sys.executable, "-P", str(stage)),
-        )
+                raise ValueError("Grants must be separate from worker scratch")
+            read = _load_launch_grant(config.launch_grant)
+            # Retain the explicit rehearsal switch, but never attest production readiness with it.
+            if _trusted_stage(config.sft_stage, scratch, None):
+                start = read
+                command = (sys.executable, sys.executable, "-P", str(config.sft_stage))
+    except (EnrollmentError, OSError, ValueError, RecursionError, UnsafeFileError):
+        pass
     return serve_request(
         sys.stdin.fileno(), sys.stdout.buffer, host_id=config.host_id, scratch_root=config.scratch_root,
+        authorize=start, authorize_read=read, launch_command=command, permit_readiness=config.grant_dir is not None,
     )
 
 

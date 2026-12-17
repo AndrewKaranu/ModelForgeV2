@@ -130,6 +130,10 @@ class TrainingOptions(_Contract):
             "refuses aren't listed. Empty when training isn't available."
         ),
     )
+    local_available: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="False when training targets are configured only on SSH workers. Omitted on older controllers.",
+    )
     workers: tuple[LaunchTarget, ...] = Field(
         default=(),
         description=(
@@ -152,6 +156,10 @@ class JobRun(_Contract):
     request: RunRequest | None = Field(description="Null when this controller cannot read the stored request.")
     state: RunState
     error: RunError | None = Field(description="The error from the latest state change, if it had one.")
+    requested_worker_id: NonBlank | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Requested SSH target, shown even before it is approved or has made contact.",
+    )
     worker: WorkerContact | None = Field(
         description=(
             "The current attempt's worker. Null before its first contact, and for CPU test runs. "

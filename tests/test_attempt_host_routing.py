@@ -48,6 +48,8 @@ class PinnedHostRoutingTests(TestCase):
         return SftCoordinator(
             self.ledger, self.store, self.launch_host if launch_host == "default" else launch_host,
             {RECIPE.recipe_id: RECIPE}, hosts={"ssh-1": self.remote} if hosts == "default" else hosts,
+            remote_ready=lambda host: host is self.remote, remote_grant=lambda host, _: host is self.remote,
+            remote_verify=lambda host, _: host is self.remote,
         )
 
     def assert_launch_host_untouched(self):
@@ -152,12 +154,18 @@ class AtomicClaimTests(TestCase):
         self.training = self.coordinator()
         self.run = self.training.submit(self.request, "first")
 
-    def coordinator(self, hosts="default", remote_ready=lambda host: True):
+    def coordinator(self, hosts="default", remote_ready=lambda host: True,
+                    remote_grant=lambda host, spec: True, remote_verify=lambda host, spec: True):
         return SftCoordinator(
             self.ledger, self.store, self.launch_host, {RECIPE.recipe_id: RECIPE},
             hosts={"ssh-1": self.remote} if hosts == "default" else hosts,
-            remote_ready=remote_ready,
+            remote_ready=remote_ready, remote_grant=remote_grant, remote_verify=remote_verify,
         )
+
+    def reserve_remote(self):
+        # The public targeted path is reserved at submission, not retroactively.
+        cancel(self.ledger, self.run.run_id)
+        self.run = self.training.submit(self.request, "remote", worker_id="ssh-1")
 
     def saved(self):
         return self.ledger.get(self.run.run_id).state, self.ledger._attempt(self.run.run_id, self.run.attempt_id)["worker_id"]
@@ -169,6 +177,7 @@ class AtomicClaimTests(TestCase):
         self.assertEqual(self.saved(), ("queued", None))
 
     def test_a_targeted_attempt_is_prepared_and_launched_once_on_its_own_host_and_never_locally(self):
+        self.reserve_remote()
         self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
         self.assertEqual(self.saved(), ("validating", "ssh-1"))
         # A second coordinator with the host, and one without it, see an attempt that is already launched.
@@ -187,7 +196,7 @@ class AtomicClaimTests(TestCase):
         self.assertEqual(self.saved(), ("validating", "fake"))
 
     def test_a_reserved_remote_run_waits_for_positive_readiness_without_falling_back(self):
-        self.ledger.reserve_queued_worker(self.run.run_id, self.run.attempt_id, "ssh-1")
+        self.reserve_remote()
         before = self.ledger.get(self.run.run_id)
         for readiness in (None, lambda host: False):
             training = self.coordinator(remote_ready=readiness)
@@ -212,6 +221,7 @@ class AtomicClaimTests(TestCase):
             self.assertEqual([call for call in host.mock_calls if call[0] not in {"supports", "attempts_to_clean"}], [])
 
     def test_a_stale_replayed_or_cancelled_claim_prepares_nothing(self):
+        self.reserve_remote()
         self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")
         with self.assertRaises(JobError) as replay:
             self.training.claim_assigned(self.run.run_id, self.run.attempt_id, "ssh-1")

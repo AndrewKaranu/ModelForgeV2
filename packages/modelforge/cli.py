@@ -26,6 +26,7 @@ from .api import build_local_app
 from .compute_inventory import COMFORTABLE_TRAINING_BYTES, GIB, MIN_FREE_BYTES
 from .sft_jobs import load_training_setup
 from .ssh_enrollment import EnrollmentError, enroll_ssh_worker
+from .ssh_grant_cli import add_commands as add_worker_grant_commands, run_command as run_worker_grant_command
 from .ssh_worker import SshIdentityError, SshProtocolError, SshTimedOut, SshWorkerConfig, SshWorkerError
 from .training_contracts import ModelRecipe
 from .worker_preflight import STAGE_FILE, _runtime_id, check_host
@@ -110,8 +111,8 @@ def _parser() -> argparse.ArgumentParser:
             help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
                  "Without one, only CPU test runs work.",
         )
-    worker = commands.add_parser("worker", help="Manage SSH worker enrollment.")
-    worker_commands = worker.add_subparsers(required=True)
+    worker = commands.add_parser("worker", help="Manage SSH worker enrollment and exact run permissions.")
+    worker_commands = worker.add_subparsers(dest="worker_command", required=True)
     enroll = worker_commands.add_parser("enroll", help="Verify and save a pre-pinned SSH worker.", allow_abbrev=False)
     enroll.add_argument("--host", required=True, help="SSH hostname, IPv4 address, or unbracketed IPv6 address.")
     enroll.add_argument("--port", default="22", help="SSH port. Default: 22.")
@@ -123,6 +124,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="Absolute path to the dedicated, private SSH client key.")
     enroll.add_argument("--data-dir", metavar="DIR",
                         help="Profile store root. Default: MODELFORGE_DATA_DIR, then ~/.modelforge.")
+    add_worker_grant_commands(worker_commands)
     return parser
 
 
@@ -453,7 +455,10 @@ def main(
     environ = os.environ if environ is None else environ
     out = sys.stdout if stdout is None else stdout
     if options.command == "worker":
-        return _enroll(options, environ, out, sys.stderr if stderr is None else stderr)
+        err = sys.stderr if stderr is None else stderr
+        if options.worker_command == "enroll":
+            return _enroll(options, environ, out, err)
+        return run_worker_grant_command(options, _data_directory(getattr(options, "data_dir", None), environ), out, err)
     settings = _settings(options, environ)
     report = diagnose(settings)
     is_start = options.command == "start"

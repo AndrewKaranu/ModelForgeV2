@@ -1329,6 +1329,12 @@ export type JobRun = {
         kind: 'eval';
     } & EvalRequest) | null;
     /**
+     * Requested Worker Id
+     *
+     * Requested SSH target, shown even before it is approved or has made contact.
+     */
+    requested_worker_id?: string | null;
+    /**
      * Run Id
      */
     run_id: string;
@@ -2558,6 +2564,12 @@ export type TrainingOptions = {
      * Whether this controller can start training. It's false when no loaded recipe can be used. Preflight still checks the GPU and the datasets when each run starts.
      */
     available: boolean;
+    /**
+     * Local Available
+     *
+     * False when training targets are configured only on SSH workers. Omitted on older controllers.
+     */
+    local_available?: boolean | null;
     /**
      * Recipes
      *

@@ -119,6 +119,7 @@ function SavedWorkersPanel({ client }: { client: Client }) {
   return (
     <section className="panel compute-workers" aria-labelledby="compute-workers" data-testid="saved-workers" data-state={saved ? saved.state : error ? 'error' : 'loading'} aria-busy={loading}>
       <h2 id="compute-workers">Saved SSH workers</h2>
+      <p>A successful connection check confirms the saved worker’s identity, not GPU readiness or permission to start a run. Once the operator enables the worker for training, select it in Start Run and approve that specific attempt.</p>
       {loading && !saved && !error && <p role="status">Reading saved workers…</p>}
       {error && (
         <p role="alert" className="inline-error" data-testid="saved-workers-error">

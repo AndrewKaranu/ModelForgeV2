@@ -32,6 +32,7 @@ from .run_contracts import JobRun, LaunchTarget, OutputPage, RetryRunRequest, Sf
 from .ssh_attempt_observer import SshAttemptObserver
 from .sft_preflight import check_row_support
 from .training_contracts import (
+    CheckpointManifest,
     ConfigIssue,
     DatasetSplit,
     DatasetVersionRef,
@@ -145,6 +146,38 @@ class _InputError(Exception):
         self.error = error
 
 
+def _open_training_input(ledger: JobLedger, ref: ArtifactRef) -> BinaryIO:
+    try:
+        return ledger.artifacts.open(ref)
+    except FileNotFoundError:
+        raise _InputError(_DATASET_UNAVAILABLE) from None
+    except ArtifactIntegrityError:
+        raise _InputError(_DATASET_DAMAGED) from None
+
+
+def _training_spec(
+    ledger: JobLedger, attempt: TrainingAttempt, config: ResolvedSftConfig, start: CheckpointManifest | None,
+) -> AttemptSpec:
+    # A saved config doesn't go through the current recipes, so check it here too.
+    template_arguments(config.recipe)
+    files = {}
+    for split, dataset in _datasets(config):
+        with _open_training_input(ledger, dataset.manifest) as stream:
+            try:
+                manifest = DatasetManifest.model_validate_json(stream.read())
+            except ValidationError:
+                raise _InputError(_DATASET_DAMAGED) from None
+        files[split] = input_files(split, [shard.artifact for shard in manifest.shards])
+    return AttemptSpec(
+        schema_version=1, run_id=attempt.run_id, attempt_id=attempt.attempt_id, fence=attempt.fence,
+        config=config, train=files["train"], validation=files.get("validation", ()), start_checkpoint=start,
+    )
+
+
+def queued_remote_spec(ledger: JobLedger, run_id: str, attempt_id: str, worker_id: str) -> AttemptSpec:
+    return _training_spec(ledger, *ledger.queued_training_inputs(run_id, attempt_id, worker_id))
+
+
 class SftCoordinator:
     def __init__(
         self, ledger: JobLedger, datasets: DatasetStore, host: AttemptHost | None,
@@ -152,7 +185,8 @@ class SftCoordinator:
         *, observers: Mapping[str, SshAttemptObserver] | None = None,
         hosts: Mapping[str, AttemptHost] | None = None,
         remote_ready: Callable[[AttemptHost], bool] | None = None,
-        remote_grant: Callable[[str, str], bool] | None = None,
+        remote_grant: Callable[[AttemptHost, AttemptSpec], bool] | None = None,
+        remote_verify: Callable[[AttemptHost, AttemptSpec], bool] | None = None,
     ):
         """Inject remote observers by attempt ID and pinned hosts by worker ID.
 
@@ -163,8 +197,10 @@ class SftCoordinator:
         self._observers = dict(observers or {})
         self.hosts = dict(hosts or {})
         self._remote_ready = remote_ready
-        # Operator-managed, per attempt: (worker ID, attempt ID) -> whether this one attempt may start there.
+        # Start requires both the offline controller receipt and proof from the pinned agent.
         self._remote_grant = remote_grant
+        self._remote_verify = remote_verify
+        self._next_remote_check: dict[str, float] = {}
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
             raise ValueError("SSH observers must have a different worker ID from local and launch hosts")
@@ -206,7 +242,10 @@ class SftCoordinator:
             and self._remote_ready(self.hosts[worker_id]) is True
         )
         available = bool(usable) and (self.available or bool(workers))
-        return TrainingOptions(available=available, recipes=tuple(usable) if available else (), workers=workers)
+        return TrainingOptions(
+            available=available, recipes=tuple(usable) if available else (), workers=workers,
+            local_available=False if workers and not self.available else None,
+        )
 
     @staticmethod
     def _usable(recipe: ModelRecipe) -> bool:
@@ -360,6 +399,9 @@ class SftCoordinator:
         self._clean_finished()
         for worker_id in sorted(self.hosts):
             if (queued := self.ledger.next_reserved_training(worker_id)) is None:
+                self._next_remote_check.pop(worker_id, None)
+                continue
+            if time.monotonic() < self._next_remote_check.get(worker_id, 0):
                 continue
             try:
                 self.claim_assigned(*queued, worker_id)
@@ -368,6 +410,7 @@ class SftCoordinator:
                     raise
             except ConnectionError:
                 # An unavailable remote cannot move its reservation into validating.
+                self._next_remote_check[worker_id] = time.monotonic() + 10
                 continue
             else:
                 return True
@@ -390,11 +433,21 @@ class SftCoordinator:
             raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
         # Being injected for observation is not proof that a remote host is ready to launch.
         # With no controller-owned readiness check, leave the reservation queued.
-        if host is not self.host and (self._remote_ready is None or self._remote_ready(host) is not True):
-            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
-        if host is not self.host and self._remote_grant is not None and not self._remote_grant(worker_id, attempt_id):
-            # No grant for this exact attempt. It stays queued and reserved.
-            raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+        if host is not self.host:
+            if (self._remote_ready is None or self._remote_ready(host) is not True
+                    or self._remote_grant is None or self._remote_verify is None):
+                raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
+            try:
+                spec = queued_remote_spec(self.ledger, run_id, attempt_id, worker_id)
+            except (_InputError, CheckpointError, RecipeRefusedError):
+                raise JobError("training_unavailable", "The reserved attempt's inputs could not be verified.") from None
+            if self._remote_grant(host, spec) is not True:
+                raise JobError("training_unavailable", "An exact operator receipt is required before contacting this worker.")
+            if self._remote_verify(host, spec) is not True:
+                self._next_remote_check[worker_id] = time.monotonic() + 10
+                raise JobError("training_unavailable", "The pinned worker hasn't confirmed the attempt's start and read receipts.")
+            if self._remote_grant(host, spec) is not True:  # a receipt may have been revoked during the network call
+                raise JobError("training_unavailable", "The operator receipt was removed before claiming the attempt.")
         # The ledger checks the run, attempt, idle worker and cancel ordering in the same transaction.
         return self.ledger.claim_assigned_training(
             run_id, attempt_id, worker_id, include_sft=kind == "sft", include_eval=kind == "eval",
@@ -438,7 +491,7 @@ class SftCoordinator:
                 self._start(attempt, self.host)
             elif (remote := self.hosts.get(attempt.worker_id or "")) is not None and (
                 self._remote_ready is not None and self._remote_ready(remote) is True
-                and (self._remote_grant is None or self._remote_grant(remote.worker_id, attempt.attempt_id))
+                and self._remote_grant is not None and self._remote_verify is not None
             ):
                 self._start(attempt, remote)
             elif attempt.worker_id is not None:
@@ -569,6 +622,10 @@ class SftCoordinator:
             if not available:
                 raise _InputError(_NO_WORKER)
             spec = self._spec(attempt)
+            if host is not self.host and (
+                not isinstance(spec, AttemptSpec) or self._remote_grant is None or self._remote_grant(host, spec) is not True
+            ):
+                return
             start = spec.start_checkpoint if isinstance(spec, AttemptSpec) else None
             if start is not None:
                 # The worker checks the config, its own runtime, and its own copy of the files before training.
@@ -614,6 +671,11 @@ class SftCoordinator:
             # Build the spec from the database for every launch. The prepared file may have changed,
             # even while no controller was running.
             spec = self._spec(attempt)
+            if host is not self.host and (
+                not isinstance(spec, AttemptSpec) or self._remote_ready is None or self._remote_ready(host) is not True
+                or self._remote_grant is None or self._remote_grant(host, spec) is not True
+            ):
+                return
             self._launches[attempt_id] = launches + 1
             self._launched_at[attempt_id] = time.monotonic()
             host.launch(spec)
@@ -628,12 +690,7 @@ class SftCoordinator:
             self._finish(attempt, "not_started", problem.error, host)
 
     def _open_input(self, ref: ArtifactRef) -> BinaryIO:
-        try:
-            return self.ledger.artifacts.open(ref)
-        except FileNotFoundError:
-            raise _InputError(_DATASET_UNAVAILABLE) from None
-        except ArtifactIntegrityError:
-            raise _InputError(_DATASET_DAMAGED) from None
+        return _open_training_input(self.ledger, ref)
 
     def _spec(self, attempt: TrainingAttempt) -> AttemptSpec | EvalAttemptSpec:
         """Build exactly what this attempt must do from the database and artifact store."""
@@ -649,21 +706,7 @@ class SftCoordinator:
             if problem.code != "config_invalid":
                 raise
             raise _InputError(RunError(code="config_invalid", message=str(problem), retryable=False)) from None
-        # A saved config doesn't go through the current recipes, so check it here too.
-        template_arguments(config.recipe)
-        start = self.ledger.start_checkpoint(attempt)
-        files = {}
-        for split, dataset in _datasets(config):
-            with self._open_input(dataset.manifest) as stream:
-                try:
-                    manifest = DatasetManifest.model_validate_json(stream.read())
-                except ValidationError:
-                    raise _InputError(_DATASET_DAMAGED) from None
-            files[split] = input_files(split, [shard.artifact for shard in manifest.shards])
-        return AttemptSpec(
-            schema_version=1, run_id=attempt.run_id, attempt_id=attempt.attempt_id, fence=attempt.fence,
-            config=config, train=files["train"], validation=files.get("validation", ()), start_checkpoint=start,
-        )
+        return _training_spec(self.ledger, attempt, config, self.ledger.start_checkpoint(attempt))
 
     # ==================== Reading ====================
 

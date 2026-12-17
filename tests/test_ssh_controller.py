@@ -7,7 +7,7 @@ private scratch folder. The only fakes are:
 
 * the byte pipe between them, which can lose a reply or go unreachable (replacing `/usr/bin/ssh`);
 * the agent's `authorize` seam, which production does not wire yet. Here it vouches for the
-  digest the controller saved before sending anything.
+  digest the controller saved before sending anything. Separate tests exercise real stored receipts.
 """
 
 import io
@@ -101,15 +101,17 @@ class RemoteControllerTests(TrainingTestCase):
             raise SshProtocolError("SSH worker response exceeded its limit")
         return io.BytesIO(data)
 
-    def remote(self, config=None):
+    def remote(self, config=None, target_sha256="0" * 64):
         """A controller as after a restart: only the ledger and the saved attempt record carry over."""
         host = SshAttemptHost(
             config or self.config, state_dir=self.state, preparation=self.preparation, reads=self.reads,
+            target_sha256=target_sha256,
         )
         # No launch host, so nothing here can fall back to running locally.
         controller = SftCoordinator(
             self.ledger, self.store, None, setup(self.control).recipes, hosts={host.worker_id: host},
-            remote_ready=lambda _: True,
+            remote_ready=lambda _: True, remote_grant=lambda _host, _spec: True,
+            remote_verify=lambda _host, _spec: True,
         )
         return controller, host
 
@@ -202,4 +204,6 @@ class RemoteControllerTests(TrainingTestCase):
         mark = len(self.operations)
         _, other = self.remote(replace(self.config, host_id="ssh-2"))
         self.assertEqual(other.probe(run.attempt_id), "unknown")
+        _, changed_pin = self.remote(target_sha256="f" * 64)
+        self.assertEqual(changed_pin.probe(run.attempt_id), "unknown")
         self.assertEqual(len(self.operations), mark)

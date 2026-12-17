@@ -185,9 +185,10 @@ def _worker(row: sqlite3.Row) -> WorkerContact | None:
 
 
 class JobLedger:
-    def __init__(self, artifacts: ArtifactStore):
+    def __init__(self, artifacts: ArtifactStore, *, read_only: bool = False):
         self.artifacts = artifacts
         self.database_path = artifacts.root / "runs.sqlite3"
+        self.read_only = read_only
 
     def migrate(self) -> None:
         """Create or upgrade the database before any other call.
@@ -201,7 +202,8 @@ class JobLedger:
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self.database_path)) as db:
+        path = self.database_path.as_uri() + "?mode=ro" if self.read_only else self.database_path
+        with closing(sqlite3.connect(path, uri=self.read_only)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous = FULL")
             db.execute("PRAGMA foreign_keys = ON")
@@ -264,7 +266,7 @@ class JobLedger:
             run_id=row["run_id"], attempt_id=row["attempt_id"], attempt_number=row["attempt_number"],
             kind=row["kind"], request=cls._request(row), state=row["state"],
             error=RunError.model_validate_json(error) if error is not None else None,
-            worker=_worker(row), worker_active=bool(row["worker_active"]),
+            requested_worker_id=row["requested_worker_id"], worker=_worker(row), worker_active=bool(row["worker_active"]),
             last_sequence=row["last_sequence"], created_at=_time(row["created_at"]),
             updated_at=_time(row["updated_at"]),
             artifact=ArtifactRef.model_validate_json(artifact) if artifact is not None else None,
@@ -808,22 +810,43 @@ class JobLedger:
         """, (run_id,)).fetchone()
         return ResolvedSftConfig.model_validate_json(row["config_json"]) if row is not None else None
 
+    def _training_config_in(self, db: sqlite3.Connection, row: sqlite3.Row) -> ResolvedSftConfig:
+        try:
+            config = self._pinned_config(db, row["run_id"])
+            if config is not None:
+                return config
+            if row["config_json"] is not None:
+                return ResolvedSftConfig.model_validate_json(row["config_json"])
+        except ValidationError:
+            raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
+        raise JobError("config_invalid", "This run doesn't have a saved config.")
+
     def training_config(self, attempt: AttemptOwner) -> ResolvedSftConfig:
         """The config an attempt must use. It never comes from the current recipes."""
         with self._connection() as db:
-            row = self._active(db, attempt)
-            try:
-                pinned = self._pinned_config(db, attempt.run_id)
-            except ValidationError:
-                raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
-        if pinned is not None:
-            return pinned
-        if row["config_json"] is None:
-            raise JobError("config_invalid", "This run doesn't have a saved config.")
-        try:
-            return ResolvedSftConfig.model_validate_json(row["config_json"])
-        except ValidationError:
-            raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
+            return self._training_config_in(db, self._active(db, attempt))
+
+    def queued_training_inputs(
+        self, run_id: str, attempt_id: str, worker_id: str,
+    ) -> tuple[TrainingAttempt, ResolvedSftConfig, CheckpointManifest | None]:
+        """Read one queued remote reservation, its config and resume pin in one read transaction.
+
+        Does not claim, upload, alter the active-attempt rules, or expose a fence through HTTP.
+        A later claim independently rechecks the same attempt and the worker.
+        """
+        with self._connection() as db:
+            db.execute("BEGIN")
+            row = self._row(db, run_id)
+            if (
+                row["attempt_id"] != attempt_id or row["state"] != "queued" or row["kind"] != "sft"
+                or row["requested_worker_id"] != worker_id or row["worker_id"] != worker_id
+            ):
+                raise JobError("stale_attempt", "Choose the current queued SFT reservation on that worker.")
+            attempt = TrainingAttempt(
+                run_id=run_id, attempt_id=attempt_id, fence=row["fence"], active=False,
+                launched=False, journal_position=0, kind="sft", worker_id=worker_id,
+            )
+            return (attempt, self._training_config_in(db, row), self._start_manifest(db, run_id, attempt_id))
 
     def start_checkpoint(self, attempt: AttemptOwner) -> CheckpointManifest | None:
         """The checkpoint an attempt must start from, or None for step 0. Its files still need checking."""

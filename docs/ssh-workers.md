@@ -1,6 +1,6 @@
 # Set up and troubleshoot an SSH worker
 
-A worker is a Linux or WSL2 machine you own, reached from the controller over SSH. This guide covers the part that works in this version: **pairing** (called enrollment in the app), the **saved worker list**, and the **read-only connection check**. Training dispatch and remote export are not wired yet.
+A worker is a Linux or WSL2 machine you own, reached from the controller over SSH. You can pair it, check its identity, and optionally use it for supervised fine-tuning (SFT) with approval for each exact attempt. SSH training is an advanced, off-by-default option. For most setups, use local training if the app and the GPU are on the same machine. Use SSH if your controller and GPU are on different machines and you already have a private route between them.
 
 Keep the controller on loopback. Enrolling a worker does not open the controller to the network, and it does not make the worker reachable from the browser.
 
@@ -12,15 +12,15 @@ Keep the controller on loopback. Enrolling a worker does not open the controller
 | Browser enrollment (**Settings → Compute & Storage → Saved SSH workers**) | Available on a POSIX controller | The fingerprint you confirmed matches the configured pin, and one fixed handshake succeeded; a local profile was saved. | That the worker has a GPU, a runtime, data, or a route back to the controller. |
 | Saved worker list | Available | The public facts saved at enrollment: worker ID, protocol version, agent version, and capabilities. | A current connection, current agent version, reachability, runtime, or GPU. |
 | **Test connection** | Available | One fresh read-only handshake matched the saved profile, or failed in a named way. | Training readiness, or that the worker stayed reachable after the check. |
-| Training and evaluation dispatch | **Not wired yet** | Nothing. No attempt is prepared or launched over SSH. | - |
-| Journal, checkpoint, and artifact transfer over SSH | **Not wired yet** | Nothing. | - |
-| Adapter export from a remote worker | **Not wired yet** | Nothing. **Download adapter ZIP** remains a local action on a completed run. | - |
+| **Start Run** with an SSH worker selected | Optional, SFT only | An attempt is reserved for that worker. It starts only after two exact approvals and an acknowledgment over the pinned connection. | A receipt or a successful connection check does not verify the GPU; the worker verifies its runtime, model and inputs at preflight. |
+| **Collecting and verifying files** | Available for an approved SFT attempt | The controller is fetching and verifying the checkpoint or adapter data from that same attempt. | Completing training steps does not make a download available. |
+| **Download adapter ZIP** | Available after successful verification | The controller serves its verified local copy of the adapter. | Evaluation and inference exports are not dispatched over SSH. |
 
 The provenance is deliberately narrow:
 
 - **Pairing evidence** is a successful handshake at one moment, saved in a profile on the controller.
 - **Read-only status evidence** is either that saved handshake (the list) or one new handshake you asked for (**Test connection**).
-- **Training and export** have no remote evidence in this version. Do not read a saved worker or a green **Matches enrollment** badge as training readiness.
+- **Training evidence** comes from that exact attempt's worker preflight, journal and verified artifacts. Do not read a saved worker or a green **Matches enrollment** badge as training readiness.
 
 ## Supported setup
 
@@ -58,7 +58,7 @@ The supported configuration is bounded and explicit. Other setups may appear to 
 - Trust-on-first-use. Do not accept a fingerprint from the same connection you are trying to trust, and do not derive it with `ssh-keyscan`.
 - Hashed `known_hosts` names, wildcard patterns, multiple keys for one destination, or more than one pin line.
 - A shared account, a world-writable scratch folder, symlinked parents, or a Windows-mounted scratch root.
-- Training, evaluation, journal transfer, or export on an enrolled worker in this version.
+- Remote evaluation/inference, terminal streaming, automatic fallback to the controller, and automatic deletion of remote files. Input uploads are repeatable but not resumable.
 - Exposing the controller on a public interface. The local request checks are not authentication.
 
 ## Step 1: obtain the host fingerprint independently
@@ -188,7 +188,7 @@ There is no persistent session and no heartbeat. Each enrollment or test is a se
 - A WSL2 distro that has stopped can time out. Start the distro and its SSH server yourself; ModelForge does not wake it and does not launch a replacement.
 - A controller restart keeps the profiles on disk. The browser confirmation token changes, in-memory test results are forgotten, and the page shows **Saved, not connected** again.
 - A saved worker whose agent version or capabilities changed is reported as **Changed**. Nothing updates it. To enroll the same ID again, stop the controller, remove only `ssh-workers/<lowercase-id>.json` from the data directory, and enroll again with the new expected facts.
-- Because training dispatch is not wired, a disconnect cannot interrupt a remote run. There is no remote run to reconcile.
+- A disconnected worker is not assumed to have stopped. The controller retains that attempt's worker and cursor until it can verify progress or exit. Do not reuse the worker ID for another host while there is active or uncollected work. Removing a target from the launch allowlist does not cancel a run; restore the original target and private route to reconcile it.
 
 ## Troubleshooting
 
@@ -240,7 +240,7 @@ There is no persistent session and no heartbeat. Each enrollment or test is a se
 - **No permissive SSH options are exposed.** The client uses a fixed argument list: no shell, no PTY, no agent, no X11, no forwarding, no multiplexing, and no certificate file. It ignores `~/.ssh/config` with `-F /dev/null`. There is no place to add `-o` options in the allowlist, the profile, or the browser request.
 - **The host key is pinned, not trusted on first use.** Each call uses a private snapshot of the validated pin. The original file cannot be swapped between the check and the connection. Strict host-key checking is mandatory.
 - **The private key stays on the controller.** Only its local path is saved. The browser never sends a key, pin, host, user, or path during enrollment or a connection test.
-- **The worker runs no arbitrary commands.** Enrollment and testing only start the forced `modelforge-agent` handshake. The production agent advertises `probe` and `request_stop` and refuses its internal preparation operations because no authorizer is configured. ModelForge does not open a shell, upload files, or run a training command on the worker in this version.
+- **The worker runs no arbitrary commands.** Enrollment and testing use the forced agent handshake. Training adds only fixed preparation, launch and collection operations. The worker operator fixes the training interpreter and stage on the worker: the controller cannot supply either. Unapproved keys, jobs and paths are refused.
 - **Credentials stay out of requests and logs.** The SSH environment is fixed to `LC_ALL=C`, and worker staging uses an allowlist that excludes provider and Hugging Face credentials. API responses contain fixed text and omit endpoint details, paths, key material, fingerprints, and transport errors.
 - **The profile is local and private.** The profile folder is mode `0700` and each profile is mode `0600`. Keep the whole data directory private, because the profile names the local client key.
 
@@ -264,6 +264,59 @@ These checks need no GPU, no worker login, and no training run.
    MODELFORGE_TEST_LOOPBACK_SSH=1 uv run --locked python -m unittest discover -s tests -p test_ssh_agent.py -v
    ```
 
-## What is not wired yet
+## Step 5: enable training on the saved worker (optional)
 
-Enrolling a worker does not add it to **Start run**, training options, evaluation, run logs, checkpoints, artifacts, or adapter export. Those paths remain local to the controller. An off-by-default API preview (`MODELFORGE_SSH_LAUNCH_PREVIEW`) can reserve a run for a saved worker, but the production agent still refuses to prepare or launch it; see [Part L](tasks/remote-runner-design.md#part-l-71-browserapi-wiring-for-one-reserved-remote-attempt-preview-default-off). The design history and remaining work are recorded in [the remote runner design note](tasks/remote-runner-design.md).
+### Set up each machine once
+
+1. **On the worker**, install the matching, locked Linux NVIDIA runtime. In the trusted worker checkout, run `uv sync --locked` from `runtimes/unsloth`, and use `modelforge check --runtime /trusted/ModelForge/runtimes/unsloth` to check the runtime separately. The NVIDIA driver and the selected recipe's model snapshot must be available to the worker, not the controller; a snapshot not already cached must be obtainable by the worker. The controller forwards neither SSH secrets nor Hugging Face credentials.
+2. **On the worker**, create a private `0700` grant directory outside its private scratch folder. Hash the reviewed stage with `sha256sum /trusted/ModelForge/runtimes/unsloth/sft_stage.py`. Replace this pairing-only key entry with the fixed worker command below, using your actual absolute paths and the reviewed stage's SHA-256. Keep the normal SSH protections and the same verified worker identity. Run the handler with the runtime's interpreter so its child can use the same locked packages.
+
+   ```text
+   restrict,command="/trusted/ModelForge/runtimes/unsloth/.venv/bin/python -I -m modelforge.ssh_agent --host-id worker-1 --scratch-root /home/trainer/.modelforge-agent --grant-dir /home/trainer/.modelforge-grants --sft-stage /trusted/ModelForge/runtimes/unsloth/sft_stage.py --sft-stage-sha256 STAGE_SHA256" ssh-ed25519 AAAA...controller-public-key
+   ```
+
+   Use a trusted worker-local path, not an uploaded file. A missing, altered, or untrusted stage cannot start new work. The old single-file rehearsal switch is not accepted as launch readiness. Use a private LAN/VPN or an operator-managed private tunnel rather than opening a public SSH port for ModelForge. On WSL2, the distro and its SSH server must already be running and reachable by the chosen private route; a Mac controller does not need its own NVIDIA runtime.
+3. **On the controller**, enable only the saved target IDs you intend to use and restart. For a CPU-only controller, point at the matching trusted checkout's lock and recipes with `MODELFORGE_SSH_RECIPE_RUNTIME`; it does not install or run CUDA. If the controller also has its own selected local runtime, its recipes take precedence.
+
+   ```sh
+   env -u MODELFORGE_SFT_RUNTIME \
+     MODELFORGE_SSH_LAUNCH_PREVIEW='["worker-1"]' \
+     MODELFORGE_SSH_RECIPE_RUNTIME=/trusted/ModelForge/runtimes/unsloth \
+     uv run --locked modelforge start
+   ```
+
+   If a target is absent in **Start Run**, check that it is saved, enabled in the launch list, and compatible recipe metadata is readable. Do not loosen key, pin, or directory permissions.
+
+### Approve one exact attempt
+
+Select the worker in **Start Run**, review the dataset and model, then start to reserve the attempt. The run page shows the reservation and the controller command for that run and attempt. It does not send data because a worker was selected. If you used a nondefault data directory, add `--data-dir /absolute/path/to/controller-data` when exporting the request.
+
+1. On the controller, create a private receipt folder (`mkdir -m 700 "$HOME/.modelforge-receipts"` if it does not already exist). Run the page's `modelforge worker grant-request ...` command (prefix it with `uv run --locked` in a source checkout). It writes a private receipt for the specific run, attempt, fence and exact input/configuration digest without contacting the worker. If you did not mean to approve this attempt, stop here.
+2. As an authorized operator, carry that receipt through your approved private administrative channel to an owner-only folder on the worker, not through the application SSH key. Install it on the worker with the matching trusted release:
+
+   ```sh
+   modelforge worker grant-install --request /private/RECEIPT.json --worker-id worker-1 \
+     --worker-grant-dir /home/trainer/.modelforge-grants \
+     --worker-scratch /home/trainer/.modelforge-agent
+   ```
+
+3. Only after the worker installation succeeds, install the controller receipt with the original private request. This is the step that lets the controller try to dispatch the approved attempt.
+
+   ```sh
+   modelforge worker grant-install --request /private/RECEIPT.json --worker-id worker-1 \
+     --controller-data-dir /absolute/path/to/controller-data
+   ```
+
+The controller checks its own receipt and asks the pinned worker to confirm exact approval before sending a spec or input. A missing or mismatched receipt leaves the attempt queued. Repeating an identical install is safe; it never replaces a different receipt. New runs and retries have new attempt IDs and require new receipts.
+
+To withdraw permission for **new work** independently on either machine, remove only that attempt's `ATTEMPT_ID.start.json` from that machine's grant folder (on the controller: `<data-dir>/ssh-launch/grants`). It does not stop an already-started process; use **Cancel** for a fenced stop. Retain the worker's `ATTEMPT_ID.read.json` until the controller verifies final files and the worker is no longer active. Expired receipts and temporary worker files can then be archived or removed by the operator; this version does not delete them remotely. A rehearsal attempt saved before endpoint binding was added is not adopted without a new reservation. Do not delete ambiguous old state to make it appear stopped.
+
+### What you should see
+
+- **Saved** or **Matches enrollment**: the worker is recorded or its identity answered. No runtime or GPU claim.
+- **Queued, reserved**: the worker is configured; the exact approval or confirmed connection is still pending. Nothing can fall back to this computer.
+- **Validating**, then **Running**: the worker is checking that attempt's runtime and inputs, then training. Runtime/driver/model problems surface through preflight.
+- **Finalizing**: steps may be complete while the controller is still downloading and verifying files. **Download adapter ZIP** only appears for a verified adapter.
+- **Unavailable/unknown** during a network interruption: retry via the original pinned route. Keep the attempt, identity and read permission in place until the controller verifies a terminal state and cleanup.
+
+There is no automatic SSH setup, external broker, or outbound one-time pairing in this release. The design history is in [the remote runner design note](tasks/remote-runner-design.md).

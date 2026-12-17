@@ -3,8 +3,8 @@
 A real `POST /api/runs` with an optional `worker_id` reserves the run for a configured preview target. The
 app's own coordinator then runs the existing simulated remote flow: the real `SshAttemptHost` clients, the
 agent's `serve_request`, `launch_attempt`, the supervisor and the CPU stand-in stage. The fakes are the same
-as in `test_ssh_controller.py`: a byte pipe replacing `/usr/bin/ssh`, and the agent's `authorize` seam, which
-production does not wire. The operator's controller-side grant is the real file the preview reads.
+as in `test_ssh_controller.py`: a byte pipe replacing `/usr/bin/ssh`. This test uses the real grant CLI
+and worker-side scoped receipts; only the pinned stage command is the CPU stand-in.
 """
 
 import base64
@@ -18,10 +18,14 @@ from unittest.mock import patch
 
 from local_client import TestClient
 from sft_controller import setup
+from run_controls import cancel
 from test_sft_jobs import TrainingTestCase
 
 from modelforge import ssh_worker
 from modelforge.api import build_local_app
+from modelforge.cli import main
+from modelforge.sft_jobs import queued_remote_spec
+from modelforge.ssh_grants import worker_authorizer
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.ssh_agent import serve_request
 from modelforge.ssh_launch_preview import ENV, LAUNCH_DIR, load_ssh_launch_preview, parse_targets
@@ -43,6 +47,10 @@ class PreviewTestCase(TrainingTestCase):
         self.scratch = self.temporary / "worker"
         self.scratch.mkdir(mode=0o700)
         self.launch = self.root / LAUNCH_DIR
+        self.worker_grants = self.temporary / "worker-receipts"
+        self.worker_grants.mkdir(mode=0o700)
+        self.requests = self.temporary / "approved-requests"
+        self.requests.mkdir(mode=0o700)
         self.operations = []
         key = self.temporary / "client-key"
         key.write_bytes(b"not a real key")
@@ -71,14 +79,6 @@ class PreviewTestCase(TrainingTestCase):
 
     # ==================== The pipe between the halves ====================
 
-    def authorize(self, attempt_id, fence):
-        """Stands in for the worker's own authorization, which production does not wire yet."""
-        try:
-            saved = json.loads((self.launch / "attempts" / f"{attempt_id}.json").read_bytes())
-        except OSError:
-            return None
-        return saved["spec_sha256"] if saved["fence"] == fence else None
-
     def round_trip(self, packet):
         operation = json.loads(packet[4:4 + int.from_bytes(packet[:4], "big")])["operation"]
         output = io.BytesIO()
@@ -86,7 +86,9 @@ class PreviewTestCase(TrainingTestCase):
             source.write(packet)
             source.seek(0)
             status = serve_request(
-                source.fileno(), output, host_id=WORKER, scratch_root=self.scratch, authorize=self.authorize,
+                source.fileno(), output, host_id=WORKER, scratch_root=self.scratch,
+                authorize=worker_authorizer(self.worker_grants, WORKER, "start"),
+                authorize_read=worker_authorizer(self.worker_grants, WORKER, "read"),
                 launch_command=setup(self.control).command,
             )
         self.operations.append((operation, status))
@@ -122,11 +124,23 @@ class PreviewTestCase(TrainingTestCase):
     def post(self, client, key, **changes):
         return client.post("/api/runs", json=self.body(**changes), headers={"Idempotency-Key": key})
 
-    def grant(self, run, worker_id=WORKER, mode=0o600):
-        path = self.launch / "grants" / f"{worker_id}.json"
-        path.write_text(json.dumps({"worker_id": worker_id, "attempt_id": run["attempt_id"]}))
-        path.chmod(mode)
-        return path
+    def grant(self, run, *, worker=True, controller=True):
+        """Drive the actual operator CLI twice, not the controller's transport."""
+        request = self.requests / f"{run['attempt_id']}.json"
+        out, err = io.StringIO(), io.StringIO()
+        def call(parts):
+            result = main(["worker", *parts], stdout=out, stderr=err)
+            self.assertEqual(result, 0, err.getvalue())
+        call([
+            "grant-request", "--data-dir", str(self.root), "--run-id", run["run_id"],
+            "--attempt-id", run["attempt_id"], "--worker-id", WORKER, "--out", str(request),
+        ])
+        install = ["grant-install", "--request", str(request), "--worker-id", WORKER]
+        if worker:
+            call([*install, "--worker-grant-dir", str(self.worker_grants), "--worker-scratch", str(self.scratch)])
+        if controller:
+            call([*install, "--controller-data-dir", str(self.root)])
+        return self.launch / "grants" / f"{run['attempt_id']}.start.json"
 
 
 class SshLaunchPreviewApiTests(PreviewTestCase):
@@ -156,18 +170,20 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         # Without a grant for this exact attempt, the tick runs the reserved path and refuses. Nothing runs locally.
         for _ in range(3):
             self.assertFalse(training.tick())
-        self.grant({"attempt_id": "someone-else"})
+        another = self.post(client, "another", worker_id=WORKER).json()
+        self.grant(another)
         self.assertFalse(training.tick())
         self.assertEqual(training.ledger.get(run["run_id"]).state, "queued")
         self.assertEqual((self.operations, self.stages()), ([], []))
         self.assertFalse((self.root / "attempts").exists())
+        (self.launch / "grants" / f"{another['attempt_id']}.start.json").unlink()
 
         # The operator grants this one attempt. The actual tick claims it and runs the simulated remote flow.
         self.grant(run)
         self.assertTrue(training.tick())
         self.assertEqual(training.ledger.get(run["run_id"]).state, "validating")
-        # Claiming only moves the reservation into validating. Nothing has reached the worker yet.
-        self.assertEqual(self.operations, [])
+        # Read-only authorization is the only SSH operation before a successful claim.
+        self.assertEqual(self.operations, [("authorize_attempt", 0)])
         done = self.finish(training.ledger.get(run["run_id"]), training=training)
         self.assert_succeeded_once(done)
         operations = {name for name, _ in self.operations}
@@ -187,7 +203,8 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         # Nothing ran on this machine.
         self.assertFalse((self.root / "attempts").exists())
         # The grant is for that attempt only: a retry is a new attempt and is not granted.
-        self.assertFalse(app.state.training._remote_grant(WORKER, "another-attempt"))
+        self.assertNotEqual(run["attempt_id"], another["attempt_id"])
+        self.assertEqual(training.ledger.get(another["run_id"]).state, "queued")
 
     def test_other_targets_and_request_shapes_are_refused_before_anything_is_saved(self):
         app, client = self.app()
@@ -243,33 +260,108 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
 
     def test_the_grant_must_be_a_private_exact_file_for_this_attempt(self):
         app, client = self.app()
-        grant = app.state.training._remote_grant
+        training = app.state.training
+        grant = training._remote_grant
         run = self.post(client, "grants", worker_id=WORKER).json()
+        spec = queued_remote_spec(training.ledger, run["run_id"], run["attempt_id"], WORKER)
+        host = training.hosts[WORKER]
         path = self.grant(run)
-        self.assertTrue(grant(WORKER, run["attempt_id"]))
-        self.assertFalse(grant(WORKER, "0" * 32))
-        self.assertFalse(grant("ssh-2", run["attempt_id"]))
+        saved = path.read_bytes()
+        self.assertTrue(grant(host, spec))
+        self.assertFalse(grant(host, spec.model_copy(update={"fence": "different"})))
         path.chmod(0o640)
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
+        self.assertFalse(grant(host, spec))
         path.chmod(0o600)
-        path.write_text(json.dumps({"worker_id": WORKER, "attempt_id": run["attempt_id"], "extra": 1}))
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
-        path.write_text(json.dumps({"worker_id": "ssh-2", "attempt_id": run["attempt_id"]}))
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
+        path.write_text(json.dumps(json.loads(saved) | {"extra": 1}))
+        self.assertFalse(grant(host, spec))
+        path.write_text(json.dumps(json.loads(saved) | {"worker_id": "ssh-2"}))
+        self.assertFalse(grant(host, spec))
         path.write_text("{" * 10)
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
+        self.assertFalse(grant(host, spec))
         path.unlink()
         target = self.temporary / "elsewhere.json"
-        target.write_text(json.dumps({"worker_id": WORKER, "attempt_id": run["attempt_id"]}))
+        target.write_bytes(saved)
         target.chmod(0o600)
         path.symlink_to(target)
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
+        self.assertFalse(grant(host, spec))
         path.unlink()
         self.grant(run)
         (self.launch / "grants").chmod(0o770)
-        self.assertFalse(grant(WORKER, run["attempt_id"]))
+        self.assertFalse(grant(host, spec))
         (self.launch / "grants").chmod(0o700)
-        self.assertTrue(grant(WORKER, run["attempt_id"]))
+        self.assertTrue(grant(host, spec))
+        self.assertEqual(self.operations, [])
+
+    def test_controller_approval_without_worker_approval_does_not_claim_or_upload(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "two-independent-receipts", worker_id=WORKER).json()
+        self.grant(run, worker=False)
+        self.assertFalse(training.tick())
+        self.assertEqual(self.operations, [("authorize_attempt", 0)])
+        self.assertEqual(training.ledger.get(run["run_id"]).state, "queued")
+        self.assertFalse((self.scratch / "attempts").exists())
+        self.grant(run, controller=False)
+        training._next_remote_check.clear()
+        self.assertTrue(training.tick())
+
+    def test_revoked_start_while_preparing_does_not_launch_until_restored(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "revocable-receipt", worker_id=WORKER).json()
+        receipt = self.grant(run)
+        self.assertTrue(training.tick())
+        host = training.hosts[WORKER]
+        prepare = host.prepare
+
+        def prepare_then_revoke(*args):
+            prepare(*args)
+            receipt.unlink()
+
+        with patch.object(host, "prepare", side_effect=prepare_then_revoke):
+            training.tick()
+        self.assertIn(("publish", 0), self.operations)
+        self.assertNotIn(("launch", 0), self.operations)
+        self.assertTrue((self.worker_grants / f"{run['attempt_id']}.read.json").is_file())
+        for _ in range(2):
+            training.tick()
+        self.assertNotIn(("launch", 0), self.operations)
+        request = self.requests / f"{run['attempt_id']}.json"
+        self.assertEqual(main([
+            "worker", "grant-install", "--request", str(request), "--worker-id", WORKER,
+            "--controller-data-dir", str(self.root),
+        ], stdout=io.StringIO()), 0)
+        self.assert_succeeded_once(self.finish(training.ledger.get(run["run_id"]), training=training))
+
+    def test_revoking_start_on_both_hosts_keeps_fenced_cancel_and_release_available(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "revoke-and-cancel", worker_id=WORKER).json()
+        receipt = self.grant(run)
+        self.plan(train={"wait_for": "go"})
+        self.drive((self.control / "train.waiting").exists, training=training)
+        receipt.unlink()
+        (self.worker_grants / f"{run['attempt_id']}.start.json").unlink()
+        cancel(training.ledger, run["run_id"])
+        self.drive(lambda: not training.ledger.get(run["run_id"]).worker_active, training=training)
+        current = training.ledger.get(run["run_id"])
+        self.assertEqual(current.state, "cancelled")
+        self.assertIn(("request_stop", 0), self.operations)
+        self.assertTrue((self.worker_grants / f"{run['attempt_id']}.read.json").is_file())
+        self.assertEqual(self.operations.count(("launch", 0)), 1)
+
+    def test_controller_reads_pinned_recipes_without_a_local_runtime(self):
+        runtime = Path(__file__).resolve().parents[1] / "runtimes" / "unsloth"
+        with patch.dict(os.environ, {"MODELFORGE_SSH_RECIPE_RUNTIME": str(runtime)}):
+            app = build_local_app(None, data_dir=self.root, ssh_launch_preview=json.dumps([WORKER]))
+        client = TestClient(app)
+        options = client.get("/api/training/options").json()
+        self.assertTrue(options["available"])
+        self.assertIs(options["local_available"], False)
+        self.assertEqual(options["workers"], [{"worker_id": WORKER}])
+        self.assertEqual([row["recipe_id"] for row in options["recipes"]],
+                         ["llama-3.2-1b-instruct-qlora"])
+        self.assertEqual(self.operations, [])
 
     def test_an_unsafe_profile_or_key_leaves_the_target_out(self):
         key = self.temporary / "client-key"

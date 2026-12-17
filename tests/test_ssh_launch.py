@@ -156,7 +156,7 @@ class SshLaunchTests(TestCase):
         grant, stage = self.root / "grant.json", self.root / "stage.py"
         grant.write_text(json.dumps({"attempt_id": ATTEMPT_ID, "fence": FENCE, "spec_sha256": self.digest}))
         grant.chmod(0o600)
-        stage.touch()
+        stage.write_text("# trusted rehearsal stage\n")
         argv = ["modelforge-agent", "--host-id", HOST_ID, "--scratch-root", str(self.scratch),
                 "--launch-grant", str(grant), "--sft-stage", str(stage)]
 
@@ -175,7 +175,7 @@ class SshLaunchTests(TestCase):
 
         self.assertEqual(invoke(fence="not-granted"), (2, b""))
         grant.chmod(0o644)
-        self.assertEqual(invoke(), (1, b""))
+        self.assertEqual(invoke(), (2, b""))
         grant.chmod(0o600)
         self.assertFalse(self.spawns)
         status, reply = invoke()

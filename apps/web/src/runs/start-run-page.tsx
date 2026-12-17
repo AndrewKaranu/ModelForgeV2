@@ -149,6 +149,10 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
 
   async function startReview() {
     if (!recipe || !loaded) return;
+    if (loaded.options.local_available === false && !form.workerId) {
+      setMessage({ tone: 'error', text: 'Choose an SSH worker. This controller has no local training runtime.' });
+      return;
+    }
     const built = buildRequest(form, recipe);
     showProblems(built.problems);
     if (!built.request) {
@@ -290,9 +294,12 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
             <label>
               Training worker
               <select value={form.workerId ?? ''} onChange={event => update({ workerId: event.target.value })}>
-                <option value="">Local controller</option>
+                {loaded.options.local_available === false
+                  ? <option value="" disabled>Choose an SSH worker</option>
+                  : <option value="">Local controller</option>}
                 {loaded.options.workers.map(worker => <option key={worker.worker_id} value={worker.worker_id}>{worker.worker_id}</option>)}
               </select>
+              <small>SSH runs wait for the operator to approve that exact attempt on the worker and controller. They never fall back to this computer.</small>
             </label>
           )}
           <DatasetChoice field="train" label="Training data" loaded={loaded} value={form.trainId} problems={problems}

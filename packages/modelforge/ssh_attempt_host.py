@@ -2,7 +2,8 @@
 
 This only composes the existing fixed operations: `SshPreparationClient` (put_spec, put_input,
 publish), `SshWorkerTransport` (probe, request_stop, launch) and `SshAttemptJournal`
-(read_journal, read_artifact). It adds no wire operation and no authority.
+(read_journal, read_artifact). A fixed read-only check verifies the worker's independently
+installed approvals before the controller can claim a reservation.
 
 Rules this adapter keeps:
 
@@ -20,9 +21,10 @@ and the wire has no kill, heartbeat, terminal output or cleanup operation yet. S
 
 import json
 import os
+import re
 import stat
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -33,13 +35,13 @@ from .attempt_host import OutputChunk, ProcessState, SpecChangedError
 from .dataset_contracts import ArtifactRef
 from .ssh_preparation_client import PreparationTransport, SshPreparationClient
 from .ssh_read_client import ReadTransport, SshAttemptJournal, exchange_spooled
-from .ssh_worker import _TOKEN, SshUnavailable, SshWorkerConfig, SshWorkerError, SshWorkerTransport
+from .ssh_worker import _TOKEN, _unique_fields, SshUnavailable, SshWorkerConfig, SshWorkerError, SshWorkerTransport
 from .training_contracts import ArtifactFile, RunKind
 from .worker_protocol import (
     START_CHECKPOINT, AttemptSpec, EvalAttemptSpec, UnsafeFileError, WorkerMessage, write_new,
 )
 
-_SHA256_LENGTH = 64
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -51,15 +53,19 @@ class SavedAttempt:
     attempt_id: str
     fence: str
     spec_sha256: str
+    target_sha256: str
 
 
 class SshAttemptHost:
     def __init__(
         self, config: SshWorkerConfig, *, state_dir: Path, preparation: PreparationTransport,
-        reads: ReadTransport = exchange_spooled,
+        reads: ReadTransport = exchange_spooled, target_sha256: str,
     ) -> None:
         if not state_dir.is_absolute():
             raise ValueError("The attempt record directory must be an absolute path")
+        if not _SHA256.fullmatch(target_sha256):
+            raise ValueError("The worker needs a pinned SSH target identity")
+        self.target_sha256 = target_sha256
         self._config = config
         self._state_dir = state_dir
         self._preparation = preparation
@@ -86,7 +92,7 @@ class SshAttemptHost:
     def _remember(self, spec: AttemptSpec, content: bytes) -> SavedAttempt:
         """Save the attempt's identity durably before the first request. A repeat must match exactly."""
         wanted = SavedAttempt(
-            self.worker_id, spec.run_id, spec.attempt_id, spec.fence, sha256(content).hexdigest(),
+            self.worker_id, spec.run_id, spec.attempt_id, spec.fence, sha256(content).hexdigest(), self.target_sha256,
         )
         path = self._path(spec.attempt_id)
         if os.path.lexists(path):
@@ -106,16 +112,21 @@ class SshAttemptHost:
 
     def _load(self, attempt_id: str) -> SavedAttempt:
         path = self._path(attempt_id)
-        flags = os.O_RDONLY | os.O_NOFOLLOW
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
         with os.fdopen(os.open(path, flags), "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                    or info.st_nlink != 1 or not 0 < info.st_size <= 4096):
                 raise UnsafeFileError("The saved attempt record must be private")
-            fields = json.loads(stream.read(4097))
+            content = stream.read(4097)
+        if len(content) > 4096:
+            raise ValueError("The saved attempt record exceeds its size limit")
+        fields = json.loads(content, object_pairs_hook=_unique_fields)
         saved = SavedAttempt(**fields)
         if (
             saved.attempt_id != attempt_id or saved.worker_id != self.worker_id
-            or not _TOKEN.fullmatch(saved.fence) or len(saved.spec_sha256) != _SHA256_LENGTH
+            or saved.target_sha256 != self.target_sha256
+            or not _TOKEN.fullmatch(saved.fence) or not _SHA256.fullmatch(saved.spec_sha256)
         ):
             raise ValueError("The saved attempt record does not belong to this worker")
         return saved
@@ -158,6 +169,11 @@ class SshAttemptHost:
         if ArtifactRef.from_bytes(content) != ref:
             raise ArtifactIntegrityError("A local input does not match its declared size or digest")
         client.put_input(attempt_id=spec.attempt_id, fence=spec.fence, path=path, content=content)
+
+    def verify_authorized(self, spec: AttemptSpec) -> bool:
+        """Confirm the pinned agent's exact start/read grants without sending job inputs."""
+        worker = SshWorkerTransport(replace(self._config, timeout=min(self._config.timeout, 8)))
+        return worker.verify_authorized(spec.attempt_id, fence=spec.fence, spec_sha256=sha256(spec.encode()).hexdigest())
 
     def launch(self, spec: AttemptSpec | EvalAttemptSpec) -> None:
         """Ask the agent to launch the saved digest. A lost reply raises; repeating it is safe."""
