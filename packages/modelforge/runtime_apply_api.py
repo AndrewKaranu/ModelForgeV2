@@ -45,7 +45,7 @@ from .install_job_journal import (
 from .install_runner import Consent, InstallOrchestrator, LaunchRefused, NotActivatable, PlanMismatch
 from .release_binding import DescriptorError, bind_release
 from .release_bundle import BundleError
-from .runtime_activation import ActivationBusy, ActivationRefused, ReleaseInputs, RuntimeActivator
+from .runtime_activation import ActivationBusy, ActivationRefused, ActivationUncertain, ReleaseInputs, RuntimeActivator
 from .runtime_payload_reconcile import RELEASE_NAME
 from .worker_protocol import UnsafeFileError, open_worker_file, sync_directory, write_new
 
@@ -329,18 +329,27 @@ class RuntimeApplyService:
         if (job.plan_hash, job.bundle_digest) != (proposal.plan_digest, proposal.bundle_digest):
             raise _Refused("recovery_unavailable")
         activation_id = self._activation_id(job_id)
-        record = self.activator.record(activation_id)
-        if record is not None and record["state"] not in ("active", "failed", "unknown"):
-            try:  # an interrupted activation is settled from durable state; a live one holds the lock and is left alone
-                self.activator.recover(activation_id, self.release.inputs)
-            except (ActivationBusy, ActivationRefused):
-                pass
+        try:
             record = self.activator.record(activation_id)
-        state, reason = (record["state"], record.get("reason")) if record else ("not_started", None)
-        if state == "active" and self.activator.pointer()[0] != record["to_target"]:
-            state, reason = "unknown", "pointer_changed"  # the record is true of the past, not of the pointer now
+            if record is not None and (record.get("activation_id") != activation_id or record.get("job_id") != job_id):
+                return self._status_result(job_id, job.state, "unknown", "journal_uncertain")
+            if record is not None and record["state"] != "unknown":
+                try:  # settle both interrupted switches and records whose directory sync was uncertain
+                    record = self.activator.recover(activation_id, self.release.inputs)
+                except (ActivationBusy, ActivationRefused):
+                    if record["state"] in ("active", "failed"):
+                        return self._status_result(job_id, job.state, "unknown", "journal_uncertain")
+            state, reason = (record["state"], record.get("reason")) if record else ("not_started", None)
+            if state == "active" and not self.activator.matches_active(record):
+                state, reason = "unknown", "pointer_changed"
+        except (ActivationUncertain, OSError, UnsafeFileError, ValueError, KeyError):
+            state, reason = "unknown", "journal_uncertain"
+        return self._status_result(job_id, job.state, state, reason)
+
+    @staticmethod
+    def _status_result(job_id: str, install: str, state: str, reason: str | None) -> ApplyStatus:
         return ApplyStatus(
-            confirmation_id=job_id, install=job.state, installed=job.state == SUCCEEDED, activation=state,
+            confirmation_id=job_id, install=install, installed=install == SUCCEEDED, activation=state,
             activation_reason=reason, activated=state == "active", gpu_verification="not_verified",
             takes_effect="after_controller_restart",
         )
@@ -356,7 +365,10 @@ class RuntimeApplyService:
             self._startup_check()
         self.orchestrator.recover()
         if self._startup_activation is not None:
-            record = self.activator.recover(self._startup_activation, self.release.inputs)
+            try:
+                record = self.activator.recover(self._startup_activation, self.release.inputs)
+            except ActivationUncertain:
+                raise RuntimeError("The managed runtime activation could not be verified.") from None
             if record.get("state") != "active":
                 raise RuntimeError("The interrupted managed runtime activation could not be verified.")
 
@@ -431,7 +443,11 @@ class RuntimeApplyService:
             raise _Refused("busy") from None
         except UnknownJob:
             raise _Refused("unknown_job") from None
-        except (ActivationRefused, JournalError, OSError):
+        except ActivationUncertain:
+            # Do not re-read an apparently successful but possibly unsynced final record here.
+            # A later GET or startup rechecks the saved evidence under the activation lock.
+            return self._status_result(job_id, SUCCEEDED, "unknown", "journal_uncertain")
+        except (ActivationRefused, JournalError, OSError, UnsafeFileError, ValueError):
             raise _Refused("activation_refused") from None
         return self.status(job_id)
 

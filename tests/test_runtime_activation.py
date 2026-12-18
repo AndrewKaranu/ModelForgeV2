@@ -229,6 +229,7 @@ class Activation(base.Fixture):
         self.assertEqual(self.act.pointer(), ("releases/operator-runtime", inode))
 
     def test_a_failed_rollback_is_reported_as_uncertain(self):
+        before = self.act.pointer()
         real_switch = ra._switch
 
         def switch(candidate, active):
@@ -242,7 +243,61 @@ class Activation(base.Fixture):
             record = self.activate()
         self.assertEqual((record["state"], record["reason"]), ("unknown", "rollback_failed"))
         self.assertEqual(self.act.pointer()[0], f"runtimes/{NAME}")
+        backup = self.act.root / f".active.rollback.{ACT}"
+        self.assertEqual(self.act._pointer_at(backup), before)
         self.assertEqual(self.act.recover(ACT, self.inputs), record)
+        self.assertEqual(self.act._pointer_at(backup), before)
+
+    def test_rollback_intent_prevents_later_adoption_if_the_unknown_record_cannot_be_saved(self):
+        before = self.act.pointer()
+        real_save, real_switch = self.act._save, ra._switch
+        def fail_unknown(record):
+            if record.get("reason") == "rollback_failed":
+                raise OSError("failed to save terminal unknown state")
+            return real_save(record)
+        def fail_restore(candidate, active):
+            if candidate.name.startswith(".active.rollback."):
+                raise OSError("rollback failed")
+            real_switch(candidate, active)
+        with (patch.object(self.act, "_save", side_effect=fail_unknown),
+              patch.object(ra, "_switch", side_effect=fail_restore),
+              patch.object(ra, "load_training_setup", side_effect=[None, RuntimeError("post check")])):
+            with self.assertRaises(ra.ActivationUncertain):
+                self.activate()
+        self.assertEqual(self.act.record(ACT)["reason"], "rollback_pending")
+        installed = self.act.pointer()
+        result = self.act.recover(ACT, self.inputs)
+        self.assertEqual((result["state"], result["reason"]), ("unknown", "rollback_failed"))
+        self.assertEqual(self.act.pointer(), installed)
+        self.assertEqual(self.act._pointer_at(self.act.root / f".active.rollback.{ACT}"), before)
+
+    def test_ordinary_rolled_back_failure_releases_only_its_reserved_candidate_name(self):
+        unrelated = self.act.runtimes / f".{NAME}.draft"
+        unrelated.mkdir()
+        (unrelated / "important").write_text("keep me")
+        with patch.object(ra, "load_training_setup", side_effect=[None, RuntimeError("post check")]):
+            record = self.activate()
+        self.assertEqual(record["reason"], "post_switch_rolled_back")
+        self.assertFalse((self.act.runtimes / NAME).exists())
+        self.assertEqual((unrelated / "important").read_text(), "keep me")
+        newer = self.act.runtimes / NAME
+        newer.mkdir()
+        (newer / "important").write_text("a later owner")
+        self.assertEqual(self.act.recover(ACT, self.inputs), record)
+        self.assertEqual((newer / "important").read_text(), "a later owner")
+        (newer / "important").unlink()
+        newer.rmdir()
+        self.assertEqual(self.act.activate("b" * 32, base.A, NAME, self.inputs)["state"], "active")
+
+    def test_preexisting_candidate_and_backup_are_never_cleaned(self):
+        candidate = self.act.runtimes / NAME
+        candidate.mkdir()
+        (candidate / "important").write_text("keep me")
+        backup = self.act.root / f".active.rollback.{ACT}"
+        os.link(self.act.active, backup, follow_symlinks=False)
+        self.assertEqual(self.activate()["reason"], "runtime_unusable")
+        self.assertEqual((candidate / "important").read_text(), "keep me")
+        self.assertEqual(self.act._pointer_at(backup), self.act.pointer())
 
     def test_crash_before_the_rename_recovers_to_not_switched(self):
         before = self.old_state()
@@ -259,7 +314,17 @@ class Activation(base.Fixture):
         with self.crash("after"), self.assertRaises(_Crash):
             self.activate()
         self.assertEqual(self.act.recover(ACT)["state"], "switching")  # nothing trusted supplied: no guess
-        recovered = self.act.recover(ACT, self.inputs)
+        sync, save = ra.sync_directory, self.act._save
+        synced = []
+        def note_sync(folder):
+            sync(folder)
+            synced.append(folder)
+        def check_save(record):
+            if record["state"] == "active":
+                self.assertIn(self.act.root, synced)
+            return save(record)
+        with patch.object(ra, "sync_directory", side_effect=note_sync), patch.object(self.act, "_save", side_effect=check_save):
+            recovered = self.act.recover(ACT, self.inputs)
         self.assertEqual(recovered["state"], "active")
         self.assertEqual(self.act.recover(ACT, self.inputs), recovered)
         self.assertTrue(load_training_setup(self.act.active).recipes)

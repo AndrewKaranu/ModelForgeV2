@@ -21,7 +21,7 @@ from .release_binding import (
     BoundRelease, DescriptorError, _load, bind_release,
 )
 from .release_bundle import BUNDLE_MANIFEST, installer_plan, verify_bundle
-from .runtime_activation import ACTIVATION_ID, ReleaseInputs
+from .runtime_activation import ACTIVATION_ID, ReleaseInputs, matches_activation_pointer, read_activation_document
 from .runtime_apply_api import RuntimeApplyService, TrustedRelease, activation_id_for
 from .runtime_payload import (
     DestinationExistsError, PayloadError, _parse_manifest, materialize_runtime_payload, recover_runtime_payload,
@@ -135,16 +135,18 @@ class RuntimeLaunchConfig:
         # At most a fixed number of private activation records; do not scan arbitrary trees.
         _check_state_root(activations)
         with os.scandir(activations) as entries:
-            records = list(islice(entries, _MAX_ACTIVATIONS + 1))
+            records = list(islice((entry for entry in entries
+                                   if entry.name.endswith(".json")
+                                   and ACTIVATION_ID.fullmatch(entry.name[:-5])
+                                   and entry.is_file(follow_symlinks=False)), _MAX_ACTIVATIONS + 1))
         if len(records) > _MAX_ACTIVATIONS:
             raise RuntimeConfigError("The managed activation journal is too large to verify at startup.")
         found = []
         for entry in records:
             key = entry.name.removesuffix(".json")
-            if not entry.name.endswith(".json") or not ACTIVATION_ID.fullmatch(key):
-                continue
-            record = _load(_regular(activations / entry.name, _MAX_CONFIG), "activation")
-            if not isinstance(record, dict) or record.get("to_target") != wanted or record.get("state") not in ("active", "switching"):
+            record = read_activation_document(activations / entry.name)
+            if (record.get("to_target") != wanted or record.get("state") not in ("active", "switching")
+                    or record.get("reason") == "rollback_pending"):
                 continue
             if (record.get("activation_id") != key or record.get("release_name") != name
                     or record.get("descriptor_sha256") != self.bound.descriptor_sha256):
@@ -152,10 +154,8 @@ class RuntimeLaunchConfig:
             job_id = record.get("job_id")
             if not isinstance(job_id, str) or not CONFIRMATION_ID.fullmatch(job_id) or activation_id_for(job_id, self.bound.descriptor_sha256) != key:
                 continue
-            intent = _load(_regular(activations / f"{key}.intent", _MAX_CONFIG), "activation intent")
-            if (not isinstance(intent, dict) or intent.get("activation_id") != key or intent.get("job_id") != job_id
-                    or intent.get("descriptor_sha256") != self.bound.descriptor_sha256
-                    or intent.get("to_target") != wanted or intent.get("to_inode") != before[1]):
+            intent = read_activation_document(activations / f"{key}.intent")
+            if not matches_activation_pointer(record, intent, before):
                 continue
             job = _decode(job_id, _regular(self.root / "journal" / "jobs" / f"{job_id}.json", _MAX_CONFIG))
             plan = installer_plan(self.uv, self.root / "runs" / job_id)
@@ -178,7 +178,9 @@ class RuntimeLaunchConfig:
             raise RuntimeConfigError("The active runtime links do not name the verified payload.")
         if before != (os.readlink(pointer), pointer.lstat().st_ino):
             raise RuntimeConfigError("The active runtime changed during startup. Try again.")
-        return ActiveRuntime(candidate, recover_activation=activation if state == "switching" else None)
+        # An apparent active record might have been replaced but not synced before a crash.
+        # Startup reconciles either matching state before exposing a managed worker.
+        return ActiveRuntime(candidate, recover_activation=activation)
 
     def service(self, active: ActiveRuntime | None = None, *, use_managed: bool = True) -> RuntimeApplyService:
         # First create only the private root for this controller's resolved data directory.

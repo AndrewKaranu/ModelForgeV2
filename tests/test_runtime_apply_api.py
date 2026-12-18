@@ -239,6 +239,77 @@ class Lifecycle(ApplyApi):
         status = self.client.get(f"{BASE}/{proposal['confirmation_id']}").json()
         self.assertEqual((status["activation"], status["activated"]), ("unknown", False))
 
+    def _check_final_journal_failure(self, *, after_replace, initial_activation=False):
+        from modelforge import runtime_activation as ra
+
+        proposal, _ = self.install()
+        self.finish_install(proposal)
+        job_id = proposal["confirmation_id"]
+        activator = self.service.activator
+        activation_id = rapi.activation_id_for(job_id, proposal["descriptor_sha256"])
+        if initial_activation:
+            activator.active.unlink()
+        before = activator.pointer()
+        save, sync = activator._save, ra.sync_directory
+
+        def save_final(record):
+            if record["state"] == "active":
+                self.assertNotEqual(activator.pointer(), before)
+                raise OSError("synthetic failure before final journal rename")
+            return save(record)
+
+        def sync_final(folder):
+            if folder == activator.state and activator.record(activation_id)["state"] == "active":
+                self.assertNotEqual(activator.pointer(), before)
+                raise OSError("synthetic failure after final journal rename")
+            return sync(folder)
+
+        fault = (patch.object(ra, "sync_directory", side_effect=sync_final) if after_replace
+                 else patch.object(activator, "_save", side_effect=save_final))
+        with fault:
+            response = self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate"))
+        self.assertEqual(response.status_code, 200, response.text)
+        status = response.json()
+        self.assertEqual((status["installed"], status["activation"], status["activation_reason"], status["activated"]),
+                         (True, "unknown", "journal_uncertain", False))
+        self.assertEqual(activator.pointer()[0], f"runtimes/{act.NAME}")
+        backup = activator.root / f".active.rollback.{activation_id}"
+        self.assertEqual(activator._pointer_at(backup), before)
+        synced = []
+        def verify_sync(folder):
+            sync(folder)
+            synced.append(folder)
+        with patch.object(ra, "sync_directory", side_effect=verify_sync):
+            settled = self.client.get(f"{BASE}/{job_id}")
+        self.assertEqual(settled.status_code, 200, settled.text)
+        self.assertEqual((settled.json()["activation"], settled.json()["activated"]), ("active", True))
+        self.assertIn(activator.root, synced)
+        self.assertIn(activator.state, synced)
+        self.assertFalse(os.path.lexists(backup))
+
+    def test_final_activation_write_before_record_rename_reports_uncertainty_then_recovers(self):
+        self._check_final_journal_failure(after_replace=False)
+
+    def test_final_activation_write_after_record_rename_reports_uncertainty_then_recovers(self):
+        self._check_final_journal_failure(after_replace=True)
+
+    def test_first_activation_recovers_apparently_active_record_without_a_backup(self):
+        self._check_final_journal_failure(after_replace=True, initial_activation=True)
+
+    def test_recreated_same_target_pointer_is_not_active(self):
+        proposal, _ = self.install()
+        self.finish_install(proposal)
+        self.assertTrue(self.client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate")).json()["activated"])
+        activator = self.service.activator
+        target, inode = activator.pointer()
+        other = activator.root / ".different-inode"
+        other.symlink_to(target)
+        os.replace(other, activator.active)
+        self.assertNotEqual(activator.pointer()[1], inode)
+        status = self.client.get(f"{BASE}/{proposal['confirmation_id']}").json()
+        self.assertEqual((status["activation"], status["activation_reason"], status["activated"]),
+                         ("unknown", "pointer_changed", False))
+
     def test_a_second_install_is_refused_while_one_is_running(self):
         self.install()
         other = self.proposal()
