@@ -64,6 +64,22 @@ def _adapter(ledger: JobLedger, ref: ArtifactRef) -> tuple[EvalAdapterModel, Mod
     return EvalAdapterModel.from_manifest(raw), ModelArtifactManifest.model_validate_json(raw)
 
 
+def _current_adapter_recipe(original: ModelRecipe, recipes: Mapping[str, ModelRecipe]) -> ModelRecipe:
+    """Bind a new local evaluation to current trust, never rewrite the adapter's training recipe."""
+    if not original.recipe_id.startswith("local-hf-"):
+        return original
+    field = ("target", "run_id")
+    current = recipes.get(original.recipe_id)
+    if current is None or current.status != "verified" or current.local_worker_sha256 is None:
+        raise _refuse(field, "Run the adapter's local recipe smoke test on this worker before evaluating it.")
+    # Only presentation and verification evidence may change. Exact model/tokenizer, template
+    # arguments, quantization limits and all other serialized recipe behavior must be compatible.
+    evidence = {"status", "local_worker_sha256", "runtime_id", "display_name"}
+    if original.model_dump(exclude=evidence) != current.model_dump(exclude=evidence):
+        raise _refuse(field, "The current recipe is not compatible with the adapter's saved training recipe.")
+    return current
+
+
 def resolve_eval(
     request: EvalRequest, recipes: Mapping[str, ModelRecipe], ledger: JobLedger, datasets: DatasetStore,
 ) -> ResolvedEvalConfig:
@@ -74,6 +90,8 @@ def resolve_eval(
         recipe = recipes.get(target.recipe.recipe_id)
         if recipe is None or recipe.ref != target.recipe:
             raise _refuse(("target", "recipe"), "Choose a recipe and version installed on this controller.")
+        if recipe.recipe_id.startswith("local-hf-") and recipe.status != "verified":
+            raise _refuse(("target", "recipe"), "Run this local recipe’s smoke test before evaluating it.")
         quantization = target.quantization or recipe.defaults.quantization
         if quantization not in recipe.allowed_quantization:
             raise _refuse(("target", "quantization"), "This recipe does not support that quantization.")
@@ -92,7 +110,8 @@ def resolve_eval(
         if (manifest.run_id, manifest.attempt_id) != (run.run_id, run.attempt_id):
             raise _refuse(("target", "run_id"), "The saved adapter belongs to a different training run or attempt.")
         config = manifest.resolved_config
-        recipe, quantization, precision = config.recipe, model.quantization, model.precision
+        recipe = _current_adapter_recipe(config.recipe, recipes)
+        quantization, precision = model.quantization, model.precision
         refs = (config.train_dataset,)
         if config.validation_dataset is not None:
             refs += (config.validation_dataset,)
@@ -115,7 +134,7 @@ def resolve_eval(
             case = case_from_row(row)
         except ValueError as error:
             raise _refuse(("suite",), str(error)) from None
-        if case.kind == "tool_call" and not supports_tool_calls(recipe.chat_template_sha256):
+        if case.kind == "tool_call" and not supports_tool_calls(recipe.chat_template_sha256, recipe.tool_format):
             raise _refuse(("suite",), "The recipe has no supported parser for the suite's tool calls.")
         cases.append(case)
     if len(cases) != suite.validation.accepted_rows or len({case.row_id for case in cases}) != len(cases):
@@ -175,6 +194,7 @@ def score_evaluation(
             raise ValueError("The worker's token counts do not match the pinned limits")
         results.append(score_case(
             case, chat_template_sha256=protocol.chat_template_sha256, scorer_version=protocol.scorer_version,
+            tool_format=protocol.tool_format,
             **output_row.model_dump(exclude={"row_id"}),
         ))
     saved = tuple(results)

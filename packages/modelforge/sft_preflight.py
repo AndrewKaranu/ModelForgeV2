@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .chat_rendering import IGNORED_LABEL, EncodedRow, RenderError, encode_row
+from .chat_rendering import IGNORED_LABEL, EncodedRow, RenderError, encode_conversation, encode_row
 from .dataset_contracts import AssistantMessage, ConversationRow
 from .qwen3_mask_encoder import (
     MODEL_REPO as QWEN3_MODEL_REPO,
@@ -84,7 +84,9 @@ def pinned_candidate_encoder(recipe: ModelRecipe) -> RowEncoder | None:
     text, and recipes that don't claim it keep using `encode_row`. Call this once per split,
     so a refusal doesn't depend on there being rows.
     """
-    if recipe.recipe_id != QWEN3_RECIPE_ID and recipe.base_model.repo_id != QWEN3_MODEL_REPO:
+    if recipe.recipe_id.startswith("local-hf-") or (
+        recipe.recipe_id != QWEN3_RECIPE_ID and recipe.base_model.repo_id != QWEN3_MODEL_REPO
+    ):
         return None
     check_qwen3_recipe(recipe, PINNED_QWEN3_TEMPLATE)
     pin = PINNED_QWEN3_TEMPLATE
@@ -97,17 +99,22 @@ def prepare_split(
     """Check and encode every row. Preflight and training both use this, so they can't disagree."""
     encoded: list[EncodedRow] = []
     issues: list[ConfigIssue] = []
-    encoder = pinned_candidate_encoder(recipe) or encode_row
+    pinned = pinned_candidate_encoder(recipe)
     for row in rows:
         found = check_row_support(recipe, split, row)
         if not found:
             try:
-                prepared = encoder(tokenizer, recipe, row)
+                prepared = encode_conversation(tokenizer, recipe, row, pinned or encode_row, allow_split=pinned is None)
             except RenderError as error:
                 found = (_issue(split, row.row_id, error.reason, str(error)),)
             else:
-                found = _check_length(split, prepared, max_seq_length)
-                if not found:
-                    encoded.append(prepared)
+                found = tuple(dict.fromkeys(
+                    (issue.row.reason, issue.message)
+                    for example in prepared for issue in _check_length(split, example, max_seq_length)
+                ))
+                if found:
+                    found = tuple(_issue(split, row.row_id, reason, message) for reason, message in found)
+                else:
+                    encoded.extend(prepared)
         issues.extend(found)
     return PreparedSplit(rows=tuple(encoded), issues=tuple(issues))
