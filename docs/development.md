@@ -302,3 +302,6 @@ prompt. Every context token stays masked, and a token that crosses a
 prompt/reply boundary causes a refusal. The original dataset split is
 preserved. Structured tool scoring supports the existing Llama format
 and local recipes whose pinned template emits recognized Qwen JSON blocks.
+
+See the [isolated recipe acceptance runbook](tasks/local-recipe-acceptance.md) for
+checking a cold download and evaluating a saved adapter across two reviewed locks.

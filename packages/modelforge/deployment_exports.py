@@ -37,7 +37,7 @@ _SAFE_FILES = {
 }
 _LOGGER = logging.getLogger(__name__)
 # Prior exports could contain quantized/wrapped weights. Never consume them as validated output.
-_CACHE_VERSION = "validated-v2"
+_CACHE_VERSION = "validated-v3"
 _UNSUPPORTED_BASE = "This adapter’s exact pinned base is not a supported dense checkpoint. Use the adapter ZIP; ModelForge won’t substitute a different base."
 _PREQUANTIZED_BASES = {
     "unsloth/Llama-3.2-1B-Instruct-bnb-4bit",
