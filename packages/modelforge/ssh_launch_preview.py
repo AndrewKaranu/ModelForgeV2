@@ -28,7 +28,7 @@ from . import ssh_worker
 from .compute_workers import PROFILE_DIR, _parse_profile, _read_profile
 from .job_ledger import TrainingAttempt
 from .ssh_attempt_host import SshAttemptHost
-from .ssh_enrollment import EnrollmentError, _absolute_path, _check_identity, _directory, _store_directory
+from .ssh_enrollment import EnrollmentError, _absolute_path, _directory, _store_directory, identity_sha256
 from .ssh_grants import exact_grant, lookup_grant
 from .ssh_preparation_client import PreparationTransport
 from .ssh_read_client import ReadTransport, exchange_spooled
@@ -121,19 +121,19 @@ def _profile(data_dir: Path, worker_id: str):
     record = _parse_profile(name, raw) if raw is not None else None
     if record is None or record.host_id != worker_id:
         raise ValueError("No matching saved worker profile")
-    _check_identity(Path(record.identity_file))
     return record
 
 
-def _target(record) -> str:
+def _target(record, credential: str) -> str:
     return sha256(json.dumps([
-        record.host_id, record.host, record.port, record.user, record.host_key_pin,
+        record.host_id, record.host, record.port, record.user, record.host_key_pin, credential,
     ], separators=(",", ":")).encode()).hexdigest()
 
 
 def describe_target(data_dir: Path, worker_id: str) -> str:
     """Fingerprint the owned saved endpoint without connecting or installing anything."""
-    return _target(_profile(data_dir, worker_id))
+    record = _profile(data_dir, worker_id)
+    return _target(record, identity_sha256(Path(record.identity_file)))
 
 
 def _host(
@@ -143,17 +143,18 @@ def _host(
     try:
         record = _profile(data_dir, worker_id)
         identity = Path(record.identity_file)
+        credential = identity_sha256(identity)
         pins = launch / "pins"
         if retained is None:
             _private_directory(pins)
             _private_directory(launch / "attempts")
         config = SshWorkerConfig(
             host=record.host, port=record.port, user=record.user, host_id=record.host_id,
-            identity_file=identity, known_hosts=_pin_copy(pins, worker_id, record.host_key_pin, create=retained is None),
+            identity_file=identity, identity_sha256=credential, known_hosts=_pin_copy(pins, worker_id, record.host_key_pin, create=retained is None),
             timeout=max(float(record.timeout), MIN_LAUNCH_PREVIEW_TIMEOUT),
         )
         host = SshAttemptHost(config, state_dir=launch / "attempts", preparation=preparation, reads=reads,
-                              target_sha256=_target(record), recover_only=retained is not None)
+                              target_sha256=_target(record, credential), recover_only=retained is not None)
         if retained is not None and not host.matches_saved_attempt(retained.run_id, retained.attempt_id, retained.fence):
             return None
         return host
