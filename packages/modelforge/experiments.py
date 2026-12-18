@@ -25,7 +25,6 @@ from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import ConversationRow
-from .dataset_splits import conversation_sha256
 from .dataset_store import DatasetStore
 from .eval_scoring import compare_reports
 from .evaluation_contracts import (
@@ -62,6 +61,7 @@ from .training_contracts import (
     RunState,
     SftConfigError,
 )
+from .turn_identity import conversation_cohort
 
 _LOGGER = logging.getLogger(__name__)
 _STAGES: tuple[RunStage, ...] = ("baseline", "training", "tuned")
@@ -255,18 +255,36 @@ class ExperimentService:
         if issues:
             raise ExperimentConfigError(issues)
 
-        seen: set[str] = set()
-        for path, ref in trained:
-            with self._readable(path):
-                seen.update(conversation_sha256(row) for row in self._rows(ref))
+        train_path, train_ref = trained[0]
+        with self._readable(train_path):
+            seen = {conversation_cohort(row) for row in self._rows(train_ref)}
+        if len(trained) > 1:
+            validation_path, validation_ref = trained[1]
+            with self._readable(validation_path):
+                validation: set[str] = set()
+                shared = 0
+                for row in self._rows(validation_ref):
+                    cohort = conversation_cohort(row)
+                    shared += cohort in seen
+                    validation.add(cohort)
+            if shared:
+                rows = "row shares" if shared == 1 else "rows share"
+                issues.append(ConfigIssue(
+                    code="dataset_incompatible", field_path=validation_path,
+                    message=f"{shared} validation {rows} an exact assistant reply and preceding context "
+                            "with training. Choose independent validation data or split the combined dataset again.",
+                ))
+            seen.update(validation)
+
         for index, suite in enumerate(inputs.suites):
             with self._readable(("suites", index)):
-                shared = sum(conversation_sha256(row) in seen for row in self._rows(suite))
+                shared = sum(conversation_cohort(row) in seen for row in self._rows(suite))
             if shared:
                 issues.append(ConfigIssue(
                     code="dataset_incompatible", field_path=("suites", index),
-                    message=f"{shared} of this suite's conversations also appear in the training or validation "
-                            "data. Choose held-out conversations.",
+                    message=f"{shared} of this suite's rows share an exact assistant reply and preceding context "
+                            "with training or validation. Choose a different held-out version, or split the combined "
+                            "dataset again before starting the experiment.",
                 ))
         if issues:
             raise ExperimentConfigError(issues)

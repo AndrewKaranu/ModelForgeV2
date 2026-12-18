@@ -4,6 +4,7 @@ import io
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from sft_controller import setup
 from test_sft_jobs import FIXTURES, TrainingTestCase, publish
 
 from modelforge.dataset_contracts import ConversationRow, DatasetManifest
+from modelforge.dataset_jsonl import ParsedDataset, validate_jsonl
 from modelforge.eval_scoring import compare_reports
 from modelforge.evaluation_contracts import EvalAdapterTarget, EvalBaseTarget, EvalRequest
 from modelforge.experiment_contracts import ExperimentInputs
@@ -35,6 +37,19 @@ def publish_as(store, name, dataset_id):
     copy = manifest.model_copy(update={"dataset_id": dataset_id, "version_id": f"{dataset_id}_1"})
     ref = store.publish(copy)
     return DatasetVersionRef(dataset_id=dataset_id, version_id=copy.version_id, manifest=ref)
+
+
+def publish_messages(store, dataset_id, *rows):
+    raw = b"".join(json.dumps({"messages": row}).encode() + b"\n" for row in rows)
+    source = store.artifacts.put(io.BytesIO(raw))
+    parsed = validate_jsonl(store.artifacts, source, dataset_id, "synthetic.jsonl", "messages_jsonl")
+    assert isinstance(parsed, ParsedDataset) and parsed.shard and not parsed.validation.rejected_rows
+    manifest = DatasetManifest(
+        schema_version=1, dataset_id=dataset_id, version_id=f"{dataset_id}_1", version_number=1,
+        name=dataset_id, created_at=datetime.now(UTC), sources=(parsed.source,), shards=(parsed.shard,),
+        validation=parsed.validation,
+    )
+    return DatasetVersionRef(dataset_id=dataset_id, version_id=manifest.version_id, manifest=store.publish(manifest))
 
 
 class ExperimentTestCase(TrainingTestCase):
@@ -114,10 +129,51 @@ class CreationTests(ExperimentTestCase):
                 self.service.create(self.inputs(suites=suites), suite.dataset_id)
             issue, = refused.exception.issues
             self.assertEqual((issue.code, issue.field_path), ("dataset_incompatible", ("suites", index)))
-            self.assertRegex(issue.message, r"^[1-9]\d* of this suite's conversations also appear")
+            self.assertRegex(issue.message, r"^[1-9]\d* of this suite's rows share an exact assistant reply")
             rows = (FIXTURES / "spike-train.messages.jsonl").read_text()
             first_user_text = json.loads(rows.splitlines()[0])["messages"][-2]["content"]
             self.assertNotIn(first_user_text, str(refused.exception) + issue.model_dump_json())
+        self.assertEqual((self.count_rows("experiment_revisions"), self.runs()), (0, []))
+
+    def test_shorter_suite_prefix_is_refused_before_queueing_any_runs(self):
+        user = {"role": "user", "content": "PRIVATE-SYNTHETIC-PROMPT"}
+        reply = {"role": "assistant", "content": "PRIVATE-SYNTHETIC-REPLY"}
+        train = publish_messages(self.store, "long_train", [
+            user, reply, {"role": "user", "content": "A separate follow-up"},
+            {"role": "assistant", "content": "Different reply for second message"},
+        ])
+        held = publish_messages(self.store, "short_held_out", [user, reply])
+        training = self.request.sft.model_copy(update={"train_dataset": train})
+        inputs = ExperimentInputs(mode="automatic", training=training, suites=(held,))
+        with self.assertRaises(ExperimentConfigError) as refused:
+            self.service.create(inputs, "prefix-leak")
+        issue, = refused.exception.issues
+        self.assertEqual((issue.code, issue.field_path), ("dataset_incompatible", ("suites", 0)))
+        self.assertIn("1 of this suite's rows", issue.message)
+        self.assertNotIn("PRIVATE-SYNTHETIC", str(refused.exception) + issue.model_dump_json())
+        self.assertEqual((self.count_rows("experiment_revisions"), self.runs()), (0, []))
+
+        different_answer = publish_messages(self.store, "different_answer", [
+            user, {"role": "assistant", "content": "A different answer to the same prompt"},
+        ])
+        created = self.service.create(inputs.model_copy(update={"suites": (different_answer,)}), "distinct-reply")
+        self.assertEqual(created.plan.phase, "baseline")
+
+    def test_validation_prefix_in_training_is_refused_before_queueing(self):
+        prompt = {"role": "user", "content": "Synthetic prefix"}
+        reply = {"role": "assistant", "content": "Synthetic shared reply"}
+        train = publish_messages(self.store, "validation_leaking_train", [
+            prompt, reply, {"role": "user", "content": "Extra context"},
+            {"role": "assistant", "content": "Extra answer"},
+        ])
+        validation = publish_messages(self.store, "validation_prefix", [prompt, reply])
+        training = self.request.sft.model_copy(update={"train_dataset": train, "validation_dataset": validation})
+        inputs = ExperimentInputs(mode="automatic", training=training, suites=(self.suite_a,))
+        with self.assertRaises(ExperimentConfigError) as refused:
+            self.service.create(inputs, "validation-prefix-leak")
+        issue, = refused.exception.issues
+        self.assertEqual((issue.code, issue.field_path), ("dataset_incompatible", ("training", "validation_dataset")))
+        self.assertIn("1 validation row shares", issue.message)
         self.assertEqual((self.count_rows("experiment_revisions"), self.runs()), (0, []))
 
     def test_unreadable_saved_rows_or_files_are_typed_issues_without_row_text_or_paths(self):
