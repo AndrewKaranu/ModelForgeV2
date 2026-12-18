@@ -151,7 +151,7 @@ class SshAttemptJournal:
         self._config = config
         self._attempt_id, self._fence, self._spec_sha256 = attempt_id, fence, spec_sha256
         self._transport = transport
-        self._argv = SshWorkerTransport(config)._argv()
+        self._worker = SshWorkerTransport(config)
 
     def _bound(self, attempt_id: str) -> None:
         if attempt_id != self._attempt_id:
@@ -176,7 +176,7 @@ class SshAttemptJournal:
             config.host_id, self._attempt_id, self._fence, self._spec_sha256, after,
         )
         limit = contract.HEADER_LIMIT + contract.MAX_JOURNAL_BYTES
-        with self._transport(self._argv, _encode(request), config.timeout, limit) as spool:
+        with self._transport(self._worker._argv(), _encode(request), config.timeout, limit) as spool:
             data = spool.read(limit + 1)
         if len(data) > limit:
             raise SshProtocolError("SSH worker response exceeded its limit")
@@ -220,7 +220,7 @@ class SshAttemptJournal:
             size_bytes=ref.size_bytes, sha256=ref.sha256,
         )
         timeout = config.timeout + min(ref.size_bytes / _MIN_BYTES_PER_SECOND, _MAX_TRANSFER_SECONDS)
-        spool = self._transport(self._argv, _encode(request), timeout, contract.HEADER_LIMIT + ref.size_bytes)
+        spool = self._transport(self._worker._argv(), _encode(request), timeout, contract.HEADER_LIMIT + ref.size_bytes)
         try:
             return self._verified_body(spool, request, ref)
         except BaseException:
