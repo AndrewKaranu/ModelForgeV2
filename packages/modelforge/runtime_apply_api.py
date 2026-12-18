@@ -21,6 +21,9 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
+import re
+import stat
 import platform
 import sys
 from collections.abc import Callable
@@ -29,7 +32,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import Field
@@ -37,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .dataset_contracts import _Contract
 from .install_job_journal import (
-    RUNNING, SUCCEEDED, ConfirmationMismatch, InvalidInput, JournalError, UnknownJob,
+    CONFIRMATION_ID, PENDING, RUNNING, SUCCEEDED, ConfirmationMismatch, InstallJob, InvalidInput, JournalError, UnknownJob,
 )
 from .install_runner import Consent, InstallOrchestrator, LaunchRefused, NotActivatable, PlanMismatch
 from .release_binding import DescriptorError, bind_release
@@ -49,6 +52,8 @@ from .worker_protocol import UnsafeFileError, open_worker_file, sync_directory, 
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _MAX_BODY_BYTES = 1024
+_MAX_RECOVERY_ENTRIES = 4096
+_CONSENT_NAME = re.compile(r"([0-9a-f]{32})\.json")
 
 _SUMMARY = (
     "Installs the operator's locked training runtime from its configured release bundle into a private folder. "
@@ -97,9 +102,21 @@ class ApplyStatus(_Contract):
     takes_effect: Literal["after_controller_restart"]
 
 
+class ApplyRecovery(_Contract):
+    proposal: ApplyProposal
+    status: ApplyStatus
+
+
+class _StoredInstallConsent(_Contract):
+    plan_digest: Hex64
+    bundle_digest: Hex64
+    descriptor_sha256: Hex64
+    release_name: str
+
+
 RefusalCode = Literal[
     "apply_unavailable", "invalid_request", "consent_mismatch", "busy", "unknown_job", "install_refused", "launch_failed",
-    "not_installed", "activation_refused",
+    "not_installed", "activation_refused", "recovery_unavailable",
 ]
 
 
@@ -114,6 +131,7 @@ _REFUSALS: dict[RefusalCode, tuple[int, str]] = {
     "consent_mismatch": (409, "The confirmation does not match the plan and release this server would use. Reload and review it again."),
     "busy": (409, "Another install or activation is in progress. Wait for it to finish."),
     "unknown_job": (404, "No such apply."),
+    "recovery_unavailable": (503, "The saved install could not be verified. Recheck before starting another install."),
     "install_refused": (409, "The install was refused before it started. Nothing was changed."),
     "launch_failed": (502, "The install could not be started and will not be retried. Check the apply's status."),
     "not_installed": (409, "Only a successfully installed runtime can be activated."),
@@ -185,12 +203,95 @@ class RuntimeApplyService:
 
     def propose(self) -> ApplyProposal:
         self._require()
-        job_id = token_hex(16)
+        return self._proposal(token_hex(16))
+
+    def _proposal(self, job_id: str) -> ApplyProposal:
         plan, bundle, descriptor = self._expected(job_id)
         return ApplyProposal(
             confirmation_id=job_id, plan_digest=plan, bundle_digest=bundle, descriptor_sha256=descriptor,
             release_name=self.release.release_name, summary=_SUMMARY,
         )
+
+
+    def _consent_directory(self) -> int | None:
+        try:
+            return os.open(self._consents, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise _Refused("recovery_unavailable") from None
+
+    def _saved_consent(self, job_id: str, directory: int) -> tuple[ApplyProposal, int] | None:
+        try:
+            descriptor = os.open(f"{job_id}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(descriptor, "rb") as stream:
+                details = os.fstat(stream.fileno())
+                if not stat.S_ISREG(details.st_mode):
+                    raise _Refused("recovery_unavailable")
+                timestamp = details.st_mtime_ns
+                raw = stream.read(_MAX_BODY_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise _Refused("recovery_unavailable") from None
+        try:
+            if len(raw) > _MAX_BODY_BYTES:
+                raise ValueError
+            saved = _StoredInstallConsent.model_validate_json(raw)
+        except ValueError:
+            raise _Refused("recovery_unavailable") from None
+        if (saved.release_name, saved.bundle_digest, saved.descriptor_sha256) != (
+            self.release.release_name, self.bound.bundle_manifest_sha256, self.bound.descriptor_sha256,
+        ):
+            return None  # A previous operator release never confers consent for this one.
+        proposal = self._proposal(job_id)
+        consent = ApplyConsent(
+            **proposal.model_dump(exclude={"release_name", "summary"}), confirmed=True, operation="install",
+        )
+        if not hmac.compare_digest(raw, self._consent_bytes(consent)):
+            raise _Refused("recovery_unavailable")
+        return proposal, timestamp
+
+    def _bound_install(self, proposal: ApplyProposal) -> InstallJob | None:
+        try:
+            job = self.orchestrator.journal.get(proposal.confirmation_id)
+        except UnknownJob:
+            return None
+        if (job.plan_hash, job.bundle_digest) != (proposal.plan_digest, proposal.bundle_digest):
+            raise _Refused("recovery_unavailable")
+        return job
+
+    def recovery(self) -> ApplyRecovery | None:
+        """Find one durable exact-release install, preferring a running job, without starting anything."""
+        self._require()
+        directory = self._consent_directory()
+        if directory is None:
+            return None
+        selected = None
+        try:
+            with os.scandir(directory) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= _MAX_RECOVERY_ENTRIES:
+                        raise _Refused("recovery_unavailable")
+                    if (match := _CONSENT_NAME.fullmatch(entry.name)) is None:
+                        continue
+                    job_id = match[1]
+                    if (saved := self._saved_consent(job_id, directory)) is None:
+                        continue
+                    proposal, timestamp = saved
+                    job = self._bound_install(proposal)
+                    # The durable approval may precede the journal entry.
+                    key = job is not None and job.state == RUNNING, timestamp, job_id
+                    if selected is None or key > selected[0]:
+                        selected = key, proposal
+        except (JournalError, OSError):
+            raise _Refused("recovery_unavailable") from None
+        finally:
+            os.close(directory)
+        if selected is None:
+            return None
+        proposal = selected[1]
+        return ApplyRecovery(proposal=proposal, status=self.status(proposal.confirmation_id))
 
     def _check(self, consent: ApplyConsent, operation: Literal["install", "activate"]) -> str:
         self._require()
@@ -203,10 +304,30 @@ class RuntimeApplyService:
 
     def status(self, job_id: str) -> ApplyStatus:
         self._require()
+        if not CONFIRMATION_ID.fullmatch(job_id):
+            raise _Refused("unknown_job")
+        directory = self._consent_directory()
+        if directory is None:
+            raise _Refused("unknown_job")
         try:
+            saved = self._saved_consent(job_id, directory)
+        finally:
+            os.close(directory)
+        if saved is None:
+            raise _Refused("unknown_job")
+        proposal, _ = saved
+        try:
+            if self._bound_install(proposal) is None:
+                return ApplyStatus(
+                    confirmation_id=job_id, install=PENDING, installed=False, activation="not_started",
+                    activation_reason=None, activated=False, gpu_verification="not_verified",
+                    takes_effect="after_controller_restart",
+                )
             job = self.orchestrator.refresh(job_id)  # settles from the runner exactly as restart recovery does; never launches
-        except (UnknownJob, InvalidInput):
-            raise _Refused("unknown_job") from None
+        except (JournalError, OSError):
+            raise _Refused("recovery_unavailable") from None
+        if (job.plan_hash, job.bundle_digest) != (proposal.plan_digest, proposal.bundle_digest):
+            raise _Refused("recovery_unavailable")
         activation_id = self._activation_id(job_id)
         record = self.activator.record(activation_id)
         if record is not None and record["state"] not in ("active", "failed", "unknown"):
@@ -373,6 +494,15 @@ async def get_proposal(service: Service) -> ApplyProposal:
     """What the server would install and activate, with the values a confirmation must repeat. Writes nothing."""
     try:
         return service.propose()
+    except _Refused as refused:
+        return _refusal(refused.code)  # type: ignore[return-value]
+
+
+@runtime_apply_router.get("/recovery", responses=_ERRORS, operation_id="recoverRuntimeInstall")
+async def get_recovery(service: Service, response: Response) -> ApplyRecovery | None:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await run_in_threadpool(service.recovery)
     except _Refused as refused:
         return _refusal(refused.code)  # type: ignore[return-value]
 

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -30,7 +31,7 @@ chmod 700 "$UV_PROJECT_ENVIRONMENT/bin/python"
 """
 
 
-def make_fixture(root: Path, *, name: str = RELEASE_NAME, fixture_exit: int = 88) -> dict:
+def make_fixture(root: Path, *, name: str = RELEASE_NAME, fixture_exit: int = 88, pause_install: bool = False) -> dict:
     root = root.resolve()
     scratch = root / "inputs"
     scratch.mkdir()
@@ -57,7 +58,12 @@ def make_fixture(root: Path, *, name: str = RELEASE_NAME, fixture_exit: int = 88
     descriptor_bytes = encode_descriptor(built.manifest_sha256, hashlib.sha256(raw).hexdigest())
     descriptor.write_bytes(descriptor_bytes)
     uv = scratch / "uv-fixture"
-    uv.write_text(STANDIN, encoding="utf-8")
+    standin = STANDIN
+    if pause_install:
+        gate = shlex.quote(str(root / "finish-install"))
+        wait = f'for i in $(seq 1 300); do test ! -f {gate} || break; sleep 0.1; done\ntest -f {gate}\n'
+        standin = standin.replace('set -eu\n', 'set -eu\n' + wait)
+    uv.write_text(standin, encoding="utf-8")
     uv.chmod(0o700)
     config = root / "operator-config.json"
     config.write_text(json.dumps({
@@ -69,4 +75,4 @@ def make_fixture(root: Path, *, name: str = RELEASE_NAME, fixture_exit: int = 88
 
 
 if __name__ == "__main__":
-    print(json.dumps(make_fixture(Path(sys.argv[1]))))
+    print(json.dumps(make_fixture(Path(sys.argv[1]), pause_install="--pause-install" in sys.argv[2:])))

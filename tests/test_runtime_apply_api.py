@@ -195,6 +195,7 @@ class Lifecycle(ApplyApi):
         descriptor = encode_descriptor(act.sha(self.bundle), act.sha(changed))
         other = TrustedRelease(self.source, act.NAME, act.ReleaseInputs(descriptor, act.sha(descriptor), self.bundle, changed))
         client = TestClient(create_app(runtime_apply=RuntimeApplyService(self.orch, other)))
+        self.assertIsNone(client.get(f"{BASE}/recovery").json())
         status = client.post(f"{BASE}/activate", json=self.consent(proposal, operation="activate",
                                                                     descriptor_sha256=act.sha(descriptor)))
         self.assertEqual((status.status_code, status.json()["code"]), (409, "consent_mismatch"))
@@ -247,6 +248,74 @@ class Lifecycle(ApplyApi):
     def test_an_unknown_job_is_not_found_and_invents_no_state(self):
         self.assertEqual(self.client.get(f"{BASE}/{'e' * 32}").status_code, 404)
         self.assertEqual(self.client.get(f"{BASE}/not-an-id").status_code, 422)
+
+
+class Recovery(ApplyApi):
+    def test_running_and_installed_job_reopen_with_original_consent_and_no_activation(self):
+        recovery = f"{BASE}/recovery"
+        self.assertIsNone(self.client.get(recovery).json())
+        proposal, _ = self.install()
+        newer_unconfirmed = self.proposal()
+        self.assertNotEqual(newer_unconfirmed["confirmation_id"], proposal["confirmation_id"])
+        restarted = TestClient(create_app(runtime_apply=RuntimeApplyService(self.orch, self.release)))
+        response = restarted.get(recovery)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["proposal"], proposal)
+        self.assertEqual(response.json()["status"]["install"], "running")
+        self.finish_install(proposal)
+        state = restarted.get(recovery).json()
+        self.assertEqual(state["proposal"], proposal)
+        self.assertEqual((state["status"]["install"], state["status"]["activation"]), ("succeeded", "not_started"))
+        self.assertEqual([job for job, _ in self.runner.started].count(proposal["confirmation_id"]), 1)
+        self.assert_old_untouched(self.before)
+
+    def test_durable_consent_can_retry_after_failure_before_journal_creation(self):
+        proposal = self.proposal()
+        identifier = proposal["confirmation_id"]
+        with patch.object(self.orch, "start", side_effect=OSError):
+            response = self.client.post(f"{BASE}/install", json=self.consent(proposal))
+        self.assertEqual(response.json()["code"], "install_refused")
+        recovered = self.client.get(f"{BASE}/recovery").json()
+        self.assertEqual(recovered["proposal"], proposal)
+        self.assertEqual(recovered["status"]["install"], "pending")
+        self.assertEqual(self.client.get(f"{BASE}/{identifier}").json(), recovered["status"])
+        self.assertNotIn(identifier, [job for job, _ in self.runner.started])
+        again = self.client.post(f"{BASE}/install", json=self.consent(proposal))
+        self.assertEqual(again.json()["confirmation_id"], identifier)
+        self.assertEqual(again.json()["install"], "running")
+        self.assertEqual([job for job, _ in self.runner.started].count(identifier), 1)
+        self.assert_old_untouched(self.before)
+
+    def test_pending_job_with_prior_launch_intent_is_failed_and_never_relaunched(self):
+        proposal = self.proposal()
+        consent = rapi.ApplyConsent.model_validate(self.consent(proposal))
+        identifier = proposal["confirmation_id"]
+        self.service._record_consent(consent)
+        self.orch.journal.confirm(identifier, consent.plan_digest, consent.bundle_digest)
+        self.orch._intent(identifier).write_text("interrupted before durable running state")
+        recovered = self.client.get(f"{BASE}/recovery").json()
+        self.assertEqual(recovered["status"]["install"], "failed")
+        repeated = self.client.post(f"{BASE}/install", json=self.consent(proposal))
+        self.assertEqual(repeated.json()["install"], "failed")
+        self.assertNotIn(identifier, [job for job, _ in self.runner.started])
+
+    def test_corrupt_or_capped_recovery_is_not_reported_as_no_saved_install(self):
+        proposal, _ = self.install()
+        with patch.object(rapi, "_MAX_RECOVERY_ENTRIES", 0):
+            self.assertEqual(self.client.get(f"{BASE}/recovery").json()["code"], "recovery_unavailable")
+        saved = self.state / "apply-consents" / f"{proposal['confirmation_id']}.json"
+        saved.unlink()
+        saved.symlink_to("missing")
+        self.assertEqual(self.client.get(f"{BASE}/recovery").status_code, 503)
+        self.assertEqual(self.client.get(f"{BASE}/{proposal['confirmation_id']}").status_code, 503)
+
+    def test_running_install_takes_priority_over_newer_saved_pending_consent(self):
+        running, _ = self.install()
+        pending = self.proposal()
+        self.service._record_consent(rapi.ApplyConsent.model_validate(self.consent(pending)))
+        self.assertEqual(self.client.get(f"{BASE}/recovery").json()["proposal"], running)
+        self.finish_install(running)
+        self.assertEqual(self.client.get(f"{BASE}/recovery").json()["proposal"], pending)
 
 
 class Boundary(ApplyApi):
