@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { URL } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type Connect, type Plugin } from 'vite';
 
@@ -15,11 +18,27 @@ const framePolicy: Plugin = {
   configurePreviewServer(server) { server.middlewares.use(forbidFraming); },
 };
 
+/** Match docs to this build without a network request. Source archives may not have Git metadata. */
+function docsRevision() {
+  // Don't accidentally take the commit of an enclosing repository for an extracted archive.
+  const checkout = new URL('../../', import.meta.url);
+  if (!existsSync(new URL('.git', checkout))) return null;
+  try {
+    const head = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], {
+      cwd: checkout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return /^[a-f0-9]{40}$/u.test(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const { MODELFORGE_API_ORIGIN } = loadEnv(mode, '.', 'MODELFORGE_');
 
   return {
     plugins: [react(), framePolicy],
+    define: { __MODELFORGE_DOCS_REVISION__: JSON.stringify(docsRevision()) },
     server: {
       host: '127.0.0.1',
       port: 5173,
