@@ -98,6 +98,7 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
         const start = pages[change] * pageSize;
         const end = Math.min(group.length, start + pageSize);
         function goTo(page: number) {
+          if (page < 0 || page * pageSize >= group.length) return;
           setOpened(null);
           setPages(previous => ({ ...previous, [change]: page }));
         }
@@ -106,10 +107,10 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
             <h3>{label} ({group.length})</h3>
             {group.length > pageSize && (
               <nav aria-label={`${label} cases`}>
-                <button type="button" className="text-button" disabled={!start}
+                <button type="button" className="text-button" aria-disabled={!start}
                   onClick={() => goTo(pages[change] - 1)}>Previous</button>
                 <span role="status"> {start + 1}–{end} of {group.length} </span>
-                <button type="button" className="text-button" disabled={end === group.length}
+                <button type="button" className="text-button" aria-disabled={end === group.length}
                   onClick={() => goTo(pages[change] + 1)}>Next</button>
               </nav>
             )}

@@ -199,7 +199,13 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(await toggles.count(), 50);
   await pages.getByRole('button', { name: 'Next' }).click();
   assert.match(await toggles.first().innerText(), /failed-50/);
-  await pages.getByRole('button', { name: 'Previous' }).click();
+  const previous = pages.getByRole('button', { name: 'Previous' });
+  await previous.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await previous.evaluate(button => button === document.activeElement), true);
+  assert.equal(await previous.isDisabled(), true);
+  await page.keyboard.press('Enter');
+  assert.match(await pages.ariaSnapshot(), /1–50 of 1001/);
   assert.match(await toggles.first().innerText(), /failed-0/);
   await page.getByText(/overlap was not reported/).waitFor();
   await page.unroute(comparisonRequest);
