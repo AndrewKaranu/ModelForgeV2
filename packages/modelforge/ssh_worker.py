@@ -76,6 +76,7 @@ class SshWorkerConfig:
     host_id: str
     port: int = 22
     timeout: float = 5.0
+    identity_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not _valid_host(self.host):
@@ -88,6 +89,8 @@ class SshWorkerConfig:
             raise ValueError("SSH timeout must be greater than zero and at most 60 seconds")
         if not _TOKEN.fullmatch(self.host_id):
             raise ValueError("Invalid pinned agent host ID")
+        if self.identity_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", self.identity_sha256):
+            raise ValueError("Invalid pinned SSH credential digest")
         for path in (self.known_hosts, self.identity_file):
             # OpenSSH parses -o values as configuration and expands tokens in these paths.
             if not re.fullmatch(r"/[A-Za-z0-9_./ -]+", str(path)):
@@ -189,6 +192,14 @@ class SshWorkerTransport:
 
     def _argv(self) -> list[str]:
         config = self._config
+        if config.identity_sha256 is not None:
+            from .ssh_enrollment import EnrollmentError, identity_sha256
+            try:
+                matches = identity_sha256(config.identity_file) == config.identity_sha256
+            except EnrollmentError:
+                matches = False
+            if not matches:
+                raise SshUnavailable("The original pinned SSH credential is missing or changed")
         return [
             _SSH, "-F", os.devnull, "-T",
             "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oGlobalKnownHostsFile=none",
