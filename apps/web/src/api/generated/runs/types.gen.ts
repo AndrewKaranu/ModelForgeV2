@@ -356,6 +356,15 @@ export type DatasetVersionRef = {
 };
 
 /**
+ * DeploymentStatus
+ */
+export type DeploymentStatus = {
+    gguf: ExportStatus;
+    merged: ExportStatus;
+    ollama: ExportStatus;
+};
+
+/**
  * DownloadEstimate
  */
 export type DownloadEstimate = {
@@ -1048,6 +1057,28 @@ export type ExperimentView = {
      * A newer revision exists. This one keeps its runs but takes only cancel.
      */
     superseded: boolean;
+};
+
+/**
+ * ExportStatus
+ */
+export type ExportStatus = {
+    /**
+     * Download
+     */
+    download?: boolean;
+    /**
+     * Message
+     */
+    message?: string | null;
+    /**
+     * Ollama Model
+     */
+    ollama_model?: string | null;
+    /**
+     * State
+     */
+    state: 'idle' | 'running' | 'ready' | 'failed';
 };
 
 /**
@@ -2422,6 +2453,16 @@ export type SshWorkerSummary = {
 };
 
 /**
+ * StartExport
+ */
+export type StartExport = {
+    /**
+     * Target
+     */
+    target: 'merged' | 'gguf' | 'ollama';
+};
+
+/**
  * StateChanged
  */
 export type StateChanged = {
@@ -3637,6 +3678,136 @@ export type ListRunCheckpointsResponses = {
 };
 
 export type ListRunCheckpointsResponse = ListRunCheckpointsResponses[keyof ListRunCheckpointsResponses];
+
+export type GetDeploymentExportsData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports';
+};
+
+export type GetDeploymentExportsErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type GetDeploymentExportsError = GetDeploymentExportsErrors[keyof GetDeploymentExportsErrors];
+
+export type GetDeploymentExportsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DeploymentStatus;
+};
+
+export type GetDeploymentExportsResponse = GetDeploymentExportsResponses[keyof GetDeploymentExportsResponses];
+
+export type StartDeploymentExportData = {
+    body: StartExport;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports';
+};
+
+export type StartDeploymentExportErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type StartDeploymentExportError = StartDeploymentExportErrors[keyof StartDeploymentExportErrors];
+
+export type StartDeploymentExportResponses = {
+    /**
+     * Successful Response
+     */
+    202: ExportStatus;
+};
+
+export type StartDeploymentExportResponse = StartDeploymentExportResponses[keyof StartDeploymentExportResponses];
+
+export type DownloadDeploymentExportData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+        /**
+         * Target
+         */
+        target: 'merged' | 'gguf';
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports/{target}';
+};
+
+export type DownloadDeploymentExportErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type DownloadDeploymentExportError = DownloadDeploymentExportErrors[keyof DownloadDeploymentExportErrors];
+
+export type DownloadDeploymentExportResponses = {
+    /**
+     * Completed deployment artifact.
+     */
+    200: Blob | File;
+};
+
+export type DownloadDeploymentExportResponse = DownloadDeploymentExportResponses[keyof DownloadDeploymentExportResponses];
 
 export type ListRunEventsData = {
     body?: never;

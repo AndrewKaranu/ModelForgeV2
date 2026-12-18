@@ -18,6 +18,8 @@ from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
+from .deployment_export_api import deployment_export_router
+from .deployment_exports import DeploymentExports, ExportConfig
 from .experiment_api import experiment_router
 from .experiments import ExperimentRunner, ExperimentService
 from .job_api import evaluation_router, job_router, training_router
@@ -42,7 +44,7 @@ def create_app(
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
-    ssh_enrollment_config: str | None = None,
+    ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -69,6 +71,9 @@ def create_app(
         app.state.job_coordinator = jobs
         app.state.training = training
         app.include_router(job_router)
+        if deployment_exports is not None:
+            app.state.deployment_exports = deployment_exports
+            app.include_router(deployment_export_router)
         app.include_router(training_router)
         app.include_router(evaluation_router)
         if experiments is not None:
@@ -108,6 +113,7 @@ def build_local_app(
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
     training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
+    deployment_exports = DeploymentExports(dataset_store.artifacts.root, ExportConfig(setup.command[0] if setup else None))
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.
     experiment_runner = ExperimentRunner(experiments, training.wake)
@@ -142,9 +148,10 @@ def build_local_app(
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
                     await service.finish_pending()
+                    await run_in_threadpool(deployment_exports.close)
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
-                      experiment_runner=experiment_runner, lifespan=lifespan,
+                      experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))
