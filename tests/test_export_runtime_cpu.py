@@ -55,7 +55,17 @@ class RealCpuExportTests(WorkerTestCase):
                 self.assertGreater(inspect_weights(merged), 0)
                 stage("verify")
                 run(_FIXTURE, "compare", root, repo, revision, config.precision)
-                run(_FIXTURE, "damage", merged / "model.safetensors")
+                weights = merged / "model.safetensors"
+                original_weights = weights.read_bytes()
+                run(_FIXTURE, "retype", weights)
+                self.assertGreater(inspect_weights(merged), 0)  # Structurally valid, but stored in the wrong native dtype.
+                stage("verify", code=INVALID_OUTPUT)
+                weights.write_bytes(original_weights)
+                run(_FIXTURE, "drift", weights)
+                self.assertGreater(inspect_weights(merged), 0)  # Loadable, finite, but not the trained adapter.
+                stage("verify", code=INVALID_OUTPUT)
+                weights.write_bytes(original_weights)
+                run(_FIXTURE, "damage", weights)
                 self.assertGreater(inspect_weights(merged), 0)  # Headers alone cannot detect the missing projection.
                 stage("verify", code=INVALID_OUTPUT)
                 base_config = root / "hub" / ("models--" + repo.replace("/", "--")) / "snapshots" / revision / "config.json"
