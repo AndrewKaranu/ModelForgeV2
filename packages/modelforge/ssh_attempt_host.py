@@ -159,7 +159,7 @@ class SshAttemptHost:
 
     def prepare(
         self, spec: AttemptSpec | EvalAttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
-        open_checkpoint: Callable[[ArtifactFile], BinaryIO],
+        open_checkpoint: Callable[[ArtifactFile], BinaryIO], *, authorized: Callable[[], bool] = lambda: True,
     ) -> None:
         """Send the spec and every declared input, then publish. Each step is safe to repeat."""
         if self._recover_only:
@@ -169,24 +169,31 @@ class SshAttemptHost:
         content = spec.encode()
         self._remember(spec, content)
         client = SshPreparationClient(self._config, transport=self._preparation)
+        def require_receipt() -> None:
+            if not authorized():
+                raise SshUnavailable("Operator approval was removed during preparation")
+
+        require_receipt()
         client.put_spec(attempt_id=spec.attempt_id, fence=spec.fence, spec=content)
         for file in (*spec.train, *spec.validation):
-            self._send_input(client, spec, file.path, file.artifact, open_input(file.artifact))
+            self._send_input(client, spec, file.path, file.artifact, open_input(file.artifact), require_receipt)
         if spec.start_checkpoint is not None:
             for file in spec.start_checkpoint.files:
                 self._send_input(
-                    client, spec, f"{START_CHECKPOINT}/{file.path}", file.artifact, open_checkpoint(file),
+                    client, spec, f"{START_CHECKPOINT}/{file.path}", file.artifact, open_checkpoint(file), require_receipt,
                 )
+        require_receipt()
         client.publish(attempt_id=spec.attempt_id, fence=spec.fence)
 
     @staticmethod
     def _send_input(
-        client: SshPreparationClient, spec: AttemptSpec, path: str, ref: ArtifactRef, source: BinaryIO,
+        client: SshPreparationClient, spec: AttemptSpec, path: str, ref: ArtifactRef, source: BinaryIO, require_receipt: Callable[[], None],
     ) -> None:
         with source:
             content = source.read(ref.size_bytes + 1)
         if ArtifactRef.from_bytes(content) != ref:
             raise ArtifactIntegrityError("A local input does not match its declared size or digest")
+        require_receipt()
         client.put_input(attempt_id=spec.attempt_id, fence=spec.fence, path=path, content=content)
 
     def verify_authorized(self, spec: AttemptSpec) -> bool:

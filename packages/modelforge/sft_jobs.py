@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
+from .attempt_input_receiver import validate_input_layout
 from .attempt_host import AttemptHost, AttemptJournal, JournalError, ProcessState, SpecChangedError
 from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
@@ -411,7 +412,7 @@ class SftCoordinator:
             try:
                 self.claim_assigned(*queued, worker_id)
             except JobError as error:
-                if error.code not in {"training_unavailable", "worker_busy", "stale_attempt"}:
+                if error.code not in {"training_unavailable", "worker_busy", "stale_attempt", "config_invalid"}:
                     raise
             except ConnectionError:
                 # An unavailable remote cannot move its reservation into validating.
@@ -444,8 +445,21 @@ class SftCoordinator:
                 raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
             try:
                 spec = queued_remote_spec(self.ledger, run_id, attempt_id, worker_id)
-            except (_InputError, CheckpointError, RecipeRefusedError):
-                raise JobError("training_unavailable", "The reserved attempt's inputs could not be verified.") from None
+                if isinstance(host, SshAttemptHost):
+                    validate_input_layout(spec)
+            except JobError as error:
+                if error.code != "config_invalid":
+                    raise
+                self.ledger.fail_remote_reservation(run_id, attempt_id, worker_id, RunError(
+                    code="config_invalid", message=str(error), retryable=False))
+                raise
+            except (_InputError, CheckpointError, RecipeRefusedError, ValueError) as error:
+                reason = (error.error.message if isinstance(error, (_InputError, CheckpointError, RecipeRefusedError))
+                          else "These inputs exceed the SSH worker's supported layout or transfer limits. "
+                               "Use smaller dataset shards or a local worker.")
+                self.ledger.fail_remote_reservation(run_id, attempt_id, worker_id, RunError(
+                    code="config_invalid", message=reason, retryable=False))
+                raise JobError("config_invalid", reason) from None
             if self._remote_grant(host, spec) is not True:
                 raise JobError("training_unavailable", "An exact operator receipt is required before contacting this worker.")
             if self._remote_verify(host, spec) is not True:
@@ -654,9 +668,15 @@ class SftCoordinator:
             if start is not None:
                 # The worker checks the config, its own runtime, and its own copy of the files before training.
                 self.checkpoints.check(start)
-            host.prepare(
-                spec, self._open_input, lambda file: self.checkpoints.open(start, file),
-            )
+            def may_prepare() -> bool:
+                return self._remote_grant is not None and self._remote_grant(host, spec) is True and self._is_active(attempt)
+
+            if isinstance(host, SshAttemptHost):
+                host.prepare(spec, self._open_input, lambda file: self.checkpoints.open(start, file), authorized=may_prepare)
+                if not may_prepare():
+                    return
+            else:
+                host.prepare(spec, self._open_input, lambda file: self.checkpoints.open(start, file))
             self.ledger.mark_launched(attempt, host.worker_id)
         except (_InputError, CheckpointError, RecipeRefusedError) as problem:
             # A checkpoint problem interrupts the run. Nothing else is used in its place.

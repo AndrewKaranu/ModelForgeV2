@@ -712,6 +712,18 @@ class JobLedger:
             """, (worker_id, worker_id)).fetchone()
         return (row["run_id"], row["attempt_id"]) if row is not None else None
 
+    def fail_remote_reservation(self, run_id: str, attempt_id: str, worker_id: str, error: RunError) -> None:
+        """Fail only the exact unclaimed SSH reservation, without taking any worker slot."""
+        with self._write() as db:
+            run = self._row(db, run_id)
+            saved = db.execute("SELECT worker_id, launched_at FROM run_attempts WHERE attempt_id = ?",
+                               (attempt_id,)).fetchone()
+            if (run["state"] != "queued" or run["attempt_id"] != attempt_id
+                    or run["requested_worker_id"] != worker_id or saved is None
+                    or saved["worker_id"] != worker_id or saved["launched_at"] is not None):
+                raise JobError("stale_attempt", "This execution attempt is no longer reserved.")
+            self._append(db, run, self._transition(run, "failed", error))
+
     def claim_training(self, *, include_eval: bool = True, include_sft: bool = True) -> bool:
         """Claim the oldest runnable GPU job while the worker is idle."""
         with self._write() as db:
