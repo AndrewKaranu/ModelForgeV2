@@ -173,7 +173,7 @@ class DatasetStoreTests(TestCase):
             manifest = DatasetManifest.model_validate_json(sys.stdin.buffer.read())
             with patch(
                 "modelforge.dataset_store.sqlite3.connect",
-                side_effect=lambda path: connect(path, factory=InterruptAfterInsert),
+                side_effect=lambda path, **kwargs: connect(path, factory=InterruptAfterInsert, **kwargs),
             ):
                 store.publish(manifest)
         """)

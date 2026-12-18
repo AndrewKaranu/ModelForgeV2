@@ -18,6 +18,7 @@ from modelforge.experiment_contracts import ExperimentInputs
 from modelforge.experiment_planner import ApproveStage, RetryRun, SubmitRun
 from modelforge.experiments import ExperimentConfigError, ExperimentService
 from modelforge.job_ledger import JobError
+from modelforge.job_migrations import LEDGER_VERSION
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.run_contracts import RetryRunRequest, SftJobRequest
 from modelforge.sft_jobs import SftCoordinator
@@ -385,7 +386,7 @@ class ControlTests(ExperimentTestCase):
     def test_writes_from_a_controller_older_than_the_database_are_refused(self):
         revision = self.service.create(self.inputs("manual"), "manual").revision.revision_id
         with closing(sqlite3.connect(self.ledger.database_path)) as db:
-            db.execute("PRAGMA user_version = 4")
+            db.execute(f"PRAGMA user_version = {LEDGER_VERSION + 1}")
         for control in (lambda: self.service.approve(revision, "baseline"),
                         lambda: self.service.cancel(revision),
                         lambda: self.service.create(self.inputs(), "other")):
