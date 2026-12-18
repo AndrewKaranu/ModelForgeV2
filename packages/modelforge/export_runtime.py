@@ -18,6 +18,9 @@ from .unsloth_loading import AdapterError, load_adapter, load_tokenizer
 
 BASE_MISSING, ADAPTER_MISMATCH, OUT_OF_MEMORY, MERGE_FAILED, UNSUPPORTED_BASE, INVALID_OUTPUT, DISK_SPACE = range(20, 27)
 _GIB = 1024**3
+# Fixed local probes, not user data. Keep these bounds independent of the model's vocabulary size.
+_PARITY_PROMPTS = ("Check.", "What is the capital of France? Answer in one word.")
+_LOGIT_ATOL, _LOGIT_RTOL, _LOGIT_RMSE_LIMIT = 0.25, 0.03, 0.12
 
 
 class InsufficientRam(ValueError):
@@ -110,11 +113,13 @@ def merge(adapter: Path, manifest: ModelArtifactManifest, output: Path) -> None:
 
 def verify(adapter: Path, output: Path, manifest: ModelArtifactManifest) -> None:
     # The controller invokes this in a new interpreter after the merge process exits.
-    dense_bytes = inspect_weights(output)
+    config = manifest.resolved_config
+    # The independent loader uses the recorded dtype. Without checking the
+    # on-disk tensor dtype first, it could silently verify a recast checkpoint.
+    dense_bytes = inspect_weights(output, expected_dtype="BF16" if config.precision == "bf16" else "F16")
     check_budget(dense_bytes, output.parent)
     import torch
 
-    config = manifest.resolved_config
     dtype = torch.bfloat16 if config.precision == "bf16" else torch.float16
     model = _strict_load(output, dtype=dtype).eval()
     from transformers import AutoTokenizer
@@ -123,20 +128,41 @@ def verify(adapter: Path, output: Path, manifest: ModelArtifactManifest) -> None
     tokenizer = AutoTokenizer.from_pretrained(str(output), local_files_only=True, trust_remote_code=False, token=False)
     if tokenizer.chat_template != _export_template(original.chat_template, config.recipe):
         raise InvalidWeights("The exported tokenizer lost the training chat template.")
-    # Verify a minimal forward pass, not equivalence to training or deployment quality.
+    # A matching tensor schema and a finite forward pass do not establish that the adapter survived the merge.
     size = model.get_input_embeddings().num_embeddings
-    ids = tokenizer("Check.", add_special_tokens=False)["input_ids"][:4]
-    if not ids or any(type(i) is not int or not 0 <= i < size for i in ids):
-        raise InvalidWeights("The exported tokenizer cannot encode a prompt for the standalone model.")
+    def probe_ids(selected, prompt, options):
+        messages = [{"role": "user", "content": prompt}]
+        text = selected.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **options)
+        return selected(text, add_special_tokens=False)["input_ids"]
+
+    probes = []
+    for prompt in _PARITY_PROMPTS:
+        source_ids = probe_ids(original, prompt, template_arguments(config.recipe))
+        output_ids = probe_ids(tokenizer, prompt, {})
+        if (source_ids != output_ids or not output_ids or len(output_ids) > min(128, config.recipe.max_seq_length_limit)
+                or any(type(i) is not int or not 0 <= i < size for i in output_ids)):
+            raise InvalidWeights("The exported tokenizer changed the source prompt token IDs.")
+        probes.append(torch.tensor([output_ids], device="cpu"))
     with torch.inference_mode():
         for parameter in model.parameters():
             # Bound the scratch used for numerical checks of large tensors.
             if not parameter.is_floating_point() or any(not torch.isfinite(chunk).all().item()
                     for chunk in parameter.detach().reshape(-1).split(4 * 1024 * 1024)):
                 raise InvalidWeights("The independently reloaded model contains non-finite or non-floating-point weights.")
-        logits = model(input_ids=torch.tensor([ids], device="cpu"), use_cache=False).logits
-    if not logits.numel() or not torch.isfinite(logits).all().item():
-        raise InvalidWeights("The independently reloaded model did not return finite logits.")
+        outputs = [model(input_ids=ids, use_cache=False).logits.float() for ids in probes]
+        if any(not logits.numel() or not torch.isfinite(logits).all().item() for logits in outputs):
+            raise InvalidWeights("The independently reloaded model did not return finite logits.")
+        # Drop the standalone model before loading the separately pinned base plus adapter.
+        del model
+        base = find_base_snapshot(config.recipe)
+        inspect_weights(base, base=True)
+        reference = load_adapter(_strict_load(base, dtype=dtype), adapter).eval()
+        for ids, actual in zip(probes, outputs, strict=True):
+            expect = reference(input_ids=ids, use_cache=False).logits.float()
+            if (actual.shape != expect.shape or not torch.isfinite(expect).all().item()
+                    or not torch.allclose(actual, expect, atol=_LOGIT_ATOL, rtol=_LOGIT_RTOL)
+                    or (actual - expect).square().mean().sqrt().item() > _LOGIT_RMSE_LIMIT):
+                raise InvalidWeights("The standalone model diverged from the pinned adapter on a verification prompt.")
 
 
 def main() -> int:
