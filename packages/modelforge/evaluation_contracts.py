@@ -64,6 +64,7 @@ class EvalProtocol(_Contract):
     batch_size: Literal[1] = 1
     scorer_version: ScorerVersion = 1
     runtime_id: NonBlank
+    tool_format: Literal["qwen_json"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def fingerprint(self) -> str:
         return _canonical_sha256(self.model_dump(mode="json"))
@@ -131,7 +132,7 @@ class ResolvedEvalConfig(_Contract):
             chat_template_kwargs=self.recipe.chat_template_kwargs, quantization=self.quantization,
             precision=precision, max_seq_length=self.recipe.max_seq_length_limit,
             max_new_tokens=self.request.max_new_tokens, scorer_version=self.scorer_version,
-            runtime_id=self.recipe.runtime_id,
+            runtime_id=self.recipe.runtime_id, tool_format=self.recipe.tool_format,
         )
 
 

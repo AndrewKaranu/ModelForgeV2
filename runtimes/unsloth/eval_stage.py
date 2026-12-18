@@ -83,7 +83,7 @@ def _prepare(
         except ValueError:
             issues.append(_issue(row, "template_error", "An evaluation row must end in a scorable assistant turn."))
             continue
-        if case.kind == "tool_call" and not supports_tool_calls(config.recipe.chat_template_sha256):
+        if case.kind == "tool_call" and not supports_tool_calls(config.recipe.chat_template_sha256, config.recipe.tool_format):
             issues.append(_issue(row, "tools_unsupported", "The recipe has no supported tool-call parser."))
             continue
         try:
@@ -120,7 +120,8 @@ def preflight(folder: Path, spec: EvalAttemptSpec, channel: StageChannel) -> Non
         ),)))
         return
     _adapter_folder(folder, spec)
-    tokenizer = load_tokenizer(download_base_snapshot(recipe), recipe)
+    snapshot = find_base_snapshot(recipe) if recipe.recipe_id.startswith("local-hf-") else download_base_snapshot(recipe)
+    tokenizer = load_tokenizer(snapshot, recipe)
     _, dataset_issues = _prepare(folder, spec, tokenizer)
     channel.send(PreflightOutcome(dataset_issues=dataset_issues, runtime=found.runtime, precision=precision))
 

@@ -5,6 +5,38 @@ export type ClientOptions = {
 };
 
 /**
+ * AddLocalRecipe
+ */
+export type AddLocalRecipe = {
+    /**
+     * Model Id
+     */
+    model_id: string;
+};
+
+/**
+ * AddedLocalRecipe
+ */
+export type AddedLocalRecipe = {
+    /**
+     * Model Id
+     */
+    model_id: string;
+    /**
+     * Recipe Id
+     */
+    recipe_id: string;
+    /**
+     * Revision
+     */
+    revision: string;
+    /**
+     * Status
+     */
+    status: string;
+};
+
+/**
  * ApproveExperimentStage
  */
 export type ApproveExperimentStage = {
@@ -668,6 +700,10 @@ export type EvalProtocol = {
      * Tokenizer Revision
      */
     tokenizer_revision: string;
+    /**
+     * Tool Format
+     */
+    tool_format?: 'qwen_json' | null;
 };
 
 /**
@@ -1160,6 +1196,16 @@ export type GpuTestRunning = {
 };
 
 /**
+ * HTTPValidationError
+ */
+export type HttpValidationError = {
+    /**
+     * Detail
+     */
+    detail?: Array<ValidationError>;
+};
+
+/**
  * HostInfo
  */
 export type HostInfo = {
@@ -1516,6 +1562,10 @@ export type ModelRecipe = {
      */
     display_name: string;
     /**
+     * Local Worker Sha256
+     */
+    local_worker_sha256?: string | null;
+    /**
      * Lora Target Modules
      */
     lora_target_modules: Array<string>;
@@ -1559,6 +1609,10 @@ export type ModelRecipe = {
      * Tokenizer Revision
      */
     tokenizer_revision: string;
+    /**
+     * Tool Format
+     */
+    tool_format?: 'qwen_json' | null;
 };
 
 /**
@@ -2572,7 +2626,7 @@ export type TrainingMetrics = {
 /**
  * TrainingOptions
  *
- * What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.
+ * What this controller can train without checking the GPU.
  */
 export type TrainingOptions = {
     /**
@@ -2581,6 +2635,14 @@ export type TrainingOptions = {
      * Whether this controller can start training. It's false when no loaded recipe can be used. Preflight still checks the GPU and the datasets when each run starts.
      */
     available: boolean;
+    /**
+     * Local Recipe Intake Available
+     */
+    local_recipe_intake_available?: boolean;
+    /**
+     * Recipe Warnings
+     */
+    recipe_warnings?: Array<string>;
     /**
      * Recipes
      *
@@ -2603,6 +2665,34 @@ export type TrainingStatus = {
      * The first thing in the way of training, in this order: platform, driver, build tools or another host check, runtime. `configured` means the runtime is set up and the host checks passed. It doesn't mean a GPU run works.
      */
     state: 'unsupported_platform' | 'hardware_unavailable' | 'host_incomplete' | 'runtime_missing' | 'configured';
+};
+
+/**
+ * ValidationError
+ */
+export type ValidationError = {
+    /**
+     * Context
+     */
+    ctx?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Input
+     */
+    input?: unknown;
+    /**
+     * Location
+     */
+    loc: Array<string | number>;
+    /**
+     * Message
+     */
+    msg: string;
+    /**
+     * Error Type
+     */
+    type: string;
 };
 
 /**
@@ -3275,6 +3365,31 @@ export type ReviseExperimentResponses = {
 };
 
 export type ReviseExperimentResponse = ReviseExperimentResponses[keyof ReviseExperimentResponses];
+
+export type AddLocalRecipeData = {
+    body: AddLocalRecipe;
+    path?: never;
+    query?: never;
+    url: '/api/local-recipes';
+};
+
+export type AddLocalRecipeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AddLocalRecipeError = AddLocalRecipeErrors[keyof AddLocalRecipeErrors];
+
+export type AddLocalRecipeResponses = {
+    /**
+     * Successful Response
+     */
+    201: AddedLocalRecipe;
+};
+
+export type AddLocalRecipeResponse = AddLocalRecipeResponses[keyof AddLocalRecipeResponses];
 
 export type ListRunsData = {
     body?: never;

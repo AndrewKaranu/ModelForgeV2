@@ -11,6 +11,7 @@ from modelforge.compute_workers import ssh_worker_router
 from modelforge.deployment_export_api import deployment_export_router
 from modelforge.experiment_api import experiment_router
 from modelforge.job_api import evaluation_router, job_router, training_router
+from modelforge.local_recipe_api import local_recipe_router
 from modelforge.ssh_enrollment_api import ssh_enrollment_router
 from modelforge.ssh_recheck import ssh_recheck_router
 
@@ -23,6 +24,7 @@ def build_schema() -> str:
     app.include_router(job_router)
     app.include_router(deployment_export_router)
     app.include_router(training_router)
+    app.include_router(local_recipe_router)
     app.include_router(evaluation_router)
     app.include_router(experiment_router)
     app.include_router(compute_router)
