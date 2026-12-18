@@ -188,6 +188,12 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
   assert.equal(await page.getByRole('table').count(), 0);
+  const ballot = page.getByRole('region', { name: 'Case 1 of 32' });
+  const choices = ballot.getByRole('group', { name: 'Which reply better answers the prompt?' });
+  const blindTree = await ballot.ariaSnapshot();
+  assert.match(blindTree, /heading "Response A"/);
+  assert.match(blindTree, /heading "Response B"/);
+  assert.doesNotMatch(blindTree, /heading "(?:Response [AB] \(|Expected answer)/);
   const assignment = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('modelforge.blind-vote.v1:')));
   assert(assignment);
   assert.deepEqual(JSON.parse(assignment[1]), { aIsBase: true });
@@ -218,9 +224,19 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   const beforeVote = await otherTab.locator('.evaluation-output pre').allTextContents();
   assert.deepEqual(beforeVote, firstShown);
-  await page.getByRole('button', { name: 'Prefer A', exact: true }).focus();
+  const keyboardVote = choices.getByRole('button', { name: 'Prefer A', exact: true });
+  await keyboardVote.focus();
+  for (const name of ['Prefer B', 'Tie', 'Neither is satisfactory']) {
+    await page.keyboard.press('Tab');
+    assert(await choices.getByRole('button', { name, exact: true }).evaluate(element => element === document.activeElement));
+  }
+  for (let index = 0; index < 3; index++) await page.keyboard.press('Shift+Tab');
+  assert(await keyboardVote.evaluate(element => element === document.activeElement));
   await page.keyboard.press('Enter');
-  await until(() => page.getByText('Vote recorded: Prefer A.', { exact: true }).evaluate(element => element === document.activeElement), 'keyboard focus on confirmation');
+  const confirmation = ballot.getByRole('status').filter({ hasText: 'Vote recorded: Prefer A.' });
+  await until(() => confirmation.evaluate(element => element === document.activeElement), 'keyboard focus on vote confirmation status');
+  await page.keyboard.press('Tab');
+  assert(await ballot.getByRole('button', { name: 'Next case', exact: true }).evaluate(element => element === document.activeElement));
   await otherTab.getByText(/Preference totals \(1 of 32 voted\)/).waitFor();
   // A vote from another tab refreshes the counts, but should not reveal this tab's ballot.
   await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
@@ -234,7 +250,9 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   assert.match(identity, /^Response A \((?:base|tuned)\)$/);
   await page.reload();
   assert.equal(await page.getByRole('heading', { name: identity, exact: true }).innerText(), identity);
-  await page.getByRole('button', { name: 'Next case', exact: true }).click();
+  await page.getByRole('button', { name: 'Next case', exact: true }).press('Enter');
+  const caseHeading = page.getByRole('heading', { name: 'Case 2 of 32', exact: true });
+  await until(() => caseHeading.evaluate(element => element === document.activeElement), 'keyboard focus on next case heading');
   await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Neither is satisfactory', exact: true }).click();
   await page.getByText('Vote recorded: Neither is satisfactory.', { exact: true }).waitFor();
