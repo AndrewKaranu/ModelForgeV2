@@ -126,11 +126,22 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dataset-link span { margin-left: 5px; }
 
 .source-panel { padding: 20px; }
+.column-picker { min-width: 0; border: 0; margin: 20px 0 0; padding: 0; overflow-wrap: anywhere; }
+.column-picker legend { padding: 0; font-weight: 650; }
+.column-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; margin-top: 12px; }
+.column-fields .field { min-width: 0; align-content: end; }
+.column-picker .support-text { margin: 10px 0 0; }
+
 .file-picker { position: relative; cursor: pointer; }
 .file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .file-picker:focus-within { outline: 3px solid #168573; outline-offset: 3px; }
 .file-icon { display: grid; place-items: center; width: 33px; height: 34px; border-radius: 7px; background: var(--mint); color: var(--primary); font: 700 13px ui-monospace, monospace; }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 15px; }
+.hosted-source { display: grid; gap: 12px; min-width: 0; }
+.hosted-fields { border: 0; min-width: 0; padding: 0; margin: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); align-items: end; }
+.hosted-fields .field { min-width: 0; }
+.source-provenance, .hosted-source p { overflow-wrap: anywhere; }
+.source-provenance { font-size: 13px; }
 .source-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 200px) auto; align-items: end; gap: 14px; border-top: 1px solid var(--line); padding-top: 15px; margin-top: 16px; }
 .selected-file { min-width: 0; align-self: center; font-size: 13px; }
 .selected-file strong, .selected-file span { display: block; overflow-wrap: anywhere; }

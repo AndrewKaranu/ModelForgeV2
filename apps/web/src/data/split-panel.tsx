@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { previewDatasetSplits, publishDatasetSplits } from '../api/generated/dataset-import';
+import { previewDatasetSplits, publishDatasetSplits, recoverDatasetSplits } from '../api/generated/dataset-import';
 import type { DatasetManifest, SplitDerivation, SplitPreview, SplitPublication } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
 import { errorCode, errorMessage, requestError } from '../requests';
-import { forgetSplitAttempt, kindLabels, splitAttemptKey, splitLabels, splitNotes, versionPath } from './dataset-ui';
+import { forgetSplitAttempt, kindLabels, pendingSplitAttempt, rememberSplitAttempt, splitLabels, splitNotes, versionPath, type SplitAttempt } from './dataset-ui';
 
 const kinds = ['json', 'tool_call', 'text', 'not_scoreable'] as const;
 
 export function SplitPanel({ client, version }: { client: Client; version: DatasetManifest }) {
   const path = { dataset_id: version.dataset_id, version_id: version.version_id };
   const request = useRef<AbortController | null>(null);
-  const attempt = useRef<{ plan: string; name: string; key: string } | null>(null);
+  const [pending, setPending] = useState(() => pendingSplitAttempt(path));
+  const [mayForget, setMayForget] = useState(false);
   const [seed, setSeed] = useState('0');
   const [balance, setBalance] = useState(false);
   const [preview, setPreview] = useState<SplitPreview | null>(null);
@@ -60,23 +61,44 @@ export function SplitPanel({ client, version }: { client: Client; version: Datas
     else setError(requestError(result, 'The splits could not be previewed.'));
   }
 
-  async function save() {
-    const plan = preview?.plan_sha256;
-    if (!preview || !plan) return;
-    if (attempt.current?.plan !== plan) attempt.current = { plan, ...splitAttemptKey(preview) };
-    const { name, key } = attempt.current;
-    const result = await run('save', signal => publishDatasetSplits({
-      client, signal, path, headers: { 'Idempotency-Key': key },
-      body: { seed: preview.seed, balance_test_kinds: preview.balance_test_kinds, plan_sha256: plan },
-    }));
+  async function submit(attempt: SplitAttempt) {
+    setMayForget(false);
+    const body = attempt.body;
+    const headers = { 'Idempotency-Key': attempt.key };
+    const result = await run('save', signal => body
+      ? publishDatasetSplits({ client, signal, path, body, headers })
+      : recoverDatasetSplits({ client, signal, path: { ...path, plan_sha256: attempt.plan }, headers }));
     if (!result) return;
     if (result.data) {
-      forgetSplitAttempt(name);
+      forgetSplitAttempt(attempt);
+      setPending(null);
       setPublished(result.data);
       return;
     }
-    if (errorCode(result) === 'split_plan_changed') setPreview(null);
-    setError(requestError(result, 'The splits could not be saved. Retry to recover the result.'));
+    const code = errorCode(result);
+    if (code === 'split_publication_not_found' || code === 'split_plan_changed' ||
+      code === 'split_not_possible' || code === 'idempotency_conflict') {
+      setPreview(null);
+      setMayForget(true);
+    }
+    setError(requestError(result, 'Could not check the previous save. Try again to recover its result.'));
+  }
+
+  function save() {
+    if (pending || request.current || !preview?.plan_sha256) return;
+    const attempt = rememberSplitAttempt(path, {
+      seed: preview.seed, balance_test_kinds: preview.balance_test_kinds, plan_sha256: preview.plan_sha256,
+    });
+    setPending(attempt);
+    void submit(attempt);
+  }
+
+  function dismiss(attempt: SplitAttempt) {
+    forgetSplitAttempt(attempt);
+    setPending(pendingSplitAttempt(path));
+    setPreview(null);
+    setError('');
+    setMayForget(false);
   }
 
   if (published) {
@@ -98,7 +120,22 @@ export function SplitPanel({ client, version }: { client: Client; version: Datas
       <div className="section-heading">
         <div><h2 id="split-heading">Train, validation, and test splits</h2><p>Preview an 80/10/10 split before saving it as three new datasets.</p></div>
       </div>
-      <div className="split-controls">
+      {pending ? (
+        <div className="split-controls">
+          <p role="status">{busy === 'save'
+            ? pending.body ? 'Saving the requested plan…' : 'Checking whether the previous split was saved…'
+            : pending.body
+              ? `A previous save for seed ${pending.body.seed} did not return a result. Retry the original plan without changing it.`
+              : 'A previous split save did not return a result. Check for the already saved versions before making a new plan.'}</p>
+          <button className="button button-secondary" disabled={busy !== null}
+            onClick={() => { if (!request.current) void submit(pending); }}>
+            {busy === 'save' ? pending.body ? 'Saving…' : 'Checking previous save…'
+              : pending.body ? 'Retry original save' : 'Check previous save'}
+          </button>
+          {mayForget && <button className="button button-secondary" disabled={busy !== null}
+            onClick={() => dismiss(pending)}>Dismiss this attempt</button>}
+        </div>
+      ) : <div className="split-controls">
         <label className="field">Seed
           <input inputMode="numeric" value={seed} onChange={event => change(() => setSeed(event.target.value))} aria-invalid={seedValue === null} />
         </label>
@@ -109,11 +146,11 @@ export function SplitPanel({ client, version }: { client: Client; version: Datas
         <button className="button button-secondary" disabled={busy !== null || seedValue === null} onClick={() => void showPreview()}>
           {busy === 'preview' ? 'Previewing…' : 'Preview splits'}
         </button>
-      </div>
-      {seedValue === null && <p className="error-banner" role="alert">Enter a whole number from 0 to 2147483647.</p>}
-      {preview && <PreviewDetails preview={preview} />}
+      </div>}
+      {!pending && seedValue === null && <p className="error-banner" role="alert">Enter a whole number from 0 to 2147483647.</p>}
+      {!pending && preview && <PreviewDetails preview={preview} />}
       {error && <p className="error-banner" role="alert">{error}</p>}
-      {preview?.plan_sha256 && (
+      {!pending && preview?.plan_sha256 && (
         <div className="recovery-actions">
           <button className="button button-primary" disabled={busy !== null} onClick={() => void save()}>
             {busy === 'save' ? 'Saving…' : 'Save 3 splits'}
