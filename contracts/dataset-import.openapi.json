@@ -971,6 +971,36 @@
           }
         ]
       },
+      "KaggleSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "file_path": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "File Path",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version",
+          "file_path"
+        ],
+        "title": "KaggleSourceRequest",
+        "type": "object"
+      },
       "PreparedRemoteSource": {
         "additionalProperties": false,
         "properties": {
@@ -2281,6 +2311,107 @@
           }
         },
         "summary": "Inspect File",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/kaggle": {
+      "post": {
+        "operationId": "prepareKaggleDatasetSource",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KaggleSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparedRemoteSource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Prepare Kaggle Import",
         "tags": [
           "datasets"
         ]

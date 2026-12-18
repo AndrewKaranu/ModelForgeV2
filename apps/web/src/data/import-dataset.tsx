@@ -17,6 +17,7 @@ import type { PublishAttempt } from './dataset-ui';
 import { ColumnPicker, describeMapping, mappingError, suggestColumns } from './column-mapping';
 import { PagedRows, RowCounts } from './row-preview';
 import { HuggingFaceSource } from './hugging-face-source';
+import { KaggleSource } from './kaggle-import-controls';
 import { RemoteSourceDetails } from './remote-source-details';
 
 type FormatHint = NonNullable<BodyStartDatasetImport['format_hint']>;
@@ -31,7 +32,7 @@ export function ImportDataset({ client }: { client: Client }) {
   const publishing = useRef<AbortController | null>(null);
   const attempt = useRef<PublishAttempt | null>(null);
   const [recovery, setRecovery] = useState(pendingPublish);
-  const [input, setInput] = useState<'file' | 'hugging_face'>('file');
+  const [input, setInput] = useState<'file' | 'hugging_face' | 'kaggle'>('file');
   const [file, setFile] = useState<File | null>(null);
   const [remote, setRemote] = useState<PreparedRemoteSource | null>(null);
   const [format, setFormat] = useState<FormatHint | 'mapped'>('auto');
@@ -272,7 +273,7 @@ export function ImportDataset({ client }: { client: Client }) {
 
       <section className="panel source-panel" aria-labelledby="source-heading">
         <div className="section-heading">
-          <div><h2 id="source-heading">{input === 'file' ? 'Source file' : 'Hugging Face'}</h2>
+          <div><h2 id="source-heading">{{ file: 'Source file', hugging_face: 'Hugging Face', kaggle: 'Kaggle' }[input]}</h2>
             {input === 'file' && <p>UTF-8 CSV, TSV or JSONL up to 64 MiB, or a JSON array up to 8 MiB.</p>}
           </div>
           <label className="field">Source type
@@ -282,6 +283,7 @@ export function ImportDataset({ client }: { client: Client }) {
             }}>
               <option value="file">Local file</option>
               <option value="hugging_face">Hugging Face</option>
+              <option value="kaggle">Kaggle</option>
             </select>
           </label>
           {input === 'file' && <label className="button button-secondary file-picker">
@@ -294,6 +296,7 @@ export function ImportDataset({ client }: { client: Client }) {
           </label>}
         </div>
         {input === 'hugging_face' && <HuggingFaceSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
+        {input === 'kaggle' && <KaggleSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
         {(file || remote) && (
           <div className="source-controls">
             <div className="selected-file"><strong>{remote ? 'Fetched source' : 'Selected file'}</strong>

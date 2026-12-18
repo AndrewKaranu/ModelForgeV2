@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, GetHuggingFaceDatasetData, GetHuggingFaceDatasetErrors, GetHuggingFaceDatasetResponses, InspectDatasetFileData, InspectDatasetFileErrors, InspectDatasetFileResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PrepareHuggingFaceImportData, PrepareHuggingFaceImportErrors, PrepareHuggingFaceImportResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses, ValidateRemoteDatasetSourceData, ValidateRemoteDatasetSourceErrors, ValidateRemoteDatasetSourceResponses } from './types.gen';
+import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, GetHuggingFaceDatasetData, GetHuggingFaceDatasetErrors, GetHuggingFaceDatasetResponses, InspectDatasetFileData, InspectDatasetFileErrors, InspectDatasetFileResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PrepareHuggingFaceImportData, PrepareHuggingFaceImportErrors, PrepareHuggingFaceImportResponses, PrepareKaggleDatasetSourceData, PrepareKaggleDatasetSourceErrors, PrepareKaggleDatasetSourceResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses, ValidateRemoteDatasetSourceData, ValidateRemoteDatasetSourceErrors, ValidateRemoteDatasetSourceResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -71,6 +71,18 @@ export const inspectDatasetFile = <ThrowOnError extends boolean = false>(options
     ...options,
     headers: {
         'Content-Type': null,
+        ...options.headers
+    }
+});
+
+/**
+ * Prepare Kaggle Import
+ */
+export const prepareKaggleDatasetSource = <ThrowOnError extends boolean = false>(options: Options<PrepareKaggleDatasetSourceData, ThrowOnError>): RequestResult<PrepareKaggleDatasetSourceResponses, PrepareKaggleDatasetSourceErrors, ThrowOnError> => (options.client ?? client).post<PrepareKaggleDatasetSourceResponses, PrepareKaggleDatasetSourceErrors, ThrowOnError>({
+    url: '/api/datasets/imports/kaggle',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
         ...options.headers
     }
 });
