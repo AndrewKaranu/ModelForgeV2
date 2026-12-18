@@ -31,12 +31,11 @@ export async function stop(worker, signal) {
   await exited;
 }
 
-/** `app` and `env` can start a test-only controller, such as the one with stand-in training stages. */
-export async function controller(python, data, port, origin, { app = ['modelforge.api:local_app'], env = {} } = {}) {
-  const worker = spawn(python, [
-    '-m', 'uvicorn', ...app, '--factory', '--host', '127.0.0.1',
-    '--port', String(port), '--log-level', 'warning',
-  ], {
+/** `workbench` uses the user-facing launcher; `app` can name a test controller with stand-in stages. */
+export async function controller(python, data, port, origin, { app = ['modelforge.api:local_app'], env = {}, workbench = false } = {}) {
+  const worker = spawn(python, workbench
+    ? ['-m', 'modelforge', 'start', '--port', String(port), '--data-dir', data]
+    : ['-m', 'uvicorn', ...app, '--factory', '--host', '127.0.0.1', '--port', String(port), '--log-level', 'warning'], {
     cwd: root,
     env: { ...process.env, MODELFORGE_DATA_DIR: data, MODELFORGE_WEB_DIST: join(root, 'apps/web/dist'), ...env },
     stdio: ['ignore', 'ignore', 'pipe'],

@@ -41,6 +41,18 @@ _MIGRATIONS = (
             FOREIGN KEY (dataset_id, version_id) REFERENCES dataset_versions (dataset_id, version_id)
         )
     """),
+    ("""
+        CREATE TABLE dataset_remote_sources (
+            source_id TEXT PRIMARY KEY NOT NULL,
+            filename TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            source_size_bytes INTEGER NOT NULL CHECK (source_size_bytes >= 0),
+            provenance_json TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+    """, """
+        ALTER TABLE dataset_imports ADD COLUMN provenance_json TEXT
+    """),
 )
 
 
