@@ -24,7 +24,7 @@ async function until(condition, what, seconds = 20) {
 }
 
 /** A real controller and browser. `training` adds the real supervisor, with stand-in stages. */
-async function start(t, { training = false } = {}) {
+async function start(t, { training = false, workbench = false } = {}) {
   const python = controllerPython();
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -38,7 +38,7 @@ async function start(t, { training = false } = {}) {
   const app = training ? ['--app-dir', join(root, 'tests'), 'sft_controller:create'] : undefined;
   let worker;
   const server = {
-    start: async () => { worker = await controller(python, data, port, origin, { app, env }); },
+    start: async () => { worker = await controller(python, data, port, origin, { app, env, workbench }); },
     stop: signal => stop(worker, signal),
   };
   const api = async (path, options) => {
@@ -1399,5 +1399,94 @@ test('a training run retries from the exact checkpoint chosen, and its output st
     [attempts[0].attempt_id, firstId, attempts[1].attempt_id]);
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   assert(!page.url().includes(privateText) && page.url().startsWith(origin));
+  assert.deepEqual(errors, []);
+});
+
+test('first-run guide supports keyboard use and recovery in the CPU-only workbench without starting work', { timeout: 60000 }, async t => {
+  // start() explicitly clears MODELFORGE_SFT_RUNTIME. Don't inherit training configuration.
+  const { open, api, errors } = await start(t, { workbench: true });
+  assert.equal((await api('/training/options')).available, false);
+  const page = await open('', { width: 375, height: 800 });
+  const status = page.getByRole('banner').getByRole('status');
+  await status.getByText('Local controller connected', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), new URL(request.url()).pathname]));
+  let online = true;
+  await page.route('**/api/health', route => online ? route.continue() : route.fulfill({ status: 503 }));
+  const isFocused = locator => locator.evaluate(element => element === document.activeElement);
+  const tabTo = async locator => {
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.press('Tab');
+      if (await isFocused(locator)) return;
+    }
+    assert.fail('Keyboard focus did not reach the expected control.');
+  };
+  const navigation = page.getByRole('navigation', { name: 'Workbench' });
+  const firstRun = navigation.getByRole('link', { name: 'First run', exact: true });
+  await tabTo(firstRun);
+  await page.keyboard.press('Enter');
+  const main = page.getByRole('main');
+  const heading = main.getByRole('heading', { name: 'First run', exact: true });
+  await until(() => isFocused(heading), 'focus on the first-run heading');
+  assert.equal(await firstRun.getAttribute('aria-current'), 'page');
+  assert.equal(await navigation.getByRole('link', { name: 'Datasets', exact: true }).getAttribute('aria-current'), null);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  const setup = main.locator('summary').filter({ hasText: 'Start the local controller' });
+  const command = main.getByText(/modelforge check/);
+  await command.waitFor({ state: 'hidden' });
+
+  // The offline default opens the disclosure, but an explicit keyboard choice survives reconnection.
+  online = false;
+  await status.getByText('Local controller offline', { exact: true }).waitFor();
+  await main.getByText(/The local controller isn’t responding/).waitFor();
+  await command.waitFor();
+  await tabTo(setup);
+  await page.keyboard.press('Space');
+  await command.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Enter');
+  await command.waitFor();
+  online = true;
+  await status.getByText('Local controller connected', { exact: true }).waitFor();
+  await main.getByText(/The local controller isn’t responding/).waitFor({ state: 'detached' });
+  assert(await command.isVisible(), 'the setup remained open after reconnecting');
+  assert(await isFocused(setup), 'reconnecting did not move focus');
+  for (const [name, file] of [['full setup guide', 'development.md'], ['SSH worker guide', 'ssh-workers.md']]) {
+    const doc = main.getByRole('link', { name: new RegExp(`${name}.*GitHub.*new tab`, 'i') });
+    const url = new URL(await doc.getAttribute('href'));
+    assert.equal(url.origin, 'https://github.com');
+    assert.match(url.pathname, /^\/AndrewKaranu\/ModelForgeV2\/blob\/(?:[a-f0-9]{40}|main)\/docs\//u);
+    assert.equal(url.pathname.split('/').at(-1), file);
+    assert.equal(await doc.getAttribute('target'), '_blank');
+    assert.equal(await doc.getAttribute('rel'), 'noopener noreferrer');
+    if (url.pathname.includes('/blob/main/')) assert.match(await doc.textContent(), /latest online/i);
+  }
+  await page.keyboard.press('Space');
+  await command.waitFor({ state: 'hidden' });
+  online = false;
+  await status.getByText('Local controller offline', { exact: true }).waitFor();
+  assert(!(await command.isVisible()), 'the setup remained closed after disconnecting again');
+  online = true;
+
+  const example = main.locator('summary').filter({ hasText: 'See a Messages JSONL example' });
+  const exampleCode = main.getByText(/When does the library open\?/);
+  await exampleCode.waitFor({ state: 'hidden' });
+  await tabTo(example);
+  await page.keyboard.press('Enter');
+  await exampleCode.waitFor();
+  await page.keyboard.press('Space');
+  await exampleCode.waitFor({ state: 'hidden' });
+  await main.getByText(/A connected controller, a detected GPU/).waitFor();
+  assert(requests.length && requests.every(([method, path]) => method === 'GET' && path === '/api/health'));
+  await tabTo(main.getByRole('link', { name: 'Open dataset import' }));
+  await page.keyboard.press('Enter');
+  await main.getByRole('heading', { name: 'Import dataset', exact: true }).waitFor();
+  await tabTo(firstRun);
+  await page.keyboard.press('Enter');
+  await until(() => isFocused(heading), 'focus after returning to the first-run guide');
+  await tabTo(main.getByRole('link', { name: 'Open Start a run' }));
+  await page.keyboard.press('Enter');
+  await main.getByRole('heading', { name: 'Training isn’t available', exact: true }).waitFor();
+  assert(requests.every(([method]) => method === 'GET'));
   assert.deepEqual(errors, []);
 });
