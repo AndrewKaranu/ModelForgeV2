@@ -104,7 +104,7 @@ RunArtifact = Annotated[CpuJobArtifact | ModelArtifactManifest | EvalReport, Fie
 
 
 class TrainingOptions(_Contract):
-    """What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU."""
+    """What this controller can train without checking the GPU."""
 
     available: bool = Field(
         description=(
@@ -118,6 +118,10 @@ class TrainingOptions(_Contract):
             "refuses aren't listed. Empty when training isn't available."
         ),
     )
+    local_recipe_intake_available: bool = Field(default=False, exclude_if=lambda available: not available)
+    recipe_warnings: tuple[str, ...] = Field(default=(), exclude_if=lambda warnings: not warnings)
+
+
 RUN_ARTIFACT: TypeAdapter[CpuJobArtifact | ModelArtifactManifest | EvalReport] = TypeAdapter(RunArtifact)
 
 

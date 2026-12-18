@@ -76,6 +76,21 @@
         "title": "AssistantMessage",
         "type": "object"
       },
+      "Body_inspectDatasetFile": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_inspectDatasetFile",
+        "type": "object"
+      },
       "Body_startDatasetImport": {
         "properties": {
           "file": {
@@ -100,12 +115,106 @@
             ],
             "default": "auto",
             "title": "Format Hint"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ColumnMapping as JSON.",
+            "title": "Mapping"
           }
         },
         "required": [
           "file"
         ],
         "title": "Body_startDatasetImport",
+        "type": "object"
+      },
+      "ColumnMapping": {
+        "additionalProperties": false,
+        "description": "An explicit, replayable mapping. Field names are literal top-level keys, never expressions.",
+        "properties": {
+          "container": {
+            "enum": [
+              "jsonl",
+              "json_array",
+              "csv",
+              "tsv"
+            ],
+            "title": "Container",
+            "type": "string"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "messages": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messages"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "response": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response"
+          },
+          "system": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System"
+          }
+        },
+        "required": [
+          "container"
+        ],
+        "title": "ColumnMapping",
         "type": "object"
       },
       "ConversationRow": {
@@ -265,7 +374,7 @@
             ]
           },
           "schema_version": {
-            "maximum": 2.0,
+            "maximum": 4.0,
             "minimum": 1.0,
             "title": "Schema Version",
             "type": "integer"
@@ -343,12 +452,40 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "messages_jsonl",
-              "alpaca_jsonl"
+            "anyOf": [
+              {
+                "enum": [
+                  "messages_jsonl",
+                  "alpaca_jsonl"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "mapped",
+                "type": "string"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnMapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteSourceProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_id": {
             "title": "Source Id",
@@ -440,6 +577,158 @@
         "title": "DuplicateSummary",
         "type": "object"
       },
+      "HuggingFaceDataset": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "maxLength": 193,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,95})?$",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "files_truncated": {
+            "title": "Files Truncated",
+            "type": "boolean"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "revision",
+          "files",
+          "files_truncated"
+        ],
+        "title": "HuggingFaceDataset",
+        "type": "object"
+      },
+      "HuggingFaceDatasetRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "maxLength": 193,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,95})?$",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "revision": {
+            "default": "main",
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id"
+        ],
+        "title": "HuggingFaceDatasetRequest",
+        "type": "object"
+      },
+      "HuggingFaceFileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "maxLength": 193,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,95})?$",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "file_path": {
+            "maxLength": 512,
+            "title": "File Path",
+            "type": "string"
+          },
+          "mode": {
+            "const": "file",
+            "title": "Mode",
+            "type": "string"
+          },
+          "revision": {
+            "default": "main",
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "mode",
+          "file_path"
+        ],
+        "title": "HuggingFaceFileRequest",
+        "type": "object"
+      },
+      "HuggingFaceSampleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}]+$",
+            "title": "Config",
+            "type": "string"
+          },
+          "dataset_id": {
+            "maxLength": 193,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,95})?$",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "length": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Length",
+            "type": "integer"
+          },
+          "mode": {
+            "const": "sample",
+            "title": "Mode",
+            "type": "string"
+          },
+          "offset": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "revision": {
+            "default": "main",
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "split": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}]+$",
+            "title": "Split",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "mode",
+          "config",
+          "split",
+          "offset",
+          "length"
+        ],
+        "title": "HuggingFaceSampleRequest",
+        "type": "object"
+      },
       "ImportApiError": {
         "additionalProperties": false,
         "properties": {
@@ -456,7 +745,13 @@
               "dataset_version_not_found",
               "save_failed",
               "split_not_possible",
-              "split_plan_changed"
+              "split_plan_changed",
+              "split_publication_not_found",
+              "provider_unavailable",
+              "provider_rate_limited",
+              "provider_access_denied",
+              "provider_not_found",
+              "provider_revision_mismatch"
             ],
             "title": "Code",
             "type": "string"
@@ -677,6 +972,69 @@
           }
         ]
       },
+      "KaggleSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "file_path": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "File Path",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version",
+          "file_path"
+        ],
+        "title": "KaggleSourceRequest",
+        "type": "object"
+      },
+      "PreparedRemoteSource": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "inspection": {
+            "$ref": "#/components/schemas/SourceInspection"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/RemoteSourceProvenance"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "filename",
+          "inspection",
+          "provenance",
+          "expires_at"
+        ],
+        "title": "PreparedRemoteSource",
+        "type": "object"
+      },
       "PublishImportRequest": {
         "additionalProperties": false,
         "properties": {
@@ -806,6 +1164,147 @@
         "title": "RejectedRow",
         "type": "object"
       },
+      "RemoteSourceProvenance": {
+        "additionalProperties": false,
+        "description": "Verified by a provider adapter, never accepted from a client request.",
+        "properties": {
+          "config": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config"
+          },
+          "dataset_id": {
+            "maxLength": 200,
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Path"
+          },
+          "length": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Length"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "provider": {
+            "enum": [
+              "hugging_face",
+              "kaggle"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "revision": {
+            "maxLength": 128,
+            "title": "Revision",
+            "type": "string"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          }
+        },
+        "required": [
+          "provider",
+          "dataset_id",
+          "revision"
+        ],
+        "title": "RemoteSourceProvenance",
+        "type": "object"
+      },
+      "SharedTurnSummary": {
+        "additionalProperties": false,
+        "description": "Cohorts containing different conversations that share an exact assistant turn and context.",
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "rows"
+        ],
+        "title": "SharedTurnSummary",
+        "type": "object"
+      },
+      "SourceInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "container": {
+            "enum": [
+              "jsonl",
+              "json_array",
+              "csv",
+              "tsv"
+            ],
+            "title": "Container",
+            "type": "string"
+          }
+        },
+        "required": [
+          "container",
+          "columns"
+        ],
+        "title": "SourceInspection",
+        "type": "object"
+      },
       "SourceRow": {
         "additionalProperties": false,
         "properties": {
@@ -880,7 +1379,10 @@
             "type": "integer"
           },
           "splitter_version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Splitter Version",
             "type": "integer"
           }
@@ -1042,6 +1544,12 @@
             "title": "Failures",
             "type": "array"
           },
+          "held_out_eligible_rows": {
+            "description": "Scoreable rows in singleton cohorts, before assignment.",
+            "minimum": 0.0,
+            "title": "Held Out Eligible Rows",
+            "type": "integer"
+          },
           "not_scoreable_rows": {
             "minimum": 0.0,
             "title": "Not Scoreable Rows",
@@ -1073,6 +1581,9 @@
             "title": "Seed",
             "type": "integer"
           },
+          "shared_turns": {
+            "$ref": "#/components/schemas/SharedTurnSummary"
+          },
           "splits": {
             "maxItems": 3,
             "minItems": 3,
@@ -1091,7 +1602,7 @@
             "type": "array"
           },
           "splitter_version": {
-            "const": 1,
+            "const": 2,
             "title": "Splitter Version",
             "type": "integer"
           },
@@ -1108,8 +1619,10 @@
           "balance_test_kinds",
           "total_rows",
           "scoreable_rows",
+          "held_out_eligible_rows",
           "not_scoreable_rows",
           "duplicates",
+          "shared_turns",
           "splits",
           "failures",
           "plan_sha256"
@@ -1312,6 +1825,40 @@
         "title": "ToolResult",
         "type": "object"
       },
+      "ValidateRemoteSource": {
+        "additionalProperties": false,
+        "properties": {
+          "format_hint": {
+            "anyOf": [
+              {
+                "const": "auto",
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "messages_jsonl",
+                  "alpaca_jsonl"
+                ],
+                "type": "string"
+              }
+            ],
+            "default": "auto",
+            "title": "Format Hint"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnMapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ValidateRemoteSource",
+        "type": "object"
+      },
       "ValidationIssue": {
         "additionalProperties": false,
         "properties": {
@@ -1512,6 +2059,478 @@
           }
         },
         "summary": "Start Import",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/hugging-face": {
+      "post": {
+        "operationId": "prepareHuggingFaceImport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "file": "#/components/schemas/HuggingFaceFileRequest",
+                    "sample": "#/components/schemas/HuggingFaceSampleRequest"
+                  },
+                  "propertyName": "mode"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HuggingFaceSampleRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/HuggingFaceFileRequest"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparedRemoteSource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Prepare Hugging Face Import",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/hugging-face/info": {
+      "post": {
+        "operationId": "getHuggingFaceDataset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HuggingFaceDatasetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HuggingFaceDataset"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Hugging Face Info",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/inspect": {
+      "post": {
+        "description": "Inspect a local upload for column mapping without staging or publishing it.",
+        "operationId": "inspectDatasetFile",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_inspectDatasetFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceInspection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Inspect File",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/kaggle": {
+      "post": {
+        "operationId": "prepareKaggleDatasetSource",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KaggleSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparedRemoteSource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Prepare Kaggle Import",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/remote/{source_id}/validate": {
+      "post": {
+        "operationId": "validateRemoteDatasetSource",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateRemoteSource"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPending"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Validate Remote Source",
         "tags": [
           "datasets"
         ]
@@ -2358,6 +3377,110 @@
           }
         },
         "summary": "Preview Split",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/{dataset_id}/versions/{version_id}/splits/saved/{plan_sha256}": {
+      "get": {
+        "description": "Find the original saved group after a lost response, without writing a new one.",
+        "operationId": "recoverDatasetSplits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Plan Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitPublication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Recover Split",
         "tags": [
           "datasets"
         ]

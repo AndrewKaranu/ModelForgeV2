@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
+from pydantic import Field, NonNegativeInt, PositiveInt, ValidationInfo, field_validator, model_validator
 
 from .dataset_contracts import ArtifactRef, AssistantMessage, Message, NonBlank, Sha256Digest, ToolDefinition, _Contract
 from .training_contracts import (
@@ -64,6 +64,7 @@ class EvalProtocol(_Contract):
     batch_size: Literal[1] = 1
     scorer_version: ScorerVersion = 1
     runtime_id: NonBlank
+    tool_format: Literal["qwen_json"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def fingerprint(self) -> str:
         return _canonical_sha256(self.model_dump(mode="json"))
@@ -131,7 +132,7 @@ class ResolvedEvalConfig(_Contract):
             chat_template_kwargs=self.recipe.chat_template_kwargs, quantization=self.quantization,
             precision=precision, max_seq_length=self.recipe.max_seq_length_limit,
             max_new_tokens=self.request.max_new_tokens, scorer_version=self.scorer_version,
-            runtime_id=self.recipe.runtime_id,
+            runtime_id=self.recipe.runtime_id, tool_format=self.recipe.tool_format,
         )
 
 
@@ -278,8 +279,16 @@ class EvalReport(_Contract):
     runtime: RuntimeFingerprint
     results: Annotated[tuple[EvalCaseResult, ...], Field(min_length=1)]
     metrics: EvalMetrics
-    # Base targets have no training data to check. An adapter report must include the count.
+    # Only committed historical adapters can have an unknown count.
     overlap: NonNegativeInt | None
+
+    @field_validator("overlap")
+    @classmethod
+    def require_new_overlap(cls, value: int | None, info: ValidationInfo) -> int | None:
+        if (value is None and isinstance(info.data.get("model"), EvalAdapterModel)
+                and info.context != "committed_artifact"):
+            raise ValueError("A new adapter report needs an overlap count")
+        return value
 
     @model_validator(mode="after")
     def check_report(self) -> Self:
@@ -309,7 +318,7 @@ class EvalReport(_Contract):
                 != _canonical_sha256(dict(self.protocol.chat_template_kwargs))
             ):
                 raise ValueError("The protocol must match the adapter's saved inference settings")
-            if self.overlap is None or self.overlap > len(self.results):
+            if self.overlap is not None and self.overlap > len(self.results):
                 raise ValueError("An adapter report needs an overlap count bounded by the suite size")
         else:
             target = self.request.target
@@ -332,18 +341,27 @@ class EvalCountDelta(_Contract):
     base: EvalCounts
     tuned: EvalCounts
     delta_correct: int
+    paired_total: NonNegativeInt
+    paired_base_correct: NonNegativeInt
+    paired_tuned_correct: NonNegativeInt
+    paired_delta_correct: int
 
 
 class EvalRowChange(_Contract):
     row_id: NonBlank
     kind: CaseKind
-    change: Literal["fixed", "regressed", "still_correct", "still_wrong"]
+    change: Literal["fixed", "regressed", "still_correct", "still_wrong", "not_paired"]
 
 
 class ComparableEval(_Contract):
     comparable: Literal[True] = True
     counts: tuple[EvalCountDelta, ...]
     rows: tuple[EvalRowChange, ...]
+    tuned_overlap: NonNegativeInt | None = Field(
+        default=None,
+        description="Exact suite turns matching training or validation, as recorded in the adapter report. "
+                    "Null means unknown. Not a guarantee against other contamination, and does not change the scores.",
+    )
 
 
 class IncomparableEval(_Contract):

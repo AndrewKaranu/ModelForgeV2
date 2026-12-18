@@ -9,7 +9,8 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from _thread import LockType
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from .eval_jobs import EvalConfigError, evaluation_spec, resolve_eval, score_eva
 from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import LocalAttemptHost, input_files
+from .local_recipes import load_recipe_catalog
 from .run_contracts import JobRun, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
 from .ssh_attempt_observer import SshAttemptObserver
 from .sft_preflight import check_row_support
@@ -105,9 +107,10 @@ class TrainingSetup:
     command: Sequence[str]
     recipes: Mapping[str, ModelRecipe]
     evaluation_command: Sequence[str] | None = None
+    runtime_dir: Path | None = None
 
 
-def load_training_setup(runtime_dir: Path) -> TrainingSetup:
+def load_training_setup(runtime_dir: Path, *, data_dir: Path | None = None) -> TrainingSetup:
     """Use an installed training runtime. Raises RuntimeError if it isn't complete."""
     # Pin the release directory once so a later activation cannot hot-swap this controller.
     # Resolve the directory, not the Python link, which would lose the runtime's packages.
@@ -117,15 +120,11 @@ def load_training_setup(runtime_dir: Path) -> TrainingSetup:
         raise RuntimeError(f"{runtime_dir} isn't a ModelForge training runtime. Check MODELFORGE_SFT_RUNTIME.")
     if not python.is_file():
         raise RuntimeError(f"The training runtime isn't installed. In {runtime_dir}, run `uv sync --locked`.")
-    recipes: dict[str, ModelRecipe] = {}
-    for path in sorted((runtime_dir / "recipes").glob("*.json")):
-        try:
-            recipe = ModelRecipe.model_validate_json(path.read_bytes())
-        except ValidationError:
-            raise RuntimeError(f"The training recipe {path.name} can't be read.") from None
-        if recipe.recipe_id in recipes:
-            raise RuntimeError(f"More than one training recipe is named {recipe.recipe_id}.")
-        recipes[recipe.recipe_id] = recipe
+    recipes, warnings = load_recipe_catalog(runtime_dir, data_dir)
+    for warning in warnings:
+        if warning.startswith("More than one"):
+            raise RuntimeError(warning)
+        _LOGGER.warning("%s", warning)
     if not recipes:
         raise RuntimeError(f"{runtime_dir} doesn't have any training recipes.")
     # Start this Python directly, because `uv run` could change the runtime. -P keeps Python from
@@ -134,7 +133,7 @@ def load_training_setup(runtime_dir: Path) -> TrainingSetup:
     command = (str(python), str(python), "-P")
     return TrainingSetup(
         command=(*command, str(stage)), recipes=recipes,
-        evaluation_command=(*command, str(evaluation)) if evaluation.is_file() else None,
+        evaluation_command=(*command, str(evaluation)) if evaluation.is_file() else None, runtime_dir=runtime_dir,
     )
 
 
@@ -150,6 +149,7 @@ class SftCoordinator:
         recipes: Mapping[str, ModelRecipe] | None = None,
         *, observers: Mapping[str, SshAttemptObserver] | None = None,
         hosts: Mapping[str, AttemptHost] | None = None,
+        local_claim_gate: LockType | None = None,
     ):
         """Inject remote observers by attempt ID and pinned hosts by worker ID.
 
@@ -158,6 +158,7 @@ class SftCoordinator:
         """
         self.ledger, self.datasets, self.host = ledger, datasets, host
         self._observers = dict(observers or {})
+        self._local_claim_gate = local_claim_gate
         self.hosts = dict(hosts or {})
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
@@ -173,6 +174,7 @@ class SftCoordinator:
         self._refused: set[str] = set()
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
+        self.recipe_catalog: Callable[[], tuple[dict[str, ModelRecipe], tuple[str, ...]]] | None = None
         self._wake = asyncio.Event()
         self._stopping = False
         self._launches: dict[str, int] = {}
@@ -192,12 +194,21 @@ class SftCoordinator:
 
     def options(self) -> TrainingOptions:
         """The recipes a new run can use. None are listed when training can't start."""
-        usable = [self.recipes[key] for key in sorted(self.recipes) if self._usable(self.recipes[key])] if self.available else []
-        return TrainingOptions(available=bool(usable), recipes=tuple(usable))
+        recipes, warnings = self._recipe_catalog()
+        usable = [recipes[key] for key in sorted(recipes) if self._usable(recipes[key])] if self.available else []
+        return TrainingOptions(
+            available=bool(usable), recipes=tuple(usable), recipe_warnings=warnings,
+            local_recipe_intake_available=self.recipe_catalog is not None,
+        )
+
+    def _recipe_catalog(self) -> tuple[Mapping[str, ModelRecipe], tuple[str, ...]]:
+        return self.recipe_catalog() if self.recipe_catalog is not None else (self.recipes, ())
 
     @staticmethod
     def _usable(recipe: ModelRecipe) -> bool:
         """Whether submission accepts this recipe at all. It uses the same check as `submit`."""
+        if recipe.recipe_id.startswith("local-hf-") and recipe.status != "verified":
+            return False
         try:
             template_arguments(recipe)
         except RecipeRefusedError:
@@ -220,7 +231,14 @@ class SftCoordinator:
     def resolve_training(self, request: SftJobRequest) -> ResolvedSftConfig:
         """Check a new training request against this controller's recipes and saved datasets."""
         self._check_available()
-        config = resolve_sft_request(request.sft, self.recipes)
+        recipes, _ = self._recipe_catalog()
+        selected = recipes.get(request.sft.recipe.recipe_id)
+        if selected is not None and selected.recipe_id.startswith("local-hf-") and selected.status != "verified":
+            raise SftConfigError([ConfigIssue(
+                code="invalid_value", field_path=("recipe",),
+                message="Run this local recipe’s smoke test before training with it.",
+            )])
+        config = resolve_sft_request(request.sft, recipes)
         try:
             template_arguments(config.recipe)
         except RecipeRefusedError as error:
@@ -245,7 +263,8 @@ class SftCoordinator:
         if not self.evaluation_available:
             raise JobError("training_unavailable", "Evaluation isn't available on this controller yet.")
         try:
-            return resolve_eval(request, self.recipes, self.ledger, self.datasets)
+            recipes, _ = self._recipe_catalog()
+            return resolve_eval(request, recipes, self.ledger, self.datasets)
         except FileNotFoundError:
             issue = ConfigIssue(
                 code="invalid_value", field_path=("suite",), message="A pinned evaluation input is missing.",
@@ -324,9 +343,16 @@ class SftCoordinator:
         self._clean_finished()
         # A configured evaluation command can evaluate a saved adapter even when its old
         # recipe is no longer advertised by the controller.
-        return (self.available or self.evaluation_available) and self.ledger.claim_training(
-            include_eval=self.evaluation_available, include_sft=self.available,
-        )
+        gate = self._local_claim_gate
+        if gate is not None and not gate.acquire(blocking=False):
+            return False
+        try:
+            return (self.available or self.evaluation_available) and self.ledger.claim_training(
+                include_eval=self.evaluation_available, include_sft=self.available,
+            )
+        finally:
+            if gate is not None:
+                gate.release()
 
     def claim_assigned(self, run_id: str, attempt_id: str, worker_id: str) -> TrainingAttempt:
         """Claim one exact queued attempt for a configured target, saving the target with the claim.
@@ -561,11 +587,26 @@ class SftCoordinator:
         except ArtifactIntegrityError:
             raise _InputError(_DATASET_DAMAGED) from None
 
+    def _require_current_local_evidence(self, recipe: ModelRecipe) -> None:
+        if not recipe.recipe_id.startswith("local-hf-"):
+            return
+        catalog, _ = self._recipe_catalog()
+        current = catalog.get(recipe.recipe_id)
+        identity = {"display_name"}
+        if (current is None or current.status != "verified" or current.local_worker_sha256 is None
+                or current.model_dump(exclude=identity) != recipe.model_dump(exclude=identity)):
+            raise _InputError(RunError(
+                code="config_invalid", retryable=False,
+                message="The local recipe's smoke-test evidence changed. Verify it and submit a new run.",
+            ))
+
     def _spec(self, attempt: TrainingAttempt) -> AttemptSpec | EvalAttemptSpec:
         """Build exactly what this attempt must do from the database and artifact store."""
         try:
             if attempt.kind == "eval":
-                return evaluation_spec(self.ledger, self.datasets, attempt)
+                spec = evaluation_spec(self.ledger, self.datasets, attempt)
+                self._require_current_local_evidence(spec.config.recipe)
+                return spec
             config = self.ledger.training_config(attempt)
         except FileNotFoundError:
             raise _InputError(_DATASET_UNAVAILABLE) from None
@@ -577,6 +618,7 @@ class SftCoordinator:
             raise _InputError(RunError(code="config_invalid", message=str(problem), retryable=False)) from None
         # A saved config doesn't go through the current recipes, so check it here too.
         template_arguments(config.recipe)
+        self._require_current_local_evidence(config.recipe)
         start = self.ledger.start_checkpoint(attempt)
         files = {}
         for split, dataset in _datasets(config):

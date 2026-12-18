@@ -18,6 +18,7 @@ from modelforge.dataset_contracts import ArtifactRef, ConversationRow, DatasetMa
 from modelforge.dataset_jsonl import ParsedDataset, validate_jsonl
 from modelforge.eval_scoring import case_from_row, compare_reports, count_overlap, score_case, validate_report_suite
 from modelforge.evaluation_contracts import (
+    ComparableEval,
     EvalAdapterModel,
     EvalBaseModel,
     EvalComparison,
@@ -435,6 +436,48 @@ class ReportTests(TestCase):
             EvalReport.model_validate({**dict(tuned), "model": tuned.model.model_copy(update={
                 "recipe": RECIPE.ref.model_copy(update={"recipe_version": 999}),
             })})
+
+
+    def test_comparison_reports_exact_overlap_without_changing_historical_metrics(self):
+        base, adapter = self.report(), self.report(adapter=True)
+        recorded = adapter.model_copy(update={"overlap": 2})
+        restored = EvalReport.model_validate_json(recorded.model_dump_json())
+        clean_result = compare_reports(base, adapter)
+        historical_result = compare_reports(base, restored)
+        self.assertIsInstance(historical_result, ComparableEval)
+        self.assertEqual(clean_result.tuned_overlap, 0)
+        self.assertEqual(historical_result.tuned_overlap, 2)
+        self.assertEqual(historical_result.counts, clean_result.counts)
+        self.assertEqual(historical_result.rows, clean_result.rows)
+        self.assertEqual(restored.metrics, adapter.metrics)
+        old_response = historical_result.model_dump(mode="json", exclude={"tuned_overlap"})
+        self.assertIsNone(ComparableEval.model_validate_json(json.dumps(old_response)).tuned_overlap)
+
+    def test_failed_outputs_are_not_paired_or_counted_as_changes(self):
+        def fail(report, adapter, indices):
+            results = tuple(
+                score(self.cases[i], "", finish="error", error_code="generation_failed", output_tokens=0)
+                if i in indices else result
+                for i, result in enumerate(report.results)
+            )
+            return self.report(adapter=adapter, results=results)
+
+        base = fail(self.report(wrong=(3,)), False, (0, 2, 5))
+        tuned = fail(self.report(adapter=True, wrong=(4,)), True, (1, 2))
+        answer = compare_reports(base, tuned)
+        self.assertTrue(answer.comparable)
+        self.assertEqual([row.change for row in answer.rows[:6]],
+                         ["not_paired", "not_paired", "not_paired", "fixed", "regressed", "not_paired"])
+        overall = answer.counts[0]
+        self.assertEqual((overall.base.failed, overall.tuned.failed, overall.delta_correct), (3, 2, 1))
+        self.assertEqual((overall.paired_total, overall.paired_base_correct, overall.paired_tuned_correct,
+                          overall.paired_delta_correct), (28, 27, 27, 0))
+        self.assertEqual(sum(count.paired_total for count in answer.counts[1:]), 28)
+        self.assertEqual(TypeAdapter(EvalComparison).validate_json(answer.model_dump_json()), answer)
+        no_pairs = compare_reports(fail(self.report(), False, range(32)), self.report(adapter=True))
+        self.assertTrue(no_pairs.comparable)
+        self.assertTrue(all(row.change == "not_paired" for row in no_pairs.rows))
+        self.assertEqual((no_pairs.counts[0].paired_total, no_pairs.counts[0].paired_delta_correct), (0, 0))
 
 
 class FixtureAndEventTests(TestCase):

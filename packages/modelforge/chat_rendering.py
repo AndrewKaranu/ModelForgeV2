@@ -8,7 +8,7 @@ they are not chained or repeated.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
@@ -128,6 +128,7 @@ def _includes(rendered: str, text: str) -> bool:
 
 def _check_content(
     tokenizer: Any, recipe: ModelRecipe, row: ConversationRow, full: str, spans: dict[int, tuple[int, int]],
+    *, final_reply_only: bool = False,
 ) -> None:
     """Catch text, tool calls, or tools that the template silently leaves out.
 
@@ -146,6 +147,8 @@ def _check_content(
 
     for index, message in enumerate(row.messages):
         is_assistant = isinstance(message, AssistantMessage)
+        if final_reply_only and is_assistant and index not in spans:
+            continue  # Earlier replies are checked separately in the actual inference prompt.
         # Compare an assistant message without later ones, which may depend on its calls.
         start, end = spans.get(index, (0, len(full)))
         following = () if is_assistant else row.messages[index + 1:]
@@ -170,6 +173,49 @@ def _check_content(
         others = row.tools[:number] + row.tools[number + 1:]
         if not _includes(full, tool.name) or unchanged(full, row.messages, others):
             raise RenderError("content_not_rendered", "The chat template leaves out a tool definition.")
+
+
+def _check_assistant_history(
+    tokenizer: Any, recipe: ModelRecipe, history: Sequence[Message], tools: Sequence[ToolDefinition], prompt: str,
+) -> None:
+    """Require earlier assistant meaning in this inference context, not its original formatting."""
+    # A matching string elsewhere (e.g. tool definition or result) is not proof the earlier turn survived.
+    marker = "modelforge_history_probe"
+    while marker in prompt:
+        marker += "_"
+
+    for index, message in enumerate(history):
+        if not isinstance(message, AssistantMessage):
+            continue
+
+        def changed_prompt(**fields: Any) -> str:
+            changed = (*history[:index], message.model_copy(update=fields), *history[index + 1:])
+            try:
+                return render_chat(tokenizer, recipe, changed, tools, add_generation_prompt=True)
+            except RenderError:
+                return ""  # Failure is not evidence that historical content is preserved.
+
+        text = (message.content or "").strip()
+        if text and (not _includes(prompt, text) or marker not in changed_prompt(content=marker)):
+            raise RenderError(
+                "content_not_rendered", f"The inference prompt leaves out text from earlier message {index + 1}.",
+            )
+        for number, call in enumerate(message.tool_calls):
+            calls = message.tool_calls
+            # Keep call IDs and position so linked results and ordinary renderer semantics are preserved.
+            changed_name = call.model_copy(update={"name": marker})
+            names = changed_prompt(tool_calls=(*calls[:number], changed_name, *calls[number + 1:]))
+            # Change existing fields, rather than adding one: a template that drops a real
+            # argument but renders unknown keys must not appear faithful.
+            probes = {key: f"{marker}{offset}_end" for offset, key in enumerate(call.arguments)}
+            args = ""
+            if probes:
+                changed_args = call.model_copy(update={"arguments": probes})
+                args = changed_prompt(tool_calls=(*calls[:number], changed_args, *calls[number + 1:]))
+            if not _includes(prompt, call.name) or marker not in names or any(tag not in args for tag in probes.values()):
+                raise RenderError(
+                    "content_not_rendered", f"The inference prompt leaves out a tool call from earlier message {index + 1}.",
+                )
 
 
 def _tokenize(tokenizer: Any, text: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -223,3 +269,54 @@ def encode_row(tokenizer: Any, recipe: ModelRecipe, row: ConversationRow) -> Enc
         for position in supervised:
             labels[position] = input_ids[position]
     return EncodedRow(row_id=row.row_id, input_ids=input_ids, labels=tuple(labels))
+
+
+def encode_reply_rows(tokenizer: Any, recipe: ModelRecipe, row: ConversationRow) -> tuple[EncodedRow, ...]:
+    """Render each reply against exactly the prompt used when serving that reply."""
+    examples = []
+    for index, message in enumerate(row.messages):
+        if not isinstance(message, AssistantMessage):
+            continue
+        prefix = render_chat(tokenizer, recipe, row.messages[:index], row.tools, add_generation_prompt=True)
+        turn = row.model_copy(update={"messages": row.messages[:index + 1]})
+        full = render_chat(tokenizer, recipe, turn.messages, row.tools)
+        if not prefix or not full.startswith(prefix) or full == prefix:
+            raise RenderError("prefix_unstable", f"Message {index + 1} doesn't follow its inference prompt.")
+        start, end = len(prefix), len(full)
+        _check_content(tokenizer, recipe, turn, full, {index: (start, end)}, final_reply_only=True)
+        _check_assistant_history(tokenizer, recipe, turn.messages[:-1], turn.tools, prefix)
+        try:
+            encoded = tokenizer(full, add_special_tokens=False, return_offsets_mapping=True)
+            ids = tuple(encoded["input_ids"])
+            offsets = tuple(encoded["offset_mapping"])
+            prompt_ids = tuple(tokenizer(prefix, add_special_tokens=False, return_offsets_mapping=True)["input_ids"])
+            boundary = len(prompt_ids)
+            if not 0 < boundary < len(ids) or ids[:boundary] != prompt_ids or len(offsets) != len(ids):
+                raise ValueError("Prompt tokens must be an exact, nonempty prefix")
+            if any(not 0 <= lower < upper <= (start if n < boundary else end) or (
+                n >= boundary and lower < start
+            ) for n, (lower, upper) in enumerate(offsets)):
+                raise ValueError("A token straddles the reply boundary or has no source text")
+        except Exception:
+            raise RenderError("span_mismatch", f"Message {index + 1} can't be separated at a token boundary.") from None
+        if _decode(tokenizer, list(ids[boundary:])) != full[start:]:
+            raise RenderError("span_mismatch", f"Message {index + 1} doesn't decode to its rendered reply.")
+        examples.append(EncodedRow(row_id=row.row_id, input_ids=ids, labels=(IGNORED_LABEL,) * boundary + ids[boundary:]))
+    return tuple(examples)
+
+
+def encode_conversation(
+    tokenizer: Any, recipe: ModelRecipe, row: ConversationRow,
+    fast: Callable[[Any, ModelRecipe, ConversationRow], EncodedRow],
+    *, allow_split: bool = True,
+) -> tuple[EncodedRow, ...]:
+    """Prefer the cheaper full-row mask; never move a fallback example to a different split."""
+    try:
+        return (fast(tokenizer, recipe, row),)
+    except RenderError as error:
+        if (
+            not allow_split or error.reason not in ("prefix_unstable", "span_mismatch")
+            or sum(isinstance(message, AssistantMessage) for message in row.messages) < 2
+        ):
+            raise
+    return encode_reply_rows(tokenizer, recipe, row)

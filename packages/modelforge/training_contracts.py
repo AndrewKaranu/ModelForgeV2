@@ -280,6 +280,8 @@ class ModelRecipe(_Contract):
     max_seq_length_limit: PositiveInt
     runtime_id: NonBlank
     defaults: SftSettings
+    local_worker_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_format: Literal["qwen_json"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def ref(self) -> RecipeRef:
@@ -287,6 +289,12 @@ class ModelRecipe(_Contract):
 
     @model_validator(mode="after")
     def check_defaults_fit(self) -> Self:
+        if self.local_worker_sha256 is not None and (
+            not self.recipe_id.startswith("local-hf-") or self.status != "verified"
+        ):
+            raise ValueError("Only a verified local recipe can pin a worker")
+        if self.recipe_id.startswith("local-hf-") and self.status == "verified" and self.local_worker_sha256 is None:
+            raise ValueError("A verified local recipe needs a worker pin")
         if len(set(self.allowed_quantization)) != len(self.allowed_quantization):
             raise ValueError("Allowed quantization values must be unique")
         if self.defaults.quantization not in self.allowed_quantization:
