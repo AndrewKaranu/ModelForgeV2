@@ -304,6 +304,7 @@ class LocalDatasetImportTests(TestCase):
             db.execute("DROP TABLE dataset_publish_receipts")
             db.execute("DROP TABLE dataset_publish_attempts")
             db.execute("DROP TABLE dataset_imports")
+            db.execute("DROP TABLE dataset_remote_sources")
             db.execute("PRAGMA user_version = 0")
 
         with TestClient(self.make_app()) as upgraded:
@@ -311,5 +312,5 @@ class LocalDatasetImportTests(TestCase):
             self.assertEqual(upgraded.get(path).json(), manifest)
             self.assert_stored_ref(upgraded, manifest)
             with upgraded.app.state.dataset_imports.store.connection() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
                 self.assertEqual(db.execute("SELECT count(*) FROM dataset_imports").fetchone(), (0,))
