@@ -943,33 +943,91 @@ test('a click never confirms something different from what the panel said when i
 });
 
 test('closing the panel during a cancel doesn’t lose the keyboard’s place', { timeout: 60000 }, async t => {
-  const { api, open, errors } = await start(t);
-  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
-  const page = await open(`#/runs/${runId}`, { width: 375, height: 800 });
+  const { origin, open, errors } = await start(t);
+  const page = await open('', { width: 375, height: 800 });
+  // The real-controller test above covers cancellation. Control the response order here so a
+  // fast CPU run can't finish on its own while this test checks focus and a live Activity update.
+  const run = { ...fixture.runs.runs.find(run => run.run_id === 'run_cpu_active') };
+  const { run_id, attempt_id, created_at } = run;
+  const attempt = { run_id, attempt_id, created_at, number: 1, launched_at: null, released_at: null,
+    start_checkpoint_id: null, worker: null, runtime: null, resolved_config: null };
+  const events = [];
+  const append = payload => {
+    events.push({ schema_version: 1, run_id, attempt_id, sequence: events.length + 1, at: run.updated_at, payload });
+    run.last_sequence = events.length;
+  };
+  append({ type: 'state_changed', from_state: null, to_state: 'queued', error: null });
+  append({ type: 'state_changed', from_state: 'queued', to_state: 'validating', error: null });
+  append({ type: 'state_changed', from_state: 'validating', to_state: 'running', error: null });
+  const expectedEvent = events.at(-1);
   const held = Promise.withResolvers();
-  await page.route('**/cancel', async route => {
-    await held.promise;
-    await route.continue();
+  const posts = [];
+  await page.route(url => url.pathname === `/api/runs/${run_id}` || url.pathname.startsWith(`/api/runs/${run_id}/`), async route => {
+    const url = new URL(route.request().url());
+    switch (url.pathname.split('/')[4]) {
+      case undefined: return route.fulfill({ json: run });
+      case 'attempts': return route.fulfill({ json: { attempts: [attempt], next_offset: null } });
+      case 'checkpoints': return route.fulfill({ json: { checkpoints: [], next_offset: null } });
+      case 'events': {
+        const after = Number(url.searchParams.get('after'));
+        return route.fulfill({ json: { events: events.slice(after), next_after: run.last_sequence, has_more: false } });
+      }
+      case 'cancel': {
+        posts.push(route.request().postDataJSON());
+        await held.promise;
+        const error = { code: 'cancelled_by_user', message: 'The run was cancelled.', retryable: false };
+        append({ type: 'state_changed', from_state: 'running', to_state: 'cancelled', error });
+        Object.assign(run, { state: 'cancelled', error });
+        return route.fulfill({ json: run });
+      }
+      default: return route.fallback();
+    }
   });
-  await controlsReady(page);
-  await page.getByRole('button', { name: 'Cancel run', exact: true }).press('Enter');
-  await page.getByRole('button', { name: 'Yes, cancel run' }).press('Enter');
-  await page.getByText('Cancelling the run…').waitFor();
-  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).press('Enter');
-  const focused = () => page.evaluate(() => document.activeElement.textContent);
-  assert.equal(await focused(), 'Cancel run');
-  // Another panel can't be opened until it finishes, and page updates don't move the focus.
-  await page.keyboard.press('Enter');
-  await page.getByText(/CPU test step \d+ of 200/).first().waitFor();
-  const steps = await page.locator('.activity > li').count();
-  await until(async () => await page.locator('.activity > li').count() > steps, 'the page to update');
-  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
-  assert.equal(await focused(), 'Cancel run');
-  held.resolve();
-  await state(page).getByText('Cancelled', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Cancel run', exact: true }).waitFor({ state: 'detached' });
-  assert.equal(await focused(), 'CPU test run');
-  assert.deepEqual(errors, []);
+  await page.goto(`${origin}/#/runs/${run_id}`);
+  const controls = page.getByRole('region', { name: 'Run controls' });
+  const opener = controls.getByRole('button', { name: 'Cancel run', exact: true });
+  const panel = controls.getByRole('region', { name: 'Cancel this run?' });
+  const focused = locator => until(() => locator.evaluate(element => element === document.activeElement), 'keyboard focus');
+  try {
+    await state(page).getByText('Running', { exact: true }).waitFor();
+    await controlsReady(page);
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await focused(panel.getByRole('heading', { name: 'Cancel this run?' }));
+    await page.keyboard.press('Tab');
+    const confirm = panel.getByRole('button', { name: 'Yes, cancel run' });
+    await focused(confirm);
+    await page.keyboard.press('Enter');
+    await until(() => posts.length, 'the cancel request to be held');
+    assert.deepEqual(posts, [{ expected_attempt_id: attempt_id, expected_event: expectedEvent }]);
+    await controls.getByRole('status').getByText('Cancelling the run…', { exact: true }).waitFor();
+    assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Tab');
+    await focused(panel.getByRole('button', { name: 'Close', exact: true }));
+    await page.keyboard.press('Enter');
+    await panel.waitFor({ state: 'detached' });
+    await focused(opener);
+    // A second Enter cannot open a new panel while the request is pending. A new Activity
+    // event must actually render while it is held, without moving focus.
+    assert.equal(await opener.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Enter');
+    append({ type: 'log', stream: 'system', text: 'CPU test step 1 of 20' });
+    // Reconnecting wakes the same run watcher without depending on its polling interval.
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByRole('list', { name: 'Activity, newest first' }).getByText('CPU test step 1 of 20', { exact: true }).waitFor();
+    assert.equal(await panel.count(), 0);
+    assert(await opener.evaluate(element => element === document.activeElement));
+    assert.equal(await state(page).textContent(), 'Running');
+    held.resolve();
+    await state(page).getByText('Cancelled', { exact: true }).waitFor();
+    await opener.waitFor({ state: 'detached' });
+    await focused(page.getByRole('heading', { level: 1, name: 'CPU test run' }));
+    assert.equal(await page.getByRole('status').filter({ hasText: /^\s*Cancelled\.\s*$/u }).count(), 1);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    held.resolve();
+  }
 });
 
 test('a press only confirms what the button said and allowed when the press started', { timeout: 60000 }, async t => {

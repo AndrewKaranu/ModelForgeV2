@@ -3169,6 +3169,57 @@
         "title": "OutputPage",
         "type": "object"
       },
+      "PlaygroundReply": {
+        "additionalProperties": false,
+        "properties": {
+          "finish": {
+            "enum": [
+              "stop",
+              "length"
+            ],
+            "title": "Finish",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32768,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "finish"
+        ],
+        "title": "PlaygroundReply",
+        "type": "object"
+      },
+      "PlaygroundResult": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/PlaygroundReply"
+          },
+          "prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Prompt Sha256",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeFingerprint"
+          },
+          "tuned": {
+            "$ref": "#/components/schemas/PlaygroundReply"
+          }
+        },
+        "required": [
+          "prompt_sha256",
+          "runtime",
+          "base",
+          "tuned"
+        ],
+        "title": "PlaygroundResult",
+        "type": "object"
+      },
       "PreflightCompleted": {
         "additionalProperties": false,
         "description": "The outcome of an attempt's preflight. The stored report lists every issue.",
@@ -6263,6 +6314,67 @@
         "summary": "Add Local Recipe",
         "tags": [
           "local-recipes"
+        ]
+      }
+    },
+    "/api/playground/availability": {
+      "get": {
+        "operationId": "availability_api_playground_availability_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Availability",
+        "tags": [
+          "playground"
+        ]
+      }
+    },
+    "/api/playground/{run_id}": {
+      "post": {
+        "operationId": "compare_prompt_api_playground__run_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaygroundResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Prompt",
+        "tags": [
+          "playground"
         ]
       }
     },

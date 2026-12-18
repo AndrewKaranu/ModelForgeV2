@@ -3,7 +3,7 @@ import type { Client as DatasetClient } from '../api/generated/dataset-import/cl
 import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../api/generated/runs';
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { runPath, runsPath } from '../runs/run-ui';
-import { comparison, kindNames, loadReport } from './evaluation-data';
+import { blindReviewPath, comparison, kindNames, loadReport } from './evaluation-data';
 import { CaseInput, CaseInputStatus, CaseOutput, useSuiteRows } from './results';
 
 type ComparisonProps = { client: DatasetClient; runClient: RunClient; base: string; tuned: string };
@@ -42,6 +42,9 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
           ) : (
             <>
               <h2>Compatible evaluations</h2>
+              <p><a className="button button-secondary" href={blindReviewPath(base, tuned)}>Start blind review</a></p>
+              <p className="detail-note">Start blind review before exposing the labeled case outputs below.
+                Skip any case where you already know which model wrote an answer.</p>
               <p className="detail-note">Both evaluations used the same suite and protocol. Changes are counts of correct cases, and these scores apply to this suite.</p>
               <div className="table-scroll">
                 <table>

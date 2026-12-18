@@ -13,6 +13,7 @@ from modelforge.checkpoint_store import matches
 from modelforge.dataset_contracts import ArtifactRef, ConversationRow
 from modelforge.eval_scoring import case_from_row, supports_tool_calls
 from modelforge.evaluation_contracts import EvalCase, EvalProtocol
+from modelforge.greedy_decode import DecodeError, decode_greedy
 from modelforge.sft_preflight import check_row_support
 from modelforge.training_contracts import (
     ArtifactFile, ConfigIssue, EvalProgress, IssueRow, RowIssueReason, RunError, RuntimeFingerprint, WorkerIssue,
@@ -133,22 +134,13 @@ def _generate(model: Any, tokenizer: Any, torch: Any, protocol: EvalProtocol,
     if inputs["input_ids"].shape[1] != prompt_tokens:
         raise EvalStageError("runtime_error", "The tokenizer changed the preflight prompt length.", retryable=True)
     inputs = inputs.to("cuda")
-    with torch.no_grad():
-        result = model.generate(
-            **inputs, max_new_tokens=protocol.max_new_tokens, do_sample=False, num_beams=1,
-            temperature=None, top_p=None, pad_token_id=tokenizer.pad_token_id,
-            return_dict_in_generate=True,
-        )
-    tokens = result.sequences[0, prompt_tokens:]
-    if len(tokens) == 0:
+    try:
+        reply = decode_greedy(model, tokenizer, torch, inputs, protocol.max_new_tokens)
+    except DecodeError as error:
+        raise EvalStageError("runtime_error", str(error), retryable=True) from None
+    if reply.finish == "error":
         return EvalRawCase(**data, output="", output_tokens=0, finish="error", error_code="generation_failed")
-    if len(tokens) > protocol.max_new_tokens:
-        raise EvalStageError("runtime_error", "Generation exceeded the pinned token limit.", retryable=True)
-    eos = model.generation_config.eos_token_id
-    stop_ids = (eos,) if isinstance(eos, int) else eos or ()
-    finish = "length" if len(tokens) == protocol.max_new_tokens and int(tokens[-1]) not in stop_ids else "stop"
-    output = tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-    return EvalRawCase(**data, output=output, output_tokens=len(tokens), finish=finish)
+    return EvalRawCase(**data, output=reply.text, output_tokens=reply.tokens, finish=reply.finish)
 
 
 def evaluate(folder: Path, spec: EvalAttemptSpec, channel: StageChannel) -> None:

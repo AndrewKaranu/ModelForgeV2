@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import time
+from _thread import LockType
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -148,6 +149,7 @@ class SftCoordinator:
         recipes: Mapping[str, ModelRecipe] | None = None,
         *, observers: Mapping[str, SshAttemptObserver] | None = None,
         hosts: Mapping[str, AttemptHost] | None = None,
+        local_claim_gate: LockType | None = None,
     ):
         """Inject remote observers by attempt ID and pinned hosts by worker ID.
 
@@ -156,6 +158,7 @@ class SftCoordinator:
         """
         self.ledger, self.datasets, self.host = ledger, datasets, host
         self._observers = dict(observers or {})
+        self._local_claim_gate = local_claim_gate
         self.hosts = dict(hosts or {})
         launch_worker_ids = {LocalAttemptHost.worker_id, host.worker_id if host is not None else None}
         if any(observer.worker_id in launch_worker_ids for observer in self._observers.values()):
@@ -340,9 +343,16 @@ class SftCoordinator:
         self._clean_finished()
         # A configured evaluation command can evaluate a saved adapter even when its old
         # recipe is no longer advertised by the controller.
-        return (self.available or self.evaluation_available) and self.ledger.claim_training(
-            include_eval=self.evaluation_available, include_sft=self.available,
-        )
+        gate = self._local_claim_gate
+        if gate is not None and not gate.acquire(blocking=False):
+            return False
+        try:
+            return (self.available or self.evaluation_available) and self.ledger.claim_training(
+                include_eval=self.evaluation_available, include_sft=self.available,
+            )
+        finally:
+            if gate is not None:
+                gate.release()
 
     def claim_assigned(self, run_id: str, attempt_id: str, worker_id: str) -> TrainingAttempt:
         """Claim one exact queued attempt for a configured target, saving the target with the claim.
