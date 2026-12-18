@@ -93,6 +93,12 @@ class NormalEntry(TestCase):
         root = self.data / "runtime-apply"
         expected = root / "runtimes" / RELEASE_NAME
         self.assertEqual(read_runtime_config(self.config, self.data).active_runtime().path, expected)
+        activation_dir = root / "activation"
+        (activation_dir / ".half-a-record.json.tmp").write_text("ignored")
+        (activation_dir / "notes.json").write_text("ignored")
+        (activation_dir / ("9" * 32 + ".json")).symlink_to("notes.json")
+        with patch("modelforge.runtime_apply_config._MAX_ACTIVATIONS", 1):
+            self.assertEqual(read_runtime_config(self.config, self.data).active_runtime().path, expected)
         receipt = root / "releases" / RELEASE_NAME / "sft_stage.py"
         receipt.write_bytes(b"damaged")
         with self.assertRaisesRegex(RuntimeConfigError, "could not be verified"):
