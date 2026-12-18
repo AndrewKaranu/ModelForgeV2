@@ -57,7 +57,7 @@ from modelforge.unsloth_loading import (
     load_tokenizer,
     pin_adapter_base,
 )
-from modelforge.worker_preflight import check_host, check_runtime
+from modelforge.worker_preflight import check_host, check_runtime, stage_runtime_dir
 from modelforge.worker_protocol import (
     CHECKPOINTS,
     CONFIG,
@@ -80,7 +80,7 @@ from modelforge.worker_protocol import (
 )
 
 
-RUNTIME_DIR = Path(__file__).resolve().parent
+RUNTIME_DIR = stage_runtime_dir(__file__)
 # Trainer's own output. It's in the outbox, so it's deleted when the attempt is released.
 TRAINER_OUTPUT = f"{OUTBOX}/trainer"
 TRAINER_STATE = "trainer_state.json"

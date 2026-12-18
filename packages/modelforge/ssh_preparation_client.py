@@ -26,7 +26,7 @@ class SshPreparationClient:
         self._config = config
         self._transport = transport
         # Reuse the strict host-key pin, key, and forced-command argv unchanged.
-        self._argv = SshWorkerTransport(config)._argv()
+        self._worker = SshWorkerTransport(config)
 
     def put_spec(self, *, attempt_id: str, fence: str, spec: bytes) -> None:
         """Send the exact attempt spec bytes."""
@@ -57,5 +57,5 @@ class SshPreparationClient:
     def _send(self, request: PreparationRequest, payload: bytes) -> None:
         # Every bound is checked while building the frame, before the transport is called.
         packet = request.encode() + payload
-        response = self._transport(list(self._argv), packet, self._config.timeout)
+        response = self._transport(self._worker._argv(), packet, self._config.timeout)
         request.validate_response(response)
