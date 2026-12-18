@@ -70,7 +70,7 @@ def _config(folder: Path, *, base: bool) -> dict:
     return config
 
 
-def _inspect_shard(handle: BinaryIO, *, base: bool) -> tuple[set[str], int]:
+def _inspect_shard(handle: BinaryIO, *, base: bool, expected_dtype: str | None) -> tuple[set[str], int]:
     prefix = handle.read(8)
     if len(prefix) != 8:
         raise InvalidWeights("A Safetensors header is truncated.")
@@ -90,6 +90,8 @@ def _inspect_shard(handle: BinaryIO, *, base: bool) -> tuple[set[str], int]:
         if not name or _WRAPPER.search(name) or not isinstance(dtype, str) or dtype not in _FP_BYTES or (not base and dtype == "F32"):
             error = UnsupportedBase if base else InvalidWeights
             raise error("The checkpoint contains quantized, wrapped, or non-16-bit model tensors.")
+        if expected_dtype is not None and dtype != expected_dtype:
+            raise InvalidWeights("An exported weight does not use the training run's recorded precision.")
         if (not isinstance(shape, list) or len(shape) > 16
                 or any(type(n) is not int or not 0 < n <= 2**40 for n in shape)
                 or not isinstance(extent, list) or len(extent) != 2
@@ -111,7 +113,7 @@ def _inspect_shard(handle: BinaryIO, *, base: bool) -> tuple[set[str], int]:
     return set(entries), dense_bytes
 
 
-def inspect_weights(folder: Path, *, base: bool = False) -> int:
+def inspect_weights(folder: Path, *, base: bool = False, expected_dtype: str | None = None) -> int:
     """Validate a complete dense checkpoint, returning its decoded 16-bit weight size.
 
     HF cache snapshots store symlinks to local blobs. This is allowed only for the
@@ -126,7 +128,7 @@ def inspect_weights(folder: Path, *, base: bool = False) -> int:
     actual, dense_bytes = {}, 0
     for path in shards:
         with open_regular(path, follow_symlinks=base) as handle:
-            keys, size = _inspect_shard(handle, base=base)
+            keys, size = _inspect_shard(handle, base=base, expected_dtype=expected_dtype)
         if actual.keys() & keys:
             raise InvalidWeights("A model tensor is present in multiple shards.")
         actual.update(dict.fromkeys(keys, path.name))

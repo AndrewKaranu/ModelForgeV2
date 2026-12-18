@@ -219,6 +219,11 @@ class DenseWeightsTests(TestCase):
         self.shard.write_bytes(valid)
         self.assertEqual(inspect_weights(self.folder), 2)
 
+    def test_exported_weights_must_use_the_recorded_storage_dtype(self):
+        self.assertEqual(inspect_weights(self.folder, expected_dtype="F16"), 2)
+        with self.assertRaisesRegex(InvalidWeights, "recorded precision"):
+            inspect_weights(self.folder, expected_dtype="BF16")
+
     def test_sharded_model_requires_complete_exact_map(self):
         names = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
         self.shard.rename(self.folder / names[0])

@@ -22,6 +22,10 @@ LOCAL_MODEL_FILES = (
 )
 _WEIGHTS = "model.safetensors"
 _WEIGHTS_INDEX = "model.safetensors.index.json"
+_HUB_ACCESS_HELP = (
+    "Check the repository ID and your access. For a gated or private model, accept its terms if required, "
+    "sign in with hf auth login using an account with read access, then retry with --use-hf-token."
+)
 
 
 class BaseModelUnavailableError(RuntimeError):
@@ -32,11 +36,30 @@ class BaseModelUnavailableError(RuntimeError):
         self.error = RunError(code="base_model_unavailable", message=message, retryable=True)
 
 
+def _hub_access_denied(error: BaseException) -> bool:
+    """Classify a Hub refusal without reading or displaying its message, URL, or headers."""
+    try:
+        from huggingface_hub.errors import GatedRepoError, HfHubHTTPError
+    except ImportError:
+        return False
+    # A snapshot cache miss may wrap the original provider refusal.
+    for _ in range(4):
+        if isinstance(error, GatedRepoError) or (
+            isinstance(error, HfHubHTTPError) and getattr(error.response, "status_code", None) in (401, 403)
+        ):
+            return True
+        if error.__cause__ is None:
+            break
+        error = error.__cause__
+    return False
+
+
 def _hub_snapshot(**arguments) -> str:
     from huggingface_hub import constants, snapshot_download
 
     if constants.HF_HUB_OFFLINE:
         arguments["local_files_only"] = True
+        arguments["token"] = False
     return snapshot_download(**arguments)
 
 
@@ -85,15 +108,22 @@ def _snapshot(
         )
         # Follow links, so a link to another revision's folder is refused.
         folder = Path(found).resolve(strict=True)
-    except Exception:
-        action = "Run preflight again" if local_files_only else "Check the worker's network connection and disk space"
+    except Exception as error:
+        if local and not local_files_only and _hub_access_denied(error):
+            raise BaseModelUnavailableError(f"Hugging Face denied access to {name}. {_HUB_ACCESS_HELP}") from None
+        if local and local_files_only:
+            action = "Run modelforge recipe verify with the worker's Hugging Face cache settings"
+        else:
+            action = "Run preflight again" if local_files_only else "Check the worker's network connection and disk space"
         raise BaseModelUnavailableError(f"Couldn't get {name}. {action}, then retry.") from None
 
     repository = "models--" + base.repo_id.replace("/", "--")
     if (folder.name, folder.parent.name, folder.parent.parent.name) != (base.revision, "snapshots", repository):
         raise BaseModelUnavailableError(f"The files found aren't {name}. Check the Hugging Face cache, then retry.")
     if not _is_complete(folder, strict=local):
-        raise BaseModelUnavailableError(f"The download of {name} is incomplete. Run preflight again, then retry.")
+        action = ("Check disk space and run modelforge recipe verify with the worker's Hugging Face cache settings"
+                  if local else "Run preflight again")
+        raise BaseModelUnavailableError(f"The download of {name} is incomplete. {action}, then retry.")
     return folder
 
 
