@@ -15,7 +15,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
-from .base_snapshot import HUB_ENDPOINT, LOCAL_MODEL_FILES, download_local_snapshot
+from .base_snapshot import (
+    HUB_ENDPOINT, LOCAL_MODEL_FILES, BaseModelUnavailableError, _HUB_ACCESS_HELP, _hub_access_denied,
+    download_local_snapshot,
+)
 from .chat_rendering import render_chat
 from .compute_inventory import _nvidia_smi
 from .dataset_contracts import ArtifactRef, ConversationRow, _Contract
@@ -232,7 +235,9 @@ def _metadata(repo: str, revision: str | None, token: str | None) -> tuple[str, 
     try:
         info = HfApi(endpoint=HUB_ENDPOINT, token=False).model_info(repo, revision=revision, token=token or False)
         if not isinstance(info.sha, str) or not _REVISION.fullmatch(info.sha):
-            raise ValueError("ModelHub did not return a commit")
+            raise LocalRecipeError("Hugging Face did not resolve this model to an exact commit.")
+        if revision is not None and info.sha != revision:
+            raise LocalRecipeError("Hugging Face returned a different commit from the requested revision.")
         files = {item.rfilename for item in info.siblings or []}
         if "model.safetensors" not in files and "model.safetensors.index.json" not in files:
             raise LocalRecipeError("Choose a model with standard safetensors weights, not pickle, GGUF, or an adapter.")
@@ -246,10 +251,12 @@ def _metadata(repo: str, revision: str | None, token: str | None) -> tuple[str, 
         return info.sha, folder
     except LocalRecipeError:
         raise
-    except Exception:
+    except Exception as error:
+        if _hub_access_denied(error):
+            raise LocalRecipeError(f"Hugging Face denied access. {_HUB_ACCESS_HELP}") from None
         raise LocalRecipeError(
-            "Could not inspect this Hugging Face model. Check the ID and network. For a gated model, "
-            "accept its terms on Hugging Face, sign in, and use --use-hf-token."
+            "Could not inspect this Hugging Face model. Check the repository ID, exact revision and network. "
+            "If the model is gated or private, confirm account access and retry with --use-hf-token."
         ) from None
 
 
@@ -277,15 +284,29 @@ def _read_config(folder: Path) -> dict:
         if path.stat().st_size > 1024 * 1024:
             raise ValueError
         config = json.loads(path.read_bytes())
-        if not isinstance(config, dict) or config.get("auto_map") or config.get("auto_class"):
+        if not isinstance(config, dict):
             raise ValueError
-        quant = config.get("quantization_config")
-        if quant is not None and (not isinstance(quant, dict) or quant.get("quant_method") != "bitsandbytes"
-                                  or quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True):
-            raise ValueError
-        return config
     except (OSError, ValueError):
-        raise LocalRecipeError("This model needs an unsupported config, custom code, or pre-quantization format.") from None
+        raise LocalRecipeError("The pinned model needs a readable config.json.") from None
+    if config.get("auto_map") or config.get("auto_class"):
+        raise LocalRecipeError(
+            "The pinned config advertises custom Python code, which ModelForge won't run. Choose a published "
+            "revision with native Transformers support; don't remove the safety fields from its config."
+        )
+    quant = config.get("quantization_config")
+    if quant is not None:
+        method = quant.get("quant_method") if isinstance(quant, dict) else None
+        if method == "mxfp4":
+            raise LocalRecipeError(
+                "The pinned snapshot uses MXFP4. ModelForge has not qualified that training path. "
+                "Choose a natively supported snapshot with dense or supported bitsandbytes 4-bit safetensors."
+            )
+        if method != "bitsandbytes" or quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True:
+            raise LocalRecipeError(
+                "The pinned snapshot uses an unsupported pre-quantization format. "
+                "Choose dense or supported bitsandbytes 4-bit safetensors."
+            )
+    return config
 
 
 def _draft(repo: str, revision: str, folder: Path, runtime: Path) -> ModelRecipe:
@@ -498,7 +519,7 @@ def main(arguments: list[str] | None = None) -> int:
                                   timeout=args.timeout)
     except (OSError, RuntimeError, ValueError) as error:
         # Only messages intended for the operator are shown; library traces can name credentials or cache paths.
-        print(str(error) if isinstance(error, LocalRecipeError) else
+        print(str(error) if isinstance(error, (LocalRecipeError, BaseModelUnavailableError)) else
               "The recipe operation failed. Check the pinned model, installed runtime, local cache and disk space.",
               file=sys.stderr)
         return 1
