@@ -10,9 +10,12 @@ import io
 import json
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -26,7 +29,7 @@ from modelforge.dataset_contracts import ArtifactRef
 from modelforge.job_ledger import AttemptOwner
 from modelforge.ssh_agent import serve_request
 from modelforge.ssh_attempt_observer import SshAttemptObserver
-from modelforge.ssh_read_client import SshAttemptJournal, exchange_spooled
+from modelforge.ssh_read_client import SshAttemptJournal, _read_cancel, exchange_spooled
 from modelforge.ssh_worker import (
     SshIdentityError, SshProtocolError, SshTimedOut, SshUnavailable, SshWorkerConfig, SshWorkerError,
     SshWorkerTransport, _decode,
@@ -631,3 +634,34 @@ class SshReadTests(TestCase):
             self.run_exchange("import time; time.sleep(30)", timeout=0.5)
         with self.assertRaises(SshUnavailable):
             exchange_spooled([str(self.root / "no-such-ssh")], b"request", 1.0, 10)
+
+
+class SpoolCancellationTests(TestCase):
+    def test_cancel_breaks_a_stalled_transport_and_releases_the_reader(self):
+        with TemporaryDirectory() as temp, ThreadPoolExecutor(max_workers=1) as pool:
+            seen = Path(temp) / "entered"
+            cancel = Event()
+
+            def read():
+                token = _read_cancel.set(cancel)
+                try:
+                    return exchange_spooled(
+                        [sys.executable, "-c", "from pathlib import Path; import sys,time; "
+                         "Path(sys.argv[1]).touch(); time.sleep(20)", str(seen)],
+                        b"request", 10, 128,
+                    )
+                finally:
+                    _read_cancel.reset(token)
+
+            pending = pool.submit(read)
+            deadline = time.monotonic() + 4
+            try:
+                while not seen.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(seen.exists())
+                self.assertFalse(pending.done())
+            finally:
+                cancel.set()
+            with self.assertRaisesRegex(SshUnavailable, "cancelled"):
+                pending.result(timeout=2)
+            self.assertEqual(pool.submit(lambda: "next read can run").result(timeout=2), "next read can run")

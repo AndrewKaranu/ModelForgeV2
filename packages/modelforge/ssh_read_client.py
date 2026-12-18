@@ -20,6 +20,8 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
+from contextvars import ContextVar
+from threading import Event
 from hashlib import sha256
 from typing import BinaryIO
 
@@ -43,10 +45,23 @@ ReadTransport = Callable[[list[str], bytes, float, int], BinaryIO]
 # This is an absolute deadline, not a per-chunk timeout; the byte cap still applies.
 _MIN_BYTES_PER_SECOND = 64 * 1024
 _MAX_TRANSFER_SECONDS = 6 * 60 * 60
+_read_cancel: ContextVar[Event | None] = ContextVar("_read_cancel", default=None)
+
+
+def _check_read_cancel() -> None:
+    if (cancel := _read_cancel.get()) is not None and cancel.is_set():
+        raise SshUnavailable("SSH artifact collection was cancelled")
+
+
+def _read_wait(deadline: float) -> float:
+    _check_read_cancel()
+    remaining = _remaining(deadline)
+    return remaining if _read_cancel.get() is None else min(remaining, 0.25)
 
 
 def exchange_spooled(argv: list[str], request: bytes, timeout: float, max_bytes: int) -> BinaryIO:
     """Run one SSH session and spool its stdout to a private unlinked file, rewound to the start."""
+    _check_read_cancel()
     spool = tempfile.TemporaryFile()
     try:
         deadline = time.monotonic() + timeout
@@ -85,7 +100,7 @@ def _pump(process: subprocess.Popen[bytes], request: bytes, deadline: float, spo
         selector.register(stdin, selectors.EVENT_WRITE)
         selector.register(stdout, selectors.EVENT_READ)
         while selector.get_map():
-            for key, _ in selector.select(_remaining(deadline)):
+            for key, _ in selector.select(_read_wait(deadline)):
                 if key.fd == stdin:
                     try:
                         written += os.write(stdin, request[written:])
@@ -104,7 +119,14 @@ def _pump(process: subprocess.Popen[bytes], request: bytes, deadline: float, spo
                     if received > max_bytes:
                         raise SshProtocolError("SSH worker response exceeded its limit")
                     spool.write(chunk)
-    if process.wait(timeout=_remaining(deadline)) != 0:
+    while True:
+        try:
+            status = process.wait(timeout=_read_wait(deadline))
+            break
+        except subprocess.TimeoutExpired:
+            if _read_cancel.get() is None:
+                raise
+    if status != 0:
         raise SshUnavailable("SSH worker session failed")
     if written != len(request):
         raise SshProtocolError("SSH worker request could not be sent in full")
@@ -123,6 +145,7 @@ class _Body(io.RawIOBase):
         return True
 
     def readinto(self, buffer: bytearray | memoryview) -> int:
+        _check_read_cancel()
         count = min(len(buffer), self._remaining)
         if count == 0:
             return 0
@@ -244,6 +267,7 @@ class SshAttemptJournal:
         spool.seek(start)
         digest = sha256()
         while chunk := spool.read(contract.CHUNK_BYTES):
+            _check_read_cancel()
             digest.update(chunk)
         if digest.hexdigest() != ref.sha256:
             raise SshProtocolError("SSH worker artifact did not match the journal digest")

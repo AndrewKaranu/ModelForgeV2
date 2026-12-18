@@ -14,6 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from typing import BinaryIO
 
 from pydantic import ValidationError
@@ -32,6 +33,7 @@ from .local_attempt_host import LocalAttemptHost, input_files
 from .run_contracts import JobRun, LaunchTarget, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
 from .ssh_attempt_host import SshAttemptHost, SshPreparationDenied
 from .ssh_attempt_observer import SshAttemptObserver
+from .ssh_read_client import _read_cancel
 from .ssh_worker import SshLaunchRefused
 from .sft_preflight import check_row_support
 from .training_contracts import (
@@ -219,7 +221,7 @@ class SftCoordinator:
         ):
             raise ValueError("Injected hosts need unique worker IDs, distinct from local, launch and observer IDs")
         self._refused: set[str] = set()
-        self._remote_reads: dict[str, Future[RunError | None]] = {}
+        self._remote_reads: dict[str, tuple[Future[RunError | None], Event]] = {}
         self._read_pool: ThreadPoolExecutor | None = None
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
@@ -381,6 +383,8 @@ class SftCoordinator:
         """Stop coordinating. Training keeps running, and the next controller reconnects to it."""
         self._stopping = True
         self.wake()
+        for _, cancel in tuple(self._remote_reads.values()):
+            cancel.set()
         if self._read_pool is not None:
             self._read_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -526,25 +530,31 @@ class SftCoordinator:
         host = self._pinned_host(attempt)
         if host is None:
             return
+        if not attempt.active and (pending := self._remote_reads.get(attempt.attempt_id)) is not None:
+            pending[1].set()
         # Check for processes before reading the journal. If they've all exited, it's complete.
         state = host.probe(attempt.attempt_id)
         if state == "unknown":
             return
         try:
             if attempt.active and isinstance(host, SshAttemptHost) and self._read_pool is not None:
+                pending = self._remote_reads.get(attempt.attempt_id)
                 if not self._is_active(attempt):
+                    if pending is not None:
+                        pending[1].set()
                     self._finish(attempt, state, None, host)
                     return
-                pending = self._remote_reads.get(attempt.attempt_id)
                 if pending is None:
-                    self._remote_reads[attempt.attempt_id] = self._read_pool.submit(
-                        self._save_messages, attempt, host=host,
-                    )
+                    cancel = Event()
+                    future = self._read_pool.submit(self._collect_remote_messages, attempt, host, cancel)
+                    self._remote_reads[attempt.attempt_id] = (future, cancel)
+                    if self._stopping:
+                        cancel.set()
                     return
-                if not pending.done():
+                if not pending[0].done():
                     return
                 del self._remote_reads[attempt.attempt_id]
-                problem = pending.result()
+                problem = pending[0].result()
             else:
                 problem = self._save_messages(attempt, host=host) if attempt.active else None
         except ConnectionError as error:
@@ -666,7 +676,8 @@ class SftCoordinator:
     def _release(self, attempt_id: str) -> None:
         self.ledger.mark_released(attempt_id)
         if (pending := self._remote_reads.pop(attempt_id, None)) is not None:
-            pending.cancel()
+            pending[1].set()
+            pending[0].cancel()
         for saved in (self._launches, self._launched_at, self._stop_requested, self._next_stop_retry, self._contacts):
             saved.pop(attempt_id, None)
 
@@ -789,6 +800,13 @@ class SftCoordinator:
         return _training_spec(self.ledger, attempt, config, self.ledger.start_checkpoint(attempt))
 
     # ==================== Reading ====================
+
+    def _collect_remote_messages(self, attempt: TrainingAttempt, host: SshAttemptHost, cancel: Event) -> RunError | None:
+        token = _read_cancel.set(cancel)
+        try:
+            return self._save_messages(attempt, host=host)
+        finally:
+            _read_cancel.reset(token)
 
     def _save_messages(
         self, attempt: TrainingAttempt, remote_journal: AttemptJournal | None = None,
