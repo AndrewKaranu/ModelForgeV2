@@ -113,11 +113,13 @@ def merge(adapter: Path, manifest: ModelArtifactManifest, output: Path) -> None:
 
 def verify(adapter: Path, output: Path, manifest: ModelArtifactManifest) -> None:
     # The controller invokes this in a new interpreter after the merge process exits.
-    dense_bytes = inspect_weights(output)
+    config = manifest.resolved_config
+    # The independent loader uses the recorded dtype. Without checking the
+    # on-disk tensor dtype first, it could silently verify a recast checkpoint.
+    dense_bytes = inspect_weights(output, expected_dtype="BF16" if config.precision == "bf16" else "F16")
     check_budget(dense_bytes, output.parent)
     import torch
 
-    config = manifest.resolved_config
     dtype = torch.bfloat16 if config.precision == "bf16" else torch.float16
     model = _strict_load(output, dtype=dtype).eval()
     from transformers import AutoTokenizer

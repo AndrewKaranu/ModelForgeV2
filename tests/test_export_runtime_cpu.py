@@ -57,6 +57,10 @@ class RealCpuExportTests(WorkerTestCase):
                 run(_FIXTURE, "compare", root, repo, revision, config.precision)
                 weights = merged / "model.safetensors"
                 original_weights = weights.read_bytes()
+                run(_FIXTURE, "retype", weights)
+                self.assertGreater(inspect_weights(merged), 0)  # Structurally valid, but stored in the wrong native dtype.
+                stage("verify", code=INVALID_OUTPUT)
+                weights.write_bytes(original_weights)
                 run(_FIXTURE, "drift", weights)
                 self.assertGreater(inspect_weights(merged), 0)  # Loadable, finite, but not the trained adapter.
                 stage("verify", code=INVALID_OUTPUT)
