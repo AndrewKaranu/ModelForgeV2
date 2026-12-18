@@ -305,7 +305,7 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         training._next_remote_check.clear()
         self.assertTrue(training.tick())
 
-    def test_revoked_start_while_preparing_does_not_launch_until_restored(self):
+    def test_revoked_start_while_preparing_leaves_no_claimed_attempt(self):
         app, client = self.app()
         training = app.state.training
         run = self.post(client, "revocable-receipt", worker_id=WORKER).json()
@@ -314,8 +314,8 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         host = training.hosts[WORKER]
         prepare = host.prepare
 
-        def prepare_then_revoke(*args):
-            prepare(*args)
+        def prepare_then_revoke(*args, **kwargs):
+            prepare(*args, **kwargs)
             receipt.unlink()
 
         with patch.object(host, "prepare", side_effect=prepare_then_revoke):
@@ -331,7 +331,10 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
             "worker", "grant-install", "--request", str(request), "--worker-id", WORKER,
             "--controller-data-dir", str(self.root),
         ], stdout=io.StringIO()), 0)
-        self.assert_succeeded_once(self.finish(training.ledger.get(run["run_id"]), training=training))
+        training.tick()
+        self.assertNotIn(("launch", 0), self.operations)
+        stopped = training.ledger.get(run["run_id"])
+        self.assertEqual((stopped.state, stopped.worker_active), ("interrupted", False))
 
     def test_restart_with_new_starts_disabled_collects_the_original_attempt_only(self):
         app, client = self.app()

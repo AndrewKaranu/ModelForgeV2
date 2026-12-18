@@ -255,9 +255,12 @@ class SshLaunchTests(TestCase):
             raise OSError("spawn failed")
 
         self.fake_popen = failing
-        self.assertEqual(self.launch(), (2, b""))
+        for _ in range(2):
+            status, response = self.launch()
+            self.assertEqual(status, 0)
+            self.assertIs(_decode(response)["launched"], False)
+            self.assertEqual(_decode(response)["spec_sha256"], self.digest)
         self.assertTrue((self.folder / LAUNCH_INTENT).exists())
-        self.assertEqual(self.launch(), (2, b""))
         self.assertEqual(len(self.spawns), 1)
 
     def test_stop_or_kill_requests_prevent_launch(self):
