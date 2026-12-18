@@ -14,7 +14,7 @@ from typing import BinaryIO
 
 from pydantic import ValidationError
 
-from .attempt_host import JournalError, OutputChunk, ProcessState, SpecChangedError
+from .attempt_host import JournalError, OutputChunk, ProcessState, SpecChangedError, WorkerSpawnError
 from .dataset_contracts import ArtifactRef
 from .process_lock import is_locked
 from .training_contracts import ArtifactFile, RunKind
@@ -147,6 +147,8 @@ class LocalAttemptHost:
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 cwd=folder, env=worker_environment(), start_new_session=True,
             )
+        except OSError as error:
+            raise WorkerSpawnError(str(error)) from error
         finally:
             os.close(output)
 

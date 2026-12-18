@@ -31,9 +31,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .artifact_store import ArtifactIntegrityError
+from .attempt_input_receiver import validate_input_layout
 from .attempt_host import OutputChunk, ProcessState, SpecChangedError
 from .dataset_contracts import ArtifactRef
 from .ssh_enrollment import EnrollmentError, _directory
+from .ssh_send_contract import PreparationRequest
 from .ssh_preparation_client import PreparationTransport, SshPreparationClient
 from .ssh_read_client import ReadTransport, SshAttemptJournal, exchange_spooled
 from .ssh_worker import _TOKEN, _unique_fields, SshUnavailable, SshWorkerConfig, SshWorkerError, SshWorkerTransport
@@ -55,6 +57,10 @@ class SavedAttempt:
     fence: str
     spec_sha256: str
     target_sha256: str
+
+
+class SshPreparationDenied(ConnectionError):
+    """The controller approval no longer authorizes sending attempt inputs."""
 
 
 class SshAttemptHost:
@@ -157,6 +163,16 @@ class SshAttemptHost:
 
     # ==================== Preparation and launch ====================
 
+    def validate_preparation(self, spec: AttemptSpec) -> None:
+        """Check the full receiver layout and actual wire envelopes without any network access."""
+        files, _ = validate_input_layout(spec)
+        content = ArtifactRef.from_bytes(spec.encode())
+        common = self.worker_id, spec.attempt_id, spec.fence
+        PreparationRequest("put_spec", *common, size_bytes=content.size_bytes, sha256=content.sha256).encode()
+        for path, ref in files.items():
+            PreparationRequest("put_input", *common, size_bytes=ref.size_bytes, sha256=ref.sha256, path=path).encode()
+        PreparationRequest("publish", *common).encode()
+
     def prepare(
         self, spec: AttemptSpec | EvalAttemptSpec, open_input: Callable[[ArtifactRef], BinaryIO],
         open_checkpoint: Callable[[ArtifactFile], BinaryIO], *, authorized: Callable[[], bool] = lambda: True,
@@ -171,7 +187,7 @@ class SshAttemptHost:
         client = SshPreparationClient(self._config, transport=self._preparation)
         def require_receipt() -> None:
             if not authorized():
-                raise SshUnavailable("Operator approval was removed during preparation")
+                raise SshPreparationDenied("Operator approval was removed during preparation")
 
         require_receipt()
         client.put_spec(attempt_id=spec.attempt_id, fence=spec.fence, spec=content)

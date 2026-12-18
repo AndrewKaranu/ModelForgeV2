@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from .attempt_host import SpecChangedError
-from .attempt_launch import LaunchRefused, launch_attempt
+from .attempt_launch import LaunchRefused, LaunchSpawnFailed, launch_attempt
 from .attempt_input_receiver import _MAX_FILE_BYTES as _MAX_INPUT_BYTES, AttemptInputReceiver
 from .attempt_reader import serve_read
 from .local_attempt_host import LocalAttemptHost
@@ -325,9 +325,12 @@ def serve_request(
                     scratch_root, launch_command, attempt_id=cast(str, request["attempt_id"]),
                     fence=cast(str, request["fence"]), spec_sha256=digest,
                 )
+            except LaunchSpawnFailed:
+                preparation = {"spec_sha256": digest, "launched": False}
             except (LaunchRefused, OSError, RecursionError, SpecChangedError, UnsafeFileError, ValueError):
                 return 2
-            preparation = {"spec_sha256": digest, "launched": True}
+            else:
+                preparation = {"spec_sha256": digest, "launched": True}
         if preparation is not None:
             result = preparation
         elif operation == "handshake":

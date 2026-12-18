@@ -26,16 +26,21 @@ from .attempt_input_receiver import _read_spec
 from .attempt_preparation import (
     _check_tree, _input_layout, _locked_attempts, _parse_spec, _private_directory, _verify_stored_input,
 )
-from .attempt_host import SpecChangedError
+from .attempt_host import SpecChangedError, WorkerSpawnError
 from .local_attempt_host import LocalAttemptHost
 from .worker_protocol import ATTEMPT_LOCK, KILL, STARTED, STOP, SUPERVISOR_LOCK, UnsafeFileError, write_new
 
 LAUNCH_INTENT = "launch.intent"
+LAUNCH_FAILED = "launch.failed"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class LaunchRefused(Exception):
     """The launch is not authorized by the evidence on disk. Nothing was started by this call."""
+
+
+class LaunchSpawnFailed(LaunchRefused):
+    """The journal safely proves that this attempt never spawned."""
 
 
 def _check_control(folder: Path, name: str) -> bool:
@@ -78,6 +83,10 @@ def launch_attempt(
 
         for name in (STARTED, ATTEMPT_LOCK, SUPERVISOR_LOCK, STOP, KILL, LAUNCH_INTENT):
             _check_control(folder, name)
+        # A recorded spawn refusal is an outcome, not a new launch. Replaying it
+        # must work even if the controller already fenced the failed attempt.
+        if _check_control(folder, LAUNCH_FAILED):
+            raise LaunchSpawnFailed("The worker could not start its supervisor")
         # A cancelled or killed attempt must not start.
         if os.path.lexists(folder / STOP) or os.path.lexists(folder / KILL):
             raise LaunchRefused("A stop was requested for this attempt")
@@ -99,4 +108,9 @@ def launch_attempt(
 
         # Durable before the spawn. If anything after this point fails, the intent stays.
         write_new(folder / LAUNCH_INTENT, b"")
-        host.launch(spec)
+        try:
+            host.launch(spec)
+        except WorkerSpawnError:
+            # Keep the one-time intent and make the confirmed refusal durable.
+            write_new(folder / LAUNCH_FAILED, b"")
+            raise LaunchSpawnFailed("The worker could not start its supervisor") from None

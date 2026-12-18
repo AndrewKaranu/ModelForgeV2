@@ -13,16 +13,20 @@ private scratch folder. The only fakes are:
 import io
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryFile
+from threading import Event
 from unittest.mock import patch
 
+from run_controls import cancel
 from sft_controller import setup
 from test_sft_jobs import TrainingTestCase
 
 from modelforge import ssh_worker
 from modelforge.attempt_host import SpecChangedError
+from modelforge.job_ledger import JobError
 from modelforge.local_attempt_host import LocalAttemptHost
 from modelforge.process_lock import is_locked
 from modelforge.sft_jobs import SftCoordinator
@@ -207,3 +211,84 @@ class RemoteControllerTests(TrainingTestCase):
         _, changed_pin = self.remote(target_sha256="f" * 64)
         self.assertEqual(changed_pin.probe(run.attempt_id), "unknown")
         self.assertEqual(len(self.operations), mark)
+
+
+    def test_queued_invalid_remote_layout_fails_without_claiming_or_staging(self):
+        controller, _ = self.remote()
+        rejected = controller.submit(self.request, "too-large", worker_id=WORKER)
+        later = controller.submit(self.request, "next", worker_id=WORKER)
+        with patch("modelforge.attempt_input_receiver._MAX_FILE_BYTES", 1):
+            controller.tick()
+        failed = self.ledger.get(rejected.run_id)
+        self.assertEqual((failed.state, failed.error.code, failed.worker_active), ("failed", "config_invalid", False))
+        self.assertEqual(self.operations, [])
+        self.assertTrue(controller.tick())
+        self.assertEqual(self.ledger.get(later.run_id).state, "validating")
+
+    def test_a_saved_invalid_config_does_not_block_later_reservations(self):
+        controller, _ = self.remote()
+        rejected = controller.submit(self.request, "broken", worker_id=WORKER)
+        later = controller.submit(self.request, "next", worker_id=WORKER)
+        with patch.object(self.ledger, "queued_training_inputs",
+                          side_effect=JobError("config_invalid", "Unreadable config.")):
+            controller.tick()
+        self.assertEqual(self.ledger.get(rejected.run_id).state, "failed")
+        self.assertEqual(self.operations, [])
+        self.assertTrue(controller.tick())
+        self.assertEqual(self.ledger.get(later.run_id).state, "validating")
+
+    def test_revoke_after_put_spec_blocks_every_input_and_releases_the_queue(self):
+        controller, _ = self.remote()
+        run = controller.submit(self.request, "remote", worker_id=WORKER)
+        later = controller.submit(self.request, "next", worker_id=WORKER)
+        controller._remote_grant = lambda _host, spec: spec.run_id != run.run_id or not self.count("put_spec", 0)
+        self.assertTrue(controller.tick())
+        controller.tick()
+        saved = self.ledger.get(run.run_id)
+        self.assertEqual((saved.state, saved.worker_active), ("interrupted", False))
+        self.assertEqual(self.operations, [("put_spec", 0)])
+        self.assertEqual(self.ledger.get(later.run_id).state, "validating")
+
+    def test_confirmed_spawn_failure_survives_lost_reply_without_duplicate_or_blocked_queue(self):
+        controller, _ = self.remote()
+        failed = controller.submit(self.request, "remote", worker_id=WORKER)
+        later = controller.submit(self.request, "next", worker_id=WORKER)
+        self.assertTrue(controller.tick())
+        self.lose["launch"] = 1
+        with patch("modelforge.local_attempt_host.subprocess.Popen", side_effect=FileNotFoundError) as spawn:
+            controller.tick()
+            self.assertEqual(self.ledger.get(failed.run_id).state, "validating")
+            restarted, _ = self.remote()
+            restarted.tick()
+            self.assertEqual(spawn.call_count, 1)
+        rejected = self.ledger.get(failed.run_id)
+        self.assertEqual((rejected.state, rejected.worker_active), ("interrupted", False))
+        self.assertEqual(self.ledger.get(later.run_id).state, "validating")
+
+    def test_cancel_sends_stop_while_an_artifact_read_remains_stalled(self):
+        controller, host = self.remote()
+        run = controller.submit(self.request, "remote", worker_id=WORKER)
+        self.assertTrue(controller.tick())
+        controller.tick()
+        entered, finish = Event(), Event()
+        read = host.open_output_file
+
+        def stalled(*args):
+            entered.set()
+            if not finish.wait(20):
+                raise AssertionError("The stalled read was not released")
+            return read(*args)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(host, "open_output_file", side_effect=stalled):
+            controller._read_pool = pool
+            try:
+                self.drive(entered.is_set, training=controller)
+                self.assertFalse(finish.is_set())
+                cancel(self.ledger, run.run_id)
+                controller.tick()
+                self.assertEqual(self.count("request_stop", 0), 1)
+            finally:
+                finish.set()
+        controller._read_pool = None
+        outcome = self.ledger.get(run.run_id)
+        self.assertEqual((outcome.state, outcome.artifact), ("cancelled", None))

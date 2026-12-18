@@ -34,6 +34,10 @@ class SshWorkerError(ConnectionError):
     """The call produced no verified result, including no stop acknowledgment."""
 
 
+class SshLaunchRefused(Exception):
+    """The authenticated agent confirmed the supervisor could not spawn."""
+
+
 class SshUnavailable(SshWorkerError):
     """SSH could not be started or the session failed."""
 
@@ -164,6 +168,8 @@ class SshWorkerTransport:
             "version": _VERSION, "operation": "launch", "host_id": self.host_id,
             "attempt_id": attempt_id, "fence": fence, "spec_sha256": spec_sha256,
         }, {"launched"})
+        if response["launched"] is False:
+            raise SshLaunchRefused("The worker could not start its supervisor")
         if response["launched"] is not True:
             raise SshProtocolError("SSH worker did not acknowledge the launch request")
 

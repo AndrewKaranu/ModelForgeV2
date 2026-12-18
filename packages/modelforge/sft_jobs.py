@@ -10,6 +10,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,6 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .artifact_store import ArtifactIntegrityError
-from .attempt_input_receiver import validate_input_layout
 from .attempt_host import AttemptHost, AttemptJournal, JournalError, ProcessState, SpecChangedError
 from .chat_rendering import RecipeRefusedError, template_arguments
 from .checkpoint_store import CheckpointError, CheckpointStore
@@ -30,8 +30,9 @@ from .evaluation_contracts import EvalRequest, ResolvedEvalConfig
 from .job_ledger import TRAINING_UNAVAILABLE, JobError, JobLedger, TrainingAttempt
 from .local_attempt_host import LocalAttemptHost, input_files
 from .run_contracts import JobRun, LaunchTarget, OutputPage, RetryRunRequest, SftJobRequest, TrainingOptions
-from .ssh_attempt_host import SshAttemptHost
+from .ssh_attempt_host import SshAttemptHost, SshPreparationDenied
 from .ssh_attempt_observer import SshAttemptObserver
+from .ssh_worker import SshLaunchRefused
 from .sft_preflight import check_row_support
 from .training_contracts import (
     CheckpointManifest,
@@ -218,6 +219,8 @@ class SftCoordinator:
         ):
             raise ValueError("Injected hosts need unique worker IDs, distinct from local, launch and observer IDs")
         self._refused: set[str] = set()
+        self._remote_reads: dict[str, Future[RunError | None]] = {}
+        self._read_pool: ThreadPoolExecutor | None = None
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
         self._wake = asyncio.Event()
@@ -378,8 +381,11 @@ class SftCoordinator:
         """Stop coordinating. Training keeps running, and the next controller reconnects to it."""
         self._stopping = True
         self.wake()
+        if self._read_pool is not None:
+            self._read_pool.shutdown(wait=False, cancel_futures=True)
 
     async def run(self) -> None:
+        self._read_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="modelforge-ssh-read")
         while not self._stopping:
             self._wake.clear()
             claimed = False
@@ -446,7 +452,7 @@ class SftCoordinator:
             try:
                 spec = queued_remote_spec(self.ledger, run_id, attempt_id, worker_id)
                 if isinstance(host, SshAttemptHost):
-                    validate_input_layout(spec)
+                    host.validate_preparation(spec)
             except JobError as error:
                 if error.code != "config_invalid":
                     raise
@@ -525,7 +531,22 @@ class SftCoordinator:
         if state == "unknown":
             return
         try:
-            problem = self._save_messages(attempt, host=host) if attempt.active else None
+            if attempt.active and isinstance(host, SshAttemptHost) and self._read_pool is not None:
+                if not self._is_active(attempt):
+                    self._finish(attempt, state, None, host)
+                    return
+                pending = self._remote_reads.get(attempt.attempt_id)
+                if pending is None:
+                    self._remote_reads[attempt.attempt_id] = self._read_pool.submit(
+                        self._save_messages, attempt, host=host,
+                    )
+                    return
+                if not pending.done():
+                    return
+                del self._remote_reads[attempt.attempt_id]
+                problem = pending.result()
+            else:
+                problem = self._save_messages(attempt, host=host) if attempt.active else None
         except ConnectionError as error:
             # No artifact or completion can be inferred from a failed read. But a cancel
             # arriving during that read must still be able to issue a fenced stop.
@@ -644,6 +665,8 @@ class SftCoordinator:
 
     def _release(self, attempt_id: str) -> None:
         self.ledger.mark_released(attempt_id)
+        if (pending := self._remote_reads.pop(attempt_id, None)) is not None:
+            pending.cancel()
         for saved in (self._launches, self._launched_at, self._stop_requested, self._next_stop_retry, self._contacts):
             saved.pop(attempt_id, None)
 
@@ -663,7 +686,7 @@ class SftCoordinator:
             if host is not self.host and (
                 not isinstance(spec, AttemptSpec) or self._remote_grant is None or self._remote_grant(host, spec) is not True
             ):
-                return
+                raise SshPreparationDenied("Operator approval was removed before preparing the attempt")
             start = spec.start_checkpoint if isinstance(spec, AttemptSpec) else None
             if start is not None:
                 # The worker checks the config, its own runtime, and its own copy of the files before training.
@@ -674,7 +697,7 @@ class SftCoordinator:
             if isinstance(host, SshAttemptHost):
                 host.prepare(spec, self._open_input, lambda file: self.checkpoints.open(start, file), authorized=may_prepare)
                 if not may_prepare():
-                    return
+                    raise SshPreparationDenied("Operator approval was removed after staging the attempt")
             else:
                 host.prepare(spec, self._open_input, lambda file: self.checkpoints.open(start, file))
             self.ledger.mark_launched(attempt, host.worker_id)
@@ -687,6 +710,13 @@ class SftCoordinator:
                 raise
             # A run cancelled before launch has no processes to stop.
             host.discard_files(attempt.attempt_id)
+        except SshPreparationDenied:
+            if self._is_active(attempt):
+                self._record(attempt, RunError(
+                    code="worker_incompatible",
+                    message="SSH launch approval was removed. Approve a new attempt to retry.",
+                    retryable=True,
+                ))
         except ConnectionError as error:
             # Nothing is marked launched. Preparation is repeatable, so the next tick sends it again.
             _LOGGER.warning("Could not prepare an attempt on its worker (%s)", type(error).__name__)
@@ -723,6 +753,12 @@ class SftCoordinator:
             self._launches[attempt_id] = launches + 1
             self._launched_at[attempt_id] = time.monotonic()
             host.launch(spec)
+        except SshLaunchRefused:
+            self._finish(attempt, "not_started", RunError(
+                code="worker_incompatible",
+                message="The SSH worker could not start its supervisor. Check its installed runtime and retry.",
+                retryable=True,
+            ), host)
         except ConnectionError as error:
             # No verified reply is not evidence that nothing started. Repeat the same launch, which the
             # worker acknowledges or refuses without starting a second one, and don't count it.
