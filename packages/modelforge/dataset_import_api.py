@@ -198,6 +198,13 @@ class DuplicateSummary(_ApiModel):
     rows: NonNegativeInt
 
 
+class SharedTurnSummary(_ApiModel):
+    """Cohorts containing different conversations that share an exact assistant turn and context."""
+
+    groups: NonNegativeInt
+    rows: NonNegativeInt
+
+
 class SplitFailure(_ApiModel):
     code: Literal["too_few_rows", "too_few_scoreable_rows", "already_split"]
     role: SplitRole | None = None
@@ -208,13 +215,15 @@ class SplitPreview(_ApiModel):
     """The exact plan a publish request with the same settings commits. There's no plan when anything fails."""
 
     parent: DatasetVersionRef
-    splitter_version: Literal[1]
+    splitter_version: Literal[2]
     seed: SplitSeed
     balance_test_kinds: bool
     total_rows: NonNegativeInt
     scoreable_rows: NonNegativeInt
+    held_out_eligible_rows: NonNegativeInt = Field(description="Scoreable rows in singleton cohorts, before assignment.")
     not_scoreable_rows: NonNegativeInt
     duplicates: DuplicateSummary
+    shared_turns: SharedTurnSummary
     splits: tuple[SplitSummary, SplitSummary, SplitSummary]
     failures: tuple[SplitFailure, ...]
     plan_sha256: Sha256Digest | None
@@ -231,7 +240,7 @@ ImportConflictCode = Literal["import_not_ready", "exclusion_confirmation_require
 ImportApiErrorCode = Literal[
     "invalid_request", "payload_too_large", "import_not_found", "import_expired",
     ImportConflictCode, "no_valid_rows", "dataset_version_not_found", "save_failed",
-    "split_not_possible", "split_plan_changed", "provider_unavailable", "provider_rate_limited",
+    "split_not_possible", "split_plan_changed", "split_publication_not_found", "provider_unavailable", "provider_rate_limited",
     "provider_access_denied", "provider_not_found", "provider_revision_mismatch",
 ]
 
@@ -269,6 +278,7 @@ ERROR_STATUS: dict[ImportApiErrorCode, int] = {
     "save_failed": 503,
     "split_not_possible": 422,
     "split_plan_changed": 409,
+    "split_publication_not_found": 404,
     "provider_unavailable": 502,
     "provider_rate_limited": 429,
     "provider_access_denied": 403,
@@ -298,17 +308,22 @@ class _ImportRoute(APIRoute):
 
         async def typed_handler(request: Request):
             try:
-                return await handler(request)
+                response = await handler(request)
             except DatasetImportError as error:
-                return JSONResponse(error.body.model_dump(), status_code=ERROR_STATUS[error.body.code])
+                response = JSONResponse(error.body.model_dump(), status_code=ERROR_STATUS[error.body.code])
             except RequestValidationError:
                 error = ImportApiError(code="invalid_request", message="Check the request fields and try again")
-                return JSONResponse(error.model_dump(), status_code=422)
+                response = JSONResponse(error.model_dump(), status_code=422)
             except HTTPException as error:
                 if error.status_code != 400:
                     raise
                 body = ImportApiError(code="invalid_request", message="The upload request could not be read")
-                return JSONResponse(body.model_dump(), status_code=400)
+                response = JSONResponse(body.model_dump(), status_code=400)
+            if self.operation_id == "recoverDatasetSplits":
+                # Results depend on a request header and a pending commit may become visible,
+                # so neither a match nor a missing receipt may be served from a cache.
+                response.headers["Cache-Control"] = "no-store"
+            return response
 
         return typed_handler
 
@@ -358,6 +373,12 @@ class DatasetImportService(Protocol):
         self, dataset_id: str, version_id: str, request: PublishSplitRequest, idempotency_key: str,
     ) -> SplitPublication:
         """Commit all three versions or none, and replay the same versions for a matching key."""
+        ...
+
+    async def recover_split(
+        self, dataset_id: str, version_id: str, plan_sha256: str, idempotency_key: str,
+    ) -> SplitPublication:
+        """Return an already committed split; never plan or publish."""
         ...
 
 
@@ -568,3 +589,14 @@ async def publish_split(
 ) -> SplitPublication:
     """Save the previewed plan as three new datasets, each with one version."""
     return await service.publish_split(dataset_id, version_id, request, idempotency_key)
+
+
+@dataset_import_router.get(
+    "/{dataset_id}/versions/{version_id}/splits/saved/{plan_sha256}",
+    responses=_errors(404, 409, 422, 503), operation_id="recoverDatasetSplits",
+)
+async def recover_split(
+    dataset_id: str, version_id: str, plan_sha256: Sha256Digest, idempotency_key: AttemptKey, service: Service,
+) -> SplitPublication:
+    """Find the original saved group after a lost response, without writing a new one."""
+    return await service.recover_split(dataset_id, version_id, plan_sha256, idempotency_key)

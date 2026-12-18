@@ -132,13 +132,23 @@ class DatasetStore:
         if count != expected_count:
             raise InvalidDatasetArtifact(f"{label} row count does not match the manifest")
 
+    @staticmethod
+    def _get_version_ref(connection: sqlite3.Connection, dataset_id: str, version_id: str) -> ArtifactRef | None:
+        row = connection.execute("""
+            SELECT manifest_sha256, manifest_size_bytes FROM dataset_versions
+            WHERE dataset_id = ? AND version_id = ?
+        """, (dataset_id, version_id)).fetchone()
+        return ArtifactRef(sha256=row[0], size_bytes=row[1]) if row is not None else None
+
     def get_version_ref(self, dataset_id: str, version_id: str) -> ArtifactRef | None:
         with self.connection() as connection:
-            row = connection.execute("""
-                SELECT manifest_sha256, manifest_size_bytes FROM dataset_versions
-                WHERE dataset_id = ? AND version_id = ?
-            """, (dataset_id, version_id)).fetchone()
-        return ArtifactRef(sha256=row[0], size_bytes=row[1]) if row is not None else None
+            return self._get_version_ref(connection, dataset_id, version_id)
+
+    def get_version_refs(self, versions: Sequence[tuple[str, str]]) -> tuple[ArtifactRef | None, ...]:
+        """Read a whole publication from one SQLite snapshot, even during a concurrent commit."""
+        with self.connection() as connection, connection:
+            connection.execute("BEGIN")
+            return tuple(self._get_version_ref(connection, *version) for version in versions)
 
     def get_latest_ref(self, dataset_id: str) -> ArtifactRef | None:
         with self.connection() as connection:

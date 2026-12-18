@@ -147,7 +147,7 @@ export function SavedVersion({ client, path }: { client: Client; path: VersionPa
               </dl>
             </section>
           </div>
-          {!version.derivation && <SplitPanel client={client} version={version} />}
+          {!version.derivation && <SplitPanel key={versionPath(version)} client={client} version={version} />}
         </>
       ) : (
         <>
