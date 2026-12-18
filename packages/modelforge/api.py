@@ -3,6 +3,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from fastapi import FastAPI
@@ -29,6 +30,7 @@ from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
 from .local_recipe_api import BrowserLocalRecipes, local_recipe_router
 from .local_recipes import load_recipe_catalog
+from .playground_api import PromptPlayground, playground_router
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_recheck import ssh_recheck_router
@@ -47,7 +49,7 @@ def create_app(
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
     ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
-    local_recipes: BrowserLocalRecipes | None = None,
+    local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -68,6 +70,8 @@ def create_app(
 
     app.state.local_recipes = local_recipes
     app.include_router(local_recipe_router)
+    app.state.prompt_playground = prompt_playground
+    app.include_router(playground_router)
 
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
@@ -120,7 +124,14 @@ def build_local_app(
         dataset_store.artifacts.root, setup.command if setup is not None else None,
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
-    training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None)
+    playground_gate = Lock()
+    prompt_playground = None
+    if host is not None and setup is not None and setup.evaluation_command is not None:
+        prompt_playground = PromptPlayground(
+            ledger, Path(setup.evaluation_command[0]), Path(setup.evaluation_command[-1]).parent, playground_gate,
+        )
+    training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None,
+                              local_claim_gate=playground_gate if prompt_playground is not None else None)
     deployment_exports = DeploymentExports(dataset_store.artifacts.root, ExportConfig(setup.command[0] if setup else None))
     recipe_setup = BrowserLocalRecipes(setup, data_dir) if setup is not None and setup.runtime_dir is not None else None
     if recipe_setup is not None:
@@ -164,5 +175,6 @@ def build_local_app(
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
+                      prompt_playground=prompt_playground,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))

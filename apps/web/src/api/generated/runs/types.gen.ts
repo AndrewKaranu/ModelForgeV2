@@ -1673,6 +1673,33 @@ export type OutputPage = {
 };
 
 /**
+ * PlaygroundReply
+ */
+export type PlaygroundReply = {
+    /**
+     * Finish
+     */
+    finish: 'stop' | 'length';
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * PlaygroundResult
+ */
+export type PlaygroundResult = {
+    base: PlaygroundReply;
+    /**
+     * Prompt Sha256
+     */
+    prompt_sha256: string;
+    runtime: RuntimeFingerprint;
+    tuned: PlaygroundReply;
+};
+
+/**
  * PreflightCompleted
  *
  * The outcome of an attempt's preflight. The stored report lists every issue.
@@ -3390,6 +3417,50 @@ export type AddLocalRecipeResponses = {
 };
 
 export type AddLocalRecipeResponse = AddLocalRecipeResponses[keyof AddLocalRecipeResponses];
+
+export type AvailabilityApiPlaygroundAvailabilityGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/playground/availability';
+};
+
+export type AvailabilityApiPlaygroundAvailabilityGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/playground/{run_id}';
+};
+
+export type ComparePromptApiPlaygroundRunIdPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostError = ComparePromptApiPlaygroundRunIdPostErrors[keyof ComparePromptApiPlaygroundRunIdPostErrors];
+
+export type ComparePromptApiPlaygroundRunIdPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaygroundResult;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostResponse = ComparePromptApiPlaygroundRunIdPostResponses[keyof ComparePromptApiPlaygroundRunIdPostResponses];
 
 export type ListRunsData = {
     body?: never;
