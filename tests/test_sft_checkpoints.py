@@ -690,13 +690,22 @@ class ResumeTests(CheckpointTestCase):
     def test_a_lost_worker_group_resumes_from_its_last_checkpoint(self):
         self.plan(train={"steps": 6, "save_every": 2, "wait_at": 5})
         run = self.submit()
-        self.drive((self.control / "step.waiting").exists)
+        # The worker marker only means it wrote to its stage pipe. Wait for the
+        # supervisor to relay step 5 and for the controller to publish checkpoint 4
+        # before killing both processes, otherwise an older checkpoint is legitimate.
+        self.drive(lambda: (
+            (self.control / "step.waiting").exists()
+            and self.steps(run) == [[1, 2, 3, 4, 5]]
+            and [item.global_step for item in self.checkpoints(run)] == [2, 4]
+        ))
+        latest = self.checkpoints(run)[-1]
         run = self.ledger.get(run.run_id)
         os.killpg(json.loads((self.folder(run) / "started.json").read_text())["pid"], signal.SIGKILL)
         run = self.finish(run)
         self.assertEqual(self.outcome(run), ("interrupted", "worker_disconnected"))
         self.resume_plan()
         run = self.retry(run)
+        self.assertEqual(self.starts(run)[-1], (latest.checkpoint_id, 4))
         self.assertEqual((run.state, self.steps(run)), ("succeeded", [[1, 2, 3, 4, 5], [5, 6]]))
 
     def test_old_attempts_cannot_save_checkpoints(self):

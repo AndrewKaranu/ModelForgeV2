@@ -1,4 +1,4 @@
-"""Detect and normalize the two JSON Lines shapes used by dataset imports."""
+"""Validate original JSONL and mapped uploads through the same canonical conversation contract."""
 
 import io
 import json
@@ -11,10 +11,12 @@ from pydantic import ValidationError
 from .artifact_store import ArtifactStore
 from .dataset_contracts import (
     ArtifactRef,
+    ColumnMapping,
     ConversationRow,
     DatasetFormat,
     DatasetShard,
     DatasetSource,
+    RemoteSourceProvenance,
     RejectedRow,
     SourceRow,
     ValidationIssue,
@@ -22,6 +24,7 @@ from .dataset_contracts import (
     _Contract,
 )
 from .dataset_import_api import ImportFailure, ImportFormat
+from .dataset_intake import BadRecord, SourceError, map_record, records
 
 
 class ParsedDataset(_Contract):
@@ -197,20 +200,27 @@ def _convert(row: Any, source: SourceRow, format: DatasetFormat) -> Conversation
 
 
 def validate_jsonl(
-    store: ArtifactStore, ref: ArtifactRef, source_id: str, filename: str, hint: ImportFormat,
+    store: ArtifactStore, ref: ArtifactRef, source_id: str, filename: str, hint: ImportFormat | ColumnMapping,
+    provenance: RemoteSourceProvenance | None = None,
 ) -> ParsedDataset | ImportFailure:
     try:
-        with io.TextIOWrapper(store.open(ref), encoding="utf-8-sig") as original:
-            format = _detect(original, hint)
+        mapping = hint if isinstance(hint, ColumnMapping) else None
+        with io.TextIOWrapper(store.open(ref), encoding="utf-8-sig", newline="" if mapping else None) as original:
+            format = "messages_jsonl" if isinstance(hint, ColumnMapping) else _detect(original, hint)
             if isinstance(format, ImportFailure):
                 return format
             original.seek(0)
             with TemporaryFile("w+b", dir=store.staging) as accepted, TemporaryFile("w+b", dir=store.staging) as rejected:
                 valid = invalid = 0
-                for line, raw, row in _records(original):
+                source_rows = records(original, mapping.container) if mapping else _records(original)
+                for line, raw, row in source_rows:
                     source = SourceRow(source_id=source_id, line_number=line)
                     try:
+                        if mapping:
+                            row = map_record(row, mapping)
                         converted = _convert(row, source, format)
+                    except BadRecord as error:
+                        issues = (ValidationIssue(code="invalid_row", message=str(error)),)
                     except InvalidRow as error:
                         issues = (error.issue,)
                     except ValidationError as error:
@@ -225,13 +235,18 @@ def validate_jsonl(
                     rejected.write(record.model_dump_json().encode("utf-8") + b"\n")
                     invalid += 1
 
+                if not valid and not invalid:
+                    return ImportFailure(code="empty_file", message="No data rows found. Choose a file with records.")
                 accepted.seek(0)
                 rejected.seek(0)
                 return ParsedDataset(
-                    source=DatasetSource(source_id=source_id, filename=filename, format=format, artifact=ref),
+                    source=DatasetSource(source_id=source_id, filename=filename, format="mapped" if mapping else format,
+                                         artifact=ref, mapping=mapping, provenance=provenance),
                     validation=ValidationSummary(total_rows=valid + invalid, accepted_rows=valid, rejected_rows=invalid),
                     shard=DatasetShard(artifact=store.put(accepted), row_count=valid) if valid else None,
                     rejection_report=store.put(rejected) if invalid else None,
                 )
+    except SourceError as error:
+        return ImportFailure(code="unsupported_format", message=str(error))
     except UnicodeDecodeError:
-        return ImportFailure(code="file_unreadable", message="This file is not UTF-8. Save it as UTF-8 JSONL and try again.")
+        return ImportFailure(code="file_unreadable", message="This file is not UTF-8. Save it as UTF-8 and try again.")
