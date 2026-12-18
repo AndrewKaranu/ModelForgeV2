@@ -1,3 +1,4 @@
+import { PairedResultsTable } from './paired-results-table';
 import { useEffect, useState } from 'react';
 import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
 import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../api/generated/runs';
@@ -25,11 +26,15 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
   return (
     <>
       <a className="back-link" href={runsPath}>← Runs</a>
-      <div className="page-heading"><div><h1>Compare evaluations</h1><p>See which held-out cases changed after training.</p></div></div>
+      <div className="page-heading"><div><h1>Compare evaluations</h1><p>See which evaluation cases changed after training.</p></div></div>
       <section className="panel detail-panel evaluation-panel">
         <div className="evaluation-run-links">
           <a href={runPath(base, 'results')}>Base results · <code title={base}>{base.slice(0, 8)}</code></a>
           <a href={runPath(tuned, 'results')}>Tuned results · <code title={tuned}>{tuned.slice(0, 8)}</code></a>
+        </div>
+        <div role="status" className="visually-hidden">
+          {answer?.comparable && !!answer.tuned_overlap &&
+            'Training or validation overlap detected. Scores may be inflated.'}
         </div>
         {failed ? <p role="alert">The comparison couldn’t be loaded.
           {' '}<button className="text-button" onClick={() => setReload(reload + 1)}>Retry comparison</button></p>
@@ -45,18 +50,7 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
               <p><a className="button button-secondary" href={blindReviewPath(base, tuned)}>Start blind review</a></p>
               <p className="detail-note">Start blind review before exposing the labeled case outputs below.
                 Skip any case where you already know which model wrote an answer.</p>
-              <p className="detail-note">Both evaluations used the same suite and protocol. Changes are counts of correct cases, and these scores apply to this suite.</p>
-              <div className="table-scroll">
-                <table>
-                  <thead><tr><th scope="col">Case type</th><th scope="col">Base correct / total</th>
-                    <th scope="col">Tuned correct / total</th><th scope="col">Change in correct cases</th></tr></thead>
-                  <tbody>{answer.counts.map(count => (
-                    <tr key={count.kind}><th scope="row">{kindNames[count.kind]}</th>
-                      <td>{count.base.correct} / {count.base.total}</td><td>{count.tuned.correct} / {count.tuned.total}</td>
-                      <td>{count.delta_correct > 0 ? `+${count.delta_correct}` : count.delta_correct}</td></tr>
-                  ))}</tbody>
-                </table>
-              </div>
+              <PairedResultsTable comparison={answer} caption="Paired evaluation results" />
             </>
           )}
       </section>
@@ -65,7 +59,10 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
   );
 }
 
+const pageSize = 50;
+
 function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProps & { changes: ComparableEval['rows'] }) {
+  const [pages, setPages] = useState({ fixed: 0, regressed: 0, not_paired: 0 });
   const [opened, setOpened] = useState<string | null>(null);
   const [reports, setReports] = useState<{ base: EvalReport; tuned: EvalReport } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -94,14 +91,32 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
   return (
     <section className="panel detail-panel evaluation-panel">
       <h2>Changed cases</h2>
-      {(['fixed', 'regressed'] as const).map(change => {
+      {(['fixed', 'regressed', 'not_paired'] as const).map(change => {
         const group = changes.filter(row => row.change === change);
+        if (change === 'not_paired' && !group.length) return null;
+        const label = change === 'fixed' ? 'Improved' : change === 'regressed' ? 'Regressed' : 'Not scored by both models';
+        const start = pages[change] * pageSize;
+        const end = Math.min(group.length, start + pageSize);
+        function goTo(page: number) {
+          if (page < 0 || page * pageSize >= group.length) return;
+          setOpened(null);
+          setPages(previous => ({ ...previous, [change]: page }));
+        }
         return (
           <section key={change} className="evaluation-changes">
-            <h3>{change === 'fixed' ? 'Improved' : 'Regressed'} ({group.length})</h3>
+            <h3>{label} ({group.length})</h3>
+            {group.length > pageSize && (
+              <nav aria-label={`${label} cases`}>
+                <button type="button" className="text-button" aria-disabled={!start}
+                  onClick={() => goTo(pages[change] - 1)}>Previous</button>
+                <span role="status"> {start + 1}–{end} of {group.length} </span>
+                <button type="button" className="text-button" aria-disabled={end === group.length}
+                  onClick={() => goTo(pages[change] + 1)}>Next</button>
+              </nav>
+            )}
             {!group.length && <p className="detail-note">No cases in this group.</p>}
             <ul className="evaluation-cases">
-              {group.map(item => (
+              {group.slice(start, end).map(item => (
                 <li key={item.row_id}>
                   <button type="button" className="evaluation-case-toggle" aria-expanded={opened === item.row_id}
                     onClick={() => setOpened(opened === item.row_id ? null : item.row_id)}>

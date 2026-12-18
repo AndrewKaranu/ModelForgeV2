@@ -1,3 +1,4 @@
+import { PairedResultsTable } from '../evaluation/paired-results-table';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { DatasetListItem } from '../api/generated/dataset-import';
@@ -8,7 +9,7 @@ import {
 } from '../api/generated/runs';
 import type { DatasetVersionRef, ExperimentView, SuiteComparison } from '../api/generated/runs';
 import type { Client as RunClient } from '../api/generated/runs/client';
-import { comparePath, datasetsForEvaluation, kindNames } from '../evaluation/evaluation-data';
+import { comparePath, datasetsForEvaluation } from '../evaluation/evaluation-data';
 import { startPolling, wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { AdapterDownload } from '../runs/adapter-download';
@@ -382,6 +383,8 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
       <section className="panel detail-panel evaluation-panel" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading">Comparison by suite</h2>
         <div role="status">
+          {comparisons?.some(suite => suite.status === 'comparable' && !!suite.comparison?.tuned_overlap) &&
+            <span className="visually-hidden">Training or validation overlap detected. Scores may be inflated.</span>}
           {compared.problem && (comparisons
             ? <OutdatedNotice problem={compared.problem} loadedAt={loadedAt} />
             : <p className="notice" data-testid="comparisons-problem">{compared.problem.message} Trying again automatically.</p>)}
@@ -477,18 +480,7 @@ function SuiteResult({ suite, name }: { suite: SuiteComparison; name: string }) 
       <h3 id={id}>{name} <code title={suite.suite.version_id}>{suite.suite.version_id.slice(0, 8)}</code> <Badge {...suiteStatus[suite.status]} /></h3>
       {suite.status === 'comparable' && suite.comparison ? (
         <>
-          <div className="table-scroll">
-            <table>
-              <caption className="visually-hidden">Correct cases on {name}</caption>
-              <thead><tr><th scope="col">Case type</th><th scope="col">Base correct / total</th>
-                <th scope="col">Adapter correct / total</th><th scope="col">Change in correct cases</th></tr></thead>
-              <tbody>{suite.comparison.counts.map(count => (
-                <tr key={count.kind}><th scope="row">{kindNames[count.kind]}</th>
-                  <td>{count.base.correct} / {count.base.total}</td><td>{count.tuned.correct} / {count.tuned.total}</td>
-                  <td>{count.delta_correct > 0 ? `+${count.delta_correct}` : count.delta_correct}</td></tr>
-              ))}</tbody>
-            </table>
-          </div>
+          <PairedResultsTable comparison={suite.comparison} caption={`Paired results on ${name}`} />
           {suite.base_run_id && suite.tuned_run_id && (
             <p><a href={comparePath(suite.base_run_id, suite.tuned_run_id)}>See the changed cases →</a></p>
           )}
