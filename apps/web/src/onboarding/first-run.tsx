@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { importPath } from '../data/dataset-ui';
 import { evaluatePath } from '../evaluation/evaluation-data';
 import { runsPath, startPath } from '../runs/run-ui';
@@ -7,11 +7,21 @@ import { computePath } from '../settings/compute-data';
 export const firstRunPath = '#/first-run';
 
 const startCommand = 'uv run --locked modelforge start';
-const docs = 'https://github.com/AndrewKaranu/ModelForgeV2/blob/main/docs';
+declare const __MODELFORGE_DOCS_REVISION__: string | null;
+const docsRevision = __MODELFORGE_DOCS_REVISION__;
+const docs = `https://github.com/AndrewKaranu/ModelForgeV2/blob/${docsRevision ?? 'main'}/docs`;
 const example = '{"messages":[{"role":"user","content":"When does the library open?"},{"role":"assistant","content":"It opens at nine."}]}';
+
+function DocsLink({ file, label }: { file: 'development.md' | 'ssh-workers.md'; label: string }) {
+  return <a href={`${docs}/${file}`} target="_blank" rel="noopener noreferrer">
+    {label} ({docsRevision ? 'GitHub, opens in a new tab' : 'latest online version on GitHub, opens in a new tab'})
+  </a>;
+}
 
 export function FirstRun({ controller }: { controller: 'checking' | 'connected' | 'unavailable' }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const [setupChoice, setSetupChoice] = useState<boolean | null>(null);
+  const setupOpen = setupChoice ?? (controller === 'unavailable');
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
 
   return (
@@ -29,8 +39,13 @@ export function FirstRun({ controller }: { controller: 'checking' | 'connected' 
         )}
         <p>ModelForge runs locally and doesn’t require an account. Keep the browser pointed at the local
           controller; its loopback checks aren’t a sign-in system.</p>
-        <details open={controller === 'unavailable' || undefined}>
-          <summary>Start the local controller</summary>
+        <details open={setupOpen}>
+          <summary onClick={event => {
+            // Native summary activation also covers keyboard and assistive technology. Only an
+            // activation, not a programmatic open from the health status, records a choice.
+            event.preventDefault();
+            setSetupChoice(!setupOpen);
+          }}>Start the local controller</summary>
           <p>From the repository root, after installing uv and the Node.js version in <code>.node-version</code>:</p>
           <pre className="compute-command"><code>{`uv python install
 uv sync --locked
@@ -39,7 +54,7 @@ npm --prefix apps/web run build
 uv run --locked modelforge check
 ${startCommand}`}</code></pre>
           <p>Open <code>http://127.0.0.1:8000</code> when ModelForge says it’s ready, or use the printed address if you changed the port.
-            {' '}<a href={`${docs}/development.md`}>Read the full setup guide</a>.</p>
+            {' '}<DocsLink file="development.md" label="Read the full setup guide" />.</p>
         </details>
 
         <h2 className="detail-subheading">1. Check compute</h2>
@@ -47,7 +62,7 @@ ${startCommand}`}</code></pre>
           (or WSL2), an NVIDIA GPU and the locked training runtime. A connected controller, a detected GPU
           and a passed CUDA test are different from a successful training run.</p>
         <p>Using another machine? Saving or testing an SSH worker verifies the connection and identity only.
-          Don’t assume it can launch training. <a href={`${docs}/ssh-workers.md`}>Read the SSH worker guide</a>.</p>
+          Don’t assume it can launch training. <DocsLink file="ssh-workers.md" label="Read the SSH worker guide" />.</p>
         <p><a className="button button-secondary" href={computePath}>Open Compute &amp; Storage</a></p>
 
         <h2 className="detail-subheading">2. Save a dataset</h2>
