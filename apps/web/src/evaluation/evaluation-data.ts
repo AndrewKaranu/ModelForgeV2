@@ -11,8 +11,10 @@ export const evaluatePath = '#/evaluate';
 export const evaluationPath = (adapter: string) => `${evaluatePath}?${new URLSearchParams({ adapter })}`;
 export const comparePath = (base: string, tuned: string) => `#/evaluations/compare/${encodeURIComponent(base)}/${encodeURIComponent(tuned)}`;
 
+export const blindReviewPath = (base: string, tuned: string) => `#/evaluations/blind/${encodeURIComponent(base)}/${encodeURIComponent(tuned)}`;
+
 export type EvaluationRoute = { page: 'start'; adapter: string | null }
-  | { page: 'compare'; base: string; tuned: string } | { page: 'not-found' };
+  | { page: 'compare' | 'blind'; base: string; tuned: string } | { page: 'not-found' };
 
 export function parseEvaluationRoute(hash: string): EvaluationRoute | null {
   if (hash === evaluatePath || hash.startsWith(`${evaluatePath}?`)) {
@@ -20,11 +22,11 @@ export function parseEvaluationRoute(hash: string): EvaluationRoute | null {
   }
   if (hash !== '#/evaluations' && !hash.startsWith('#/evaluations/')) return null;
   const parts = hash.split('/');
-  if (parts.length !== 5 || parts[2] !== 'compare') return { page: 'not-found' };
+  if (parts.length !== 5 || (parts[2] !== 'compare' && parts[2] !== 'blind')) return { page: 'not-found' };
   try {
     const [base, tuned] = parts.slice(3).map(decodeURIComponent);
     if ([base, tuned].some(id => !id || id === '.' || id === '..')) return { page: 'not-found' };
-    return { page: 'compare', base, tuned };
+    return { page: parts[2], base, tuned };
   } catch {
     return { page: 'not-found' };
   }

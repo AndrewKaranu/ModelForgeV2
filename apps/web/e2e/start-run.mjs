@@ -445,3 +445,27 @@ test('a reply never changes the address after the user has gone somewhere else',
   assert.equal(page.url(), `${origin}/#/data`);
   assert.deepEqual(errors, []);
 });
+
+test('a public Hugging Face ID can be pinned without credentials and the page shows the smoke command', { timeout: 30000 }, async t => {
+  const { open, errors } = await start(t);
+  const page = await open();
+  const modelId = 'example/model';
+  const recipeId = 'local-hf-' + 'a'.repeat(24);
+  let calls = 0;
+  await page.route('**/api/local-recipes', async route => {
+    calls += 1;
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { model_id: modelId });
+    await route.fulfill({ status: 201, json: {
+      recipe_id: recipeId, model_id: modelId, revision: 'b'.repeat(40), status: 'untested',
+    } });
+  });
+  await page.getByText('Add a Hugging Face model', { exact: true }).click();
+  await page.getByLabel('Hugging Face model ID').fill(modelId);
+  await page.getByRole('button', { name: 'Add local recipe' }).click();
+  await page.getByRole('status').filter({ hasText: 'Saved as untested' }).waitFor();
+  await page.getByText(`modelforge recipe verify ${recipeId}`, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Refresh recipes after verification' }).click();
+  assert.equal(calls, 1);
+  assert.deepEqual(errors, []);
+});

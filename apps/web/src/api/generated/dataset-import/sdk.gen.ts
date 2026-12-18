@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
+import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, GetHuggingFaceDatasetData, GetHuggingFaceDatasetErrors, GetHuggingFaceDatasetResponses, InspectDatasetFileData, InspectDatasetFileErrors, InspectDatasetFileResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PrepareHuggingFaceImportData, PrepareHuggingFaceImportErrors, PrepareHuggingFaceImportResponses, PrepareKaggleDatasetSourceData, PrepareKaggleDatasetSourceErrors, PrepareKaggleDatasetSourceResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, RecoverDatasetSplitsData, RecoverDatasetSplitsErrors, RecoverDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses, ValidateRemoteDatasetSourceData, ValidateRemoteDatasetSourceErrors, ValidateRemoteDatasetSourceResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -32,6 +32,69 @@ export const startDatasetImport = <ThrowOnError extends boolean = false>(options
     ...options,
     headers: {
         'Content-Type': null,
+        ...options.headers
+    }
+});
+
+/**
+ * Prepare Hugging Face Import
+ */
+export const prepareHuggingFaceImport = <ThrowOnError extends boolean = false>(options: Options<PrepareHuggingFaceImportData, ThrowOnError>): RequestResult<PrepareHuggingFaceImportResponses, PrepareHuggingFaceImportErrors, ThrowOnError> => (options.client ?? client).post<PrepareHuggingFaceImportResponses, PrepareHuggingFaceImportErrors, ThrowOnError>({
+    url: '/api/datasets/imports/hugging-face',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Hugging Face Info
+ */
+export const getHuggingFaceDataset = <ThrowOnError extends boolean = false>(options: Options<GetHuggingFaceDatasetData, ThrowOnError>): RequestResult<GetHuggingFaceDatasetResponses, GetHuggingFaceDatasetErrors, ThrowOnError> => (options.client ?? client).post<GetHuggingFaceDatasetResponses, GetHuggingFaceDatasetErrors, ThrowOnError>({
+    url: '/api/datasets/imports/hugging-face/info',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Inspect File
+ *
+ * Inspect a local upload for column mapping without staging or publishing it.
+ */
+export const inspectDatasetFile = <ThrowOnError extends boolean = false>(options: Options<InspectDatasetFileData, ThrowOnError>): RequestResult<InspectDatasetFileResponses, InspectDatasetFileErrors, ThrowOnError> => (options.client ?? client).post<InspectDatasetFileResponses, InspectDatasetFileErrors, ThrowOnError>({
+    ...formDataBodySerializer,
+    url: '/api/datasets/imports/inspect',
+    ...options,
+    headers: {
+        'Content-Type': null,
+        ...options.headers
+    }
+});
+
+/**
+ * Prepare Kaggle Import
+ */
+export const prepareKaggleDatasetSource = <ThrowOnError extends boolean = false>(options: Options<PrepareKaggleDatasetSourceData, ThrowOnError>): RequestResult<PrepareKaggleDatasetSourceResponses, PrepareKaggleDatasetSourceErrors, ThrowOnError> => (options.client ?? client).post<PrepareKaggleDatasetSourceResponses, PrepareKaggleDatasetSourceErrors, ThrowOnError>({
+    url: '/api/datasets/imports/kaggle',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Validate Remote Source
+ */
+export const validateRemoteDatasetSource = <ThrowOnError extends boolean = false>(options: Options<ValidateRemoteDatasetSourceData, ThrowOnError>): RequestResult<ValidateRemoteDatasetSourceResponses, ValidateRemoteDatasetSourceErrors, ThrowOnError> => (options.client ?? client).post<ValidateRemoteDatasetSourceResponses, ValidateRemoteDatasetSourceErrors, ThrowOnError>({
+    url: '/api/datasets/imports/remote/{source_id}/validate',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
         ...options.headers
     }
 });
@@ -112,3 +175,10 @@ export const previewDatasetSplits = <ThrowOnError extends boolean = false>(optio
         ...options.headers
     }
 });
+
+/**
+ * Recover Split
+ *
+ * Find the original saved group after a lost response, without writing a new one.
+ */
+export const recoverDatasetSplits = <ThrowOnError extends boolean = false>(options: Options<RecoverDatasetSplitsData, ThrowOnError>): RequestResult<RecoverDatasetSplitsResponses, RecoverDatasetSplitsErrors, ThrowOnError> => (options.client ?? client).get<RecoverDatasetSplitsResponses, RecoverDatasetSplitsErrors, ThrowOnError>({ url: '/api/datasets/{dataset_id}/versions/{version_id}/splits/saved/{plan_sha256}', ...options });

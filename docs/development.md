@@ -151,6 +151,10 @@ Training needs Linux x86_64 with an NVIDIA GPU. On Windows, run the controller i
 
 If the runtime isn't complete, the controller stops and says what to fix. Without this setting, the app works as usual, but training requests return `training_unavailable`. Preflight downloads the pinned model on the first run and tells you how to fix any worker problems. Keep the controller on loopback, because training output can include dataset text and local paths.
 
+### Export a trained model for local inference
+
+Open the completed run’s **Model** tab to download the adapter ZIP or build a deployment export. See [local deployment exports](tasks/local-deployment-exports.md) for merged Safetensors, GGUF and local Ollama setup.
+
 ### Open the app from another machine or port
 
 The controller only accepts requests for `localhost`, `127.0.0.1`, or `[::1]`, on any port. In the browser, use one of those names, not a machine name or network address. Keep `--host 127.0.0.1`. The [local request checks](architecture.md#local-request-checks) aren't authentication, and they don't make it safe to listen on other network interfaces.
@@ -248,3 +252,60 @@ Outputs go to `runtimes/unsloth/out`, which is ignored by Git. A run never overw
 ## Legacy Streamlit application
 
 Use a separate Python environment for `requirements.txt` and `streamlit run app.py`. Keep secrets out of Git and use `.streamlit/secrets.toml.example` as the configuration reference.
+
+### Try a Hugging Face model on this machine
+
+On **Start a run**, open **Add a Hugging Face model**, paste a public model ID in
+`owner/model` format, then add it. That step fetches metadata and tokenizer files only.
+It writes an untested recipe and displays the exact commit and the CLI command
+to verify it. An untested local recipe cannot start regular training or evaluation.
+After verification, refresh the recipe list on that page.
+
+To add and verify from the terminal in one command:
+
+```sh
+modelforge recipe setup owner/model --runtime runtimes/unsloth
+```
+
+Use `recipe add` to prepare a recipe without a GPU, `recipe list` to find its
+ID, and `recipe verify LOCAL_RECIPE_ID` to test or retest it. These commands
+accept the same `--runtime` and `--data-dir` as `modelforge start`, or
+`MODELFORGE_SFT_RUNTIME` and `MODELFORGE_DATA_DIR`. Use the same settings
+for both. A controller refreshes local recipe entries without a restart.
+
+For a gated repo, accept the repo's terms on Hugging Face and authenticate via
+`hf auth login`. Add `--use-hf-token` to the CLI command to opt into using
+the existing Hugging Face token for that command only. Do not paste a token
+into the browser, recipe, or terminal command. Regular runs use cached pinned
+files; if you clear the cache, run verification again.
+
+The smoke test downloads the pinned safetensors snapshot, trains for three
+steps on a small synthetic dataset, saves an adapter, then loads the pinned
+base and adapter in a separate process and checks non-empty generation with
+finite logits. It takes the same worker GPU lock as other runs. A passing
+recipe means that workflow ran on this machine with that GPU and runtime; it
+does not establish model quality, arbitrary dataset support, or the maximum
+usable context in GPU memory. A runtime lock or trainer-source change, machine move,
+or a changed or unreadable NVIDIA inventory, driver, or device selection removes
+the verified badge. Existing records without GPU inventory evidence need one new
+smoke test. Starting a retest clears its old result, even if the new test fails.
+A new evaluation of an existing local adapter can use current verified evidence
+when its recipe behavior still matches; the saved adapter and its training
+lineage do not change. A previously queued run with stale evidence must be
+resubmitted after the smoke test.
+
+Import currently covers native causal-language-model architectures with a
+known LoRA target, a fast tokenizer, and standard safetensors weights.
+Unknown architectures, remote Python, pickle weights, adapter-only
+repositories, and unsupported quantization are refused. The configured
+GPU may still be unable to load a large model. Unsupported chat templates
+are refused rather than silently dropping or training on user/tool context.
+When whole-conversation masking cannot safely locate replies, ModelForge
+tries one example per assistant reply using the standalone inference
+prompt. Every context token stays masked, and a token that crosses a
+prompt/reply boundary causes a refusal. The original dataset split is
+preserved. Structured tool scoring supports the existing Llama format
+and local recipes whose pinned template emits recognized Qwen JSON blocks.
+
+See the [isolated recipe acceptance runbook](tasks/local-recipe-acceptance.md) for
+checking a cold download and evaluating a saved adapter across two reviewed locks.

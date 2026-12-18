@@ -193,7 +193,7 @@ def build_export(
         raise
 
 
-def unpack_export(path: Path, model: Path) -> ModelArtifactManifest:
+def unpack_export(path: Path | BinaryIO, model: Path) -> ModelArtifactManifest:
     """Check the v1 contract and write verified model files into a new private directory."""
     with ZipFile(path) as archive:
         entries = archive.infolist()

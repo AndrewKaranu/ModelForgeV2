@@ -3,16 +3,22 @@ import type { FormEvent } from 'react';
 import {
   downloadImportRejections,
   getDatasetImport,
+  inspectDatasetFile,
   listImportRows,
   publishDatasetImport,
   startDatasetImport,
+  validateRemoteDatasetSource,
 } from '../api/generated/dataset-import';
-import type { BodyStartDatasetImport, ImportReady, ListImportRowsData } from '../api/generated/dataset-import';
+import type { BodyStartDatasetImport, ColumnMapping, ImportReady, ListImportRowsData, PreparedRemoteSource, SourceInspection } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
 import { errorMessage, requestError } from '../requests';
 import { dataPath, downloadFile, formatLabels, pendingPublish, rememberPublish, versionPath } from './dataset-ui';
 import type { PublishAttempt } from './dataset-ui';
+import { ColumnPicker, describeMapping, mappingError, suggestColumns } from './column-mapping';
 import { PagedRows, RowCounts } from './row-preview';
+import { HuggingFaceSource } from './hugging-face-source';
+import { KaggleSource } from './kaggle-import-controls';
+import { RemoteSourceDetails } from './remote-source-details';
 
 type FormatHint = NonNullable<BodyStartDatasetImport['format_hint']>;
 type RowFilter = NonNullable<NonNullable<ListImportRowsData['query']>['status']>;
@@ -26,8 +32,13 @@ export function ImportDataset({ client }: { client: Client }) {
   const publishing = useRef<AbortController | null>(null);
   const attempt = useRef<PublishAttempt | null>(null);
   const [recovery, setRecovery] = useState(pendingPublish);
+  const [input, setInput] = useState<'file' | 'hugging_face' | 'kaggle'>('file');
   const [file, setFile] = useState<File | null>(null);
-  const [format, setFormat] = useState<FormatHint>('auto');
+  const [remote, setRemote] = useState<PreparedRemoteSource | null>(null);
+  const [format, setFormat] = useState<FormatHint | 'mapped'>('auto');
+  const [inspection, setInspection] = useState<SourceInspection | null>(null);
+  const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [name, setName] = useState('');
   const [review, setReview] = useState<ImportReady | null>(null);
   const [pendingImportId, setPendingImportId] = useState<string | null>(null);
@@ -59,15 +70,57 @@ export function ImportDataset({ client }: { client: Client }) {
     return interrupted;
   }
 
-  function choose(next: File) {
+  function applyInspection(next: SourceInspection) {
+    const { columns, container } = next;
+    setInspection(next);
+    setMapping(suggestColumns(next));
+    // Keep existing JSONL validation, including rejection of mixed message/Alpaca files.
+    const native = container === 'jsonl' && (columns.includes('messages') ||
+      (columns.includes('instruction') && columns.includes('output') && !columns.includes('context') && !columns.includes('system')));
+    setFormat(native ? 'auto' : 'mapped');
+  }
+
+  function resetSource() {
     resetReview();
+    setFile(null);
+    setRemote(null);
+    setFormat('auto');
+    setName('');
+    setInspection(null);
+    setMapping(null);
+    setInspecting(false);
+  }
+
+  function usePreparedSource(next: PreparedRemoteSource) {
+    setRemote(next);
+    setName(next.provenance.dataset_id.split('/').at(-1)?.slice(0, 200) || next.filename);
+    applyInspection(next.inspection);
+  }
+
+  async function choose(next: File) {
+    resetSource();
     setFile(next);
     setFormat('auto');
-    setName(next.name.replace(/\.(jsonl|ndjson)$/i, '').slice(0, 200));
+    setName(next.name.replace(/\.(jsonl|ndjson|json|csv|tsv)$/i, '').slice(0, 200));
+    setInspection(null);
+    setMapping(null);
+    setInspecting(true);
+    const controller = new AbortController();
+    validation.current = controller;
+    try {
+      const result = await inspectDatasetFile({ client, signal: controller.signal, body: { file: next } });
+      if (controller.signal.aborted) return;
+      if (!result.data) throw new Error(requestError(result, 'Could not inspect the source columns.'));
+      applyInspection(result.data);
+    } catch (error) {
+      if (!controller.signal.aborted) setFileError(errorMessage(error, 'Could not inspect the source columns.'));
+    } finally {
+      if (!controller.signal.aborted) setInspecting(false);
+    }
   }
 
   async function validate() {
-    if (!file) return;
+    if ((!file && !remote) || !inspection || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping)))) return;
     const resumeId = pendingImportId;
     if (resumeId) setFileError('');
     else if (resetReview()) return;
@@ -78,8 +131,15 @@ export function ImportDataset({ client }: { client: Client }) {
     try {
       let importId = resumeId;
       if (!importId) {
-        const start = await startDatasetImport({ client, signal, body: { file, format_hint: format } });
-        if (!start.data) throw new Error(requestError(start, 'This file could not be uploaded.'));
+        const start = remote ? await validateRemoteDatasetSource({
+          client, signal, path: { source_id: remote.source_id },
+          body: format === 'mapped' ? { mapping } : { format_hint: format },
+        }) : file ? await startDatasetImport({
+          client, signal, body: format === 'mapped' ? { file, mapping: JSON.stringify(mapping) } : { file, format_hint: format },
+        }) : null;
+        if (!start?.data) throw new Error(start
+          ? requestError(start, 'This source could not be opened for validation.')
+          : 'Choose a source first.');
         signal.throwIfAborted();
         importId = start.data.import_id;
         setPendingImportId(importId);
@@ -148,9 +208,10 @@ export function ImportDataset({ client }: { client: Client }) {
           rememberPublish(null);
           resetReview();
           setRecovery(null);
-          setFileError(file
-            ? 'This review is no longer available. Select Validate file to review it again.'
-            : 'This review is no longer available. Choose a file and validate it again.');
+          setFileError(remote
+            ? 'This review is no longer available. Fetch the hosted source again.'
+            : file ? 'This review is no longer available. Select Validate file to review it again.'
+              : 'This review is no longer available. Choose a source and validate it again.');
           return;
         }
         if (result.error?.code === 'idempotency_conflict') setConflictingSave(JSON.stringify(current.body));
@@ -212,36 +273,64 @@ export function ImportDataset({ client }: { client: Client }) {
 
       <section className="panel source-panel" aria-labelledby="source-heading">
         <div className="section-heading">
-          <div><h2 id="source-heading">Source file</h2><p>Messages JSONL or Alpaca JSONL, up to 64 MiB.</p></div>
-          <label className="button button-secondary file-picker">
-            Choose JSONL file
-            <input type="file" accept=".jsonl,.ndjson" disabled={saving} onChange={event => {
+          <div><h2 id="source-heading">{{ file: 'Source file', hugging_face: 'Hugging Face', kaggle: 'Kaggle' }[input]}</h2>
+            {input === 'file' && <p>UTF-8 CSV, TSV or JSONL up to 64 MiB, or a JSON array up to 8 MiB.</p>}
+          </div>
+          <label className="field">Source type
+            <select value={input} disabled={saving} onChange={event => {
+              resetSource();
+              setInput(event.target.value as typeof input);
+            }}>
+              <option value="file">Local file</option>
+              <option value="hugging_face">Hugging Face</option>
+              <option value="kaggle">Kaggle</option>
+            </select>
+          </label>
+          {input === 'file' && <label className="button button-secondary file-picker">
+            Choose file
+            <input type="file" disabled={saving} onChange={event => {
               const selected = event.currentTarget.files?.[0];
-              if (selected) choose(selected);
+              if (selected) void choose(selected);
               event.currentTarget.value = '';
             }} />
-          </label>
+          </label>}
         </div>
-        {file && (
+        {input === 'hugging_face' && <HuggingFaceSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
+        {input === 'kaggle' && <KaggleSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
+        {(file || remote) && (
           <div className="source-controls">
-            <div className="selected-file"><strong>Selected file</strong><span>{file.name}</span></div>
-            <label className="field">Input format
-              <select value={format} disabled={saving} onChange={event => {
+            <div className="selected-file"><strong>{remote ? 'Fetched source' : 'Selected file'}</strong>
+              <span>{file?.name ?? remote?.filename}</span>
+              {remote && <RemoteSourceDetails source={remote.provenance} />}
+            </div>
+            {(!inspection || inspection.container === 'jsonl') ? <label className="field">Input format
+              <select value={format} disabled={saving || inspecting || !inspection} onChange={event => {
                 resetReview();
-                setFormat(event.target.value as FormatHint);
+                setFormat(event.target.value as FormatHint | 'mapped');
               }}>
-                <option value="auto">Auto-detect</option>
-                <option value="messages_jsonl">Messages JSONL</option>
-                <option value="alpaca_jsonl">Alpaca JSONL</option>
+                {inspection && <option value="mapped">Map columns</option>}
+                  <option value="auto">Auto-detect JSONL</option>
+                  <option value="messages_jsonl">Messages JSONL</option>
+                  <option value="alpaca_jsonl">Alpaca JSONL</option>
               </select>
-            </label>
-            <button className="button button-primary" disabled={validating || saving} onClick={() => void validate()}>
-              {validating ? 'Validating…' : pendingImportId ? 'Retry status' : 'Validate file'}
+            </label> : <span className="support-text">Review the mapping below.</span>}
+            <button className="button button-primary" disabled={!inspection || inspecting || validating || saving || (format === 'mapped' && (!mapping || !!mappingError(mapping)))} onClick={() => void validate()}>
+              {validating ? 'Validating…' : pendingImportId ? 'Retry status' : remote ? 'Validate source' : 'Validate file'}
             </button>
           </div>
         )}
-        {validating && <p className="list-status" role="status">Checking the file. Counts will appear when validation finishes.</p>}
+        {inspecting && <p className="list-status" role="status">Checking the file format and columns…</p>}
+        {format === 'mapped' && inspection && mapping && (
+          <ColumnPicker plan={mapping} columns={inspection.columns} disabled={saving} onChange={next => {
+            resetReview();
+            setMapping(next);
+          }} />
+        )}
+        {validating && <p className="list-status" role="status">Checking rows. Counts will appear when validation finishes.</p>}
         {fileError && <p className="error-banner" role="alert">{fileError}</p>}
+        {file && !inspection && !inspecting && fileError && (
+          <button className="button button-secondary" disabled={saving} onClick={() => void choose(file)}>Retry inspection</button>
+        )}
       </section>
 
       {review && counts && (
@@ -308,6 +397,8 @@ function ImportRows({ client, review }: { client: Client; review: ImportReady })
           <button className="button button-secondary" onClick={() => void download()}>Download errors</button>
         )}
       </div>
+      {review.source.provenance && <RemoteSourceDetails source={review.source.provenance} />}
+      {review.source.mapping && <div className="mapping">{describeMapping(review.source.mapping)}</div>}
       {review.source.format === 'alpaca_jsonl' && (
         <div className="mapping">
           <span><code>instruction</code> + <code>input</code> → User</span>
