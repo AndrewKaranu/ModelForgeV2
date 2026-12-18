@@ -299,6 +299,15 @@ class Recovery(ApplyApi):
         self.assertEqual(repeated.json()["install"], "failed")
         self.assertNotIn(identifier, [job for job, _ in self.runner.started])
 
+    def test_orphaned_launch_intent_is_not_displayed_as_retryable_pending(self):
+        proposal = self.proposal()
+        identifier = proposal["confirmation_id"]
+        self.service._record_consent(rapi.ApplyConsent.model_validate(self.consent(proposal)))
+        self.orch._intent(identifier).write_text("journal is missing but a launch was authorized")
+        self.assertEqual(self.client.get(f"{BASE}/recovery").json()["code"], "recovery_unavailable")
+        self.assertEqual(self.client.get(f"{BASE}/{identifier}").json()["code"], "recovery_unavailable")
+        self.assertNotIn(identifier, [job for job, _ in self.runner.started])
+
     def test_corrupt_or_capped_recovery_is_not_reported_as_no_saved_install(self):
         proposal, _ = self.install()
         with patch.object(rapi, "_MAX_RECOVERY_ENTRIES", 0):
