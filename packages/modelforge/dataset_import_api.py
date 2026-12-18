@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from starlette.exceptions import HTTPException
 
 from .dataset_contracts import (
+    ColumnMapping,
     ConversationRow,
     DatasetFormat,
     DatasetManifest,
@@ -18,6 +19,7 @@ from .dataset_contracts import (
     NonBlank,
     RejectedRow,
     Sha256Digest,
+    SourceContainer,
     SplitRole,
     SplitSeed,
     ValidationSummary,
@@ -33,6 +35,11 @@ NDJSON = "application/x-ndjson"
 
 class _ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class SourceInspection(_ApiModel):
+    container: SourceContainer
+    columns: tuple[str, ...]
 
 
 class ImportPending(_ApiModel):
@@ -242,7 +249,9 @@ class _ImportRoute(APIRoute):
 
 
 class DatasetImportService(Protocol):
-    async def start_import(self, file: UploadFile, format_hint: ImportFormat) -> ImportPending: ...
+    async def inspect_file(self, file: UploadFile) -> SourceInspection: ...
+
+    async def start_import(self, file: UploadFile, format_hint: ImportFormat | ColumnMapping) -> ImportPending: ...
 
     async def import_status(self, import_id: str) -> ImportStatus: ...
 
@@ -320,14 +329,33 @@ dataset_import_router = APIRouter(prefix="/api/datasets", route_class=_ImportRou
 
 
 @dataset_import_router.post(
+    "/imports/inspect", responses=_errors(400, 413, 422), operation_id="inspectDatasetFile",
+)
+async def inspect_file(
+    service: Service, file: Annotated[UploadFile, File(json_schema_extra={"format": "binary"})],
+) -> SourceInspection:
+    """Inspect a local upload for column mapping without staging or publishing it."""
+    return await service.inspect_file(file)
+
+
+@dataset_import_router.post(
     "/imports", status_code=202, responses=_errors(400, 413, 422, 503), operation_id="startDatasetImport",
 )
 async def start_import(
     service: Service,
     file: Annotated[UploadFile, File(json_schema_extra={"format": "binary"})],
     format_hint: Annotated[ImportFormat, Form()] = "auto",
+    mapping: Annotated[str | None, Form(max_length=8192, description="ColumnMapping as JSON.")] = None,
 ) -> ImportPending:
-    return await service.start_import(file, format_hint)
+    if mapping is None:
+        return await service.start_import(file, format_hint)
+    if format_hint != "auto":
+        raise DatasetImportError("invalid_request", "Choose either automatic column mapping or a fixed JSONL format.")
+    try:
+        plan = ColumnMapping.model_validate_json(mapping)
+    except ValueError:
+        raise DatasetImportError("invalid_request", "Map messages or choose distinct user and assistant columns.") from None
+    return await service.start_import(file, plan)
 
 
 @dataset_import_router.get("/imports/{import_id}", responses=_errors(404, 410, 422), operation_id="getDatasetImport")

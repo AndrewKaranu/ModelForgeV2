@@ -24,6 +24,7 @@ from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import (
     SPLIT_ROLES,
     ArtifactRef,
+    ColumnMapping,
     ConversationRow,
     DatasetManifest,
     DatasetShard,
@@ -52,10 +53,12 @@ from .dataset_import_api import (
     PublishSplitRequest,
     RejectedPreviewRow,
     RowFilter,
+    SourceInspection,
     SplitPreview,
     SplitPublication,
     SplitSettings,
 )
+from .dataset_intake import inspect_source
 from .dataset_jsonl import ParsedDataset, validate_jsonl
 from .dataset_splits import SPLITTER_VERSION, SplitPlan, plan_split
 from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
@@ -71,7 +74,7 @@ _LOGGER = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class _StagedImport:
     filename: str
-    hint: ImportFormat
+    hint: ImportFormat | ColumnMapping
     source: ArtifactRef
     expires_at: datetime
     result: ParsedDataset | ImportFailure | None
@@ -127,7 +130,10 @@ class LocalDatasetImportService:
         except _STORAGE_ERRORS as error:
             _LOGGER.warning("Could not persist import validation state (%s)", type(error).__name__)
 
-    async def start_import(self, file: UploadFile, format_hint: ImportFormat) -> ImportPending:
+    async def inspect_file(self, file: UploadFile) -> SourceInspection:
+        return await run_in_threadpool(inspect_source, file.file, self.max_upload_bytes, file.filename)
+
+    async def start_import(self, file: UploadFile, format_hint: ImportFormat | ColumnMapping) -> ImportPending:
         import_id = uuid4().hex
         try:
             await run_in_threadpool(self._stage, import_id, file, format_hint)
@@ -137,19 +143,22 @@ class LocalDatasetImportService:
         self._schedule(import_id)
         return ImportPending(import_id=import_id, state="validating")
 
-    def _stage(self, import_id: str, upload: UploadFile, hint: ImportFormat) -> None:
+    def _stage(self, import_id: str, upload: UploadFile, hint: ImportFormat | ColumnMapping) -> None:
         if upload.file.seek(0, os.SEEK_END) > self.max_upload_bytes:
             raise DatasetImportError("payload_too_large", f"Choose a file no larger than {self.max_upload_bytes} bytes.")
         upload.file.seek(0)
         source = self.store.artifacts.put(upload.file)
         filename = upload.filename if upload.filename and upload.filename.strip() else "upload.jsonl"
+        # The hint column is opaque TEXT. Persist the plan before scheduling, so a controller
+        # restart replays exactly the selected mapping rather than inferring a new one.
+        stored_hint = hint.model_dump_json() if isinstance(hint, ColumnMapping) else hint
         expiry = (self.clock() + self.ttl).astimezone(UTC).isoformat(timespec="microseconds")
         with self.store.connection() as connection, connection:
             connection.execute("""
                 INSERT INTO dataset_imports (
                     import_id, filename, format_hint, source_sha256, source_size_bytes, expires_at
                 ) VALUES (?, ?, ?, ?, ?, ?)
-            """, (import_id, filename, hint, source.sha256, source.size_bytes, expiry))
+            """, (import_id, filename, stored_hint, source.sha256, source.size_bytes, expiry))
 
     def _get_stage(self, import_id: str) -> _StagedImport:
         with self.store.connection() as connection:
@@ -160,6 +169,8 @@ class LocalDatasetImportService:
         if row is None:
             raise DatasetImportError("import_not_found", "Choose a file to start a new import.")
         filename, hint, digest, size, expiry, result = row
+        if hint.startswith("{"):
+            hint = ColumnMapping.model_validate_json(hint)
         expires_at = datetime.fromisoformat(expiry)
         self._check_expiry(expires_at)
         return _StagedImport(
@@ -310,7 +321,8 @@ class LocalDatasetImportService:
             raise DatasetImportError("exclusion_confirmation_required", "Confirm that the rejected rows should be excluded.")
 
         manifest = DatasetManifest(
-            schema_version=1, dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
+            schema_version=3 if data.source.mapping else 1,
+            dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
             name=request.name, created_at=self.clock(), sources=(data.source,), shards=(data.shard,),
             validation=data.validation, rejection_report=data.rejection_report,
         )
@@ -441,7 +453,8 @@ class LocalDatasetImportService:
         shards = self._write_split_shards(parent, plan.roles)
         created_at = self.clock()
         manifests = tuple(DatasetManifest(
-            schema_version=2, dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
+            schema_version=3 if parent.schema_version == 3 else 2,
+            dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
             name=f"{parent.name} · {member.role}", created_at=created_at, sources=parent.sources,
             shards=(shards[member.role],),
             validation=ValidationSummary(

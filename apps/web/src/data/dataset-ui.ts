@@ -4,7 +4,7 @@ export type VersionPath = { dataset_id: string; version_id: string };
 
 export const dataPath = '#/data';
 export const importPath = '#/data/import';
-export const formatLabels = { messages_jsonl: 'Messages JSONL', alpaca_jsonl: 'Alpaca JSONL' };
+export const formatLabels = { messages_jsonl: 'Messages JSONL', alpaca_jsonl: 'Alpaca JSONL', mapped: 'Mapped columns' };
 
 export function versionPath({ dataset_id, version_id }: VersionPath) {
   return `#/data/${encodeURIComponent(dataset_id)}/versions/${encodeURIComponent(version_id)}`;

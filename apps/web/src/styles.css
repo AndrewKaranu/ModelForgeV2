@@ -126,6 +126,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dataset-link span { margin-left: 5px; }
 
 .source-panel { padding: 20px; }
+.column-picker { min-width: 0; border: 0; margin: 20px 0 0; padding: 0; overflow-wrap: anywhere; }
+.column-picker legend { padding: 0; font-weight: 650; }
+.column-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; margin-top: 12px; }
+.column-fields .field { min-width: 0; align-content: end; }
+.column-picker .support-text { margin: 10px 0 0; }
+
 .file-picker { position: relative; cursor: pointer; }
 .file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .file-picker:focus-within { outline: 3px solid #168573; outline-offset: 3px; }

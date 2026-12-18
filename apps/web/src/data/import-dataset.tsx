@@ -3,15 +3,17 @@ import type { FormEvent } from 'react';
 import {
   downloadImportRejections,
   getDatasetImport,
+  inspectDatasetFile,
   listImportRows,
   publishDatasetImport,
   startDatasetImport,
 } from '../api/generated/dataset-import';
-import type { BodyStartDatasetImport, ImportReady, ListImportRowsData } from '../api/generated/dataset-import';
+import type { BodyStartDatasetImport, ColumnMapping, ImportReady, ListImportRowsData, SourceInspection } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
 import { errorMessage, requestError } from '../requests';
 import { dataPath, downloadFile, formatLabels, pendingPublish, rememberPublish, versionPath } from './dataset-ui';
 import type { PublishAttempt } from './dataset-ui';
+import { ColumnPicker, describeMapping, mappingError, suggestColumns } from './column-mapping';
 import { PagedRows, RowCounts } from './row-preview';
 
 type FormatHint = NonNullable<BodyStartDatasetImport['format_hint']>;
@@ -27,7 +29,10 @@ export function ImportDataset({ client }: { client: Client }) {
   const attempt = useRef<PublishAttempt | null>(null);
   const [recovery, setRecovery] = useState(pendingPublish);
   const [file, setFile] = useState<File | null>(null);
-  const [format, setFormat] = useState<FormatHint>('auto');
+  const [format, setFormat] = useState<FormatHint | 'mapped'>('auto');
+  const [inspection, setInspection] = useState<SourceInspection | null>(null);
+  const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [name, setName] = useState('');
   const [review, setReview] = useState<ImportReady | null>(null);
   const [pendingImportId, setPendingImportId] = useState<string | null>(null);
@@ -59,15 +64,36 @@ export function ImportDataset({ client }: { client: Client }) {
     return interrupted;
   }
 
-  function choose(next: File) {
+  async function choose(next: File) {
     resetReview();
     setFile(next);
     setFormat('auto');
-    setName(next.name.replace(/\.(jsonl|ndjson)$/i, '').slice(0, 200));
+    setName(next.name.replace(/\.(jsonl|ndjson|json|csv|tsv)$/i, '').slice(0, 200));
+    setInspection(null);
+    setMapping(null);
+    setInspecting(true);
+    const controller = new AbortController();
+    validation.current = controller;
+    try {
+      const result = await inspectDatasetFile({ client, signal: controller.signal, body: { file: next } });
+      if (controller.signal.aborted) return;
+      if (!result.data) throw new Error(requestError(result, 'Could not inspect the source columns.'));
+      const { columns, container } = result.data;
+      setInspection(result.data);
+      setMapping(suggestColumns(result.data));
+      // Keep existing JSONL validation, including rejection of mixed message/Alpaca files.
+      const native = container === 'jsonl' && (columns.includes('messages') ||
+        (columns.includes('instruction') && columns.includes('output') && !columns.includes('context') && !columns.includes('system')));
+      if (!native) setFormat('mapped');
+    } catch (error) {
+      if (!controller.signal.aborted) setFileError(errorMessage(error, 'Could not inspect the source columns.'));
+    } finally {
+      if (!controller.signal.aborted) setInspecting(false);
+    }
   }
 
   async function validate() {
-    if (!file) return;
+    if (!file || !inspection || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping)))) return;
     const resumeId = pendingImportId;
     if (resumeId) setFileError('');
     else if (resetReview()) return;
@@ -78,7 +104,9 @@ export function ImportDataset({ client }: { client: Client }) {
     try {
       let importId = resumeId;
       if (!importId) {
-        const start = await startDatasetImport({ client, signal, body: { file, format_hint: format } });
+        const body: BodyStartDatasetImport = format === 'mapped'
+          ? { file, mapping: JSON.stringify(mapping) } : { file, format_hint: format };
+        const start = await startDatasetImport({ client, signal, body });
         if (!start.data) throw new Error(requestError(start, 'This file could not be uploaded.'));
         signal.throwIfAborted();
         importId = start.data.import_id;
@@ -212,12 +240,12 @@ export function ImportDataset({ client }: { client: Client }) {
 
       <section className="panel source-panel" aria-labelledby="source-heading">
         <div className="section-heading">
-          <div><h2 id="source-heading">Source file</h2><p>Messages JSONL or Alpaca JSONL, up to 64 MiB.</p></div>
+          <div><h2 id="source-heading">Source file</h2><p>UTF-8 CSV, TSV or JSONL up to 64 MiB, or a JSON array up to 8 MiB.</p></div>
           <label className="button button-secondary file-picker">
-            Choose JSONL file
-            <input type="file" accept=".jsonl,.ndjson" disabled={saving} onChange={event => {
+            Choose file
+            <input type="file" disabled={saving} onChange={event => {
               const selected = event.currentTarget.files?.[0];
-              if (selected) choose(selected);
+              if (selected) void choose(selected);
               event.currentTarget.value = '';
             }} />
           </label>
@@ -225,23 +253,34 @@ export function ImportDataset({ client }: { client: Client }) {
         {file && (
           <div className="source-controls">
             <div className="selected-file"><strong>Selected file</strong><span>{file.name}</span></div>
-            <label className="field">Input format
-              <select value={format} disabled={saving} onChange={event => {
+            {(!inspection || inspection.container === 'jsonl') ? <label className="field">Input format
+              <select value={format} disabled={saving || inspecting || !inspection} onChange={event => {
                 resetReview();
-                setFormat(event.target.value as FormatHint);
+                setFormat(event.target.value as FormatHint | 'mapped');
               }}>
-                <option value="auto">Auto-detect</option>
-                <option value="messages_jsonl">Messages JSONL</option>
-                <option value="alpaca_jsonl">Alpaca JSONL</option>
+                {inspection && <option value="mapped">Map columns</option>}
+                  <option value="auto">Auto-detect JSONL</option>
+                  <option value="messages_jsonl">Messages JSONL</option>
+                  <option value="alpaca_jsonl">Alpaca JSONL</option>
               </select>
-            </label>
-            <button className="button button-primary" disabled={validating || saving} onClick={() => void validate()}>
+            </label> : <span className="support-text">Review the mapping below.</span>}
+            <button className="button button-primary" disabled={!inspection || inspecting || validating || saving || (format === 'mapped' && (!mapping || !!mappingError(mapping)))} onClick={() => void validate()}>
               {validating ? 'Validating…' : pendingImportId ? 'Retry status' : 'Validate file'}
             </button>
           </div>
         )}
+        {inspecting && <p className="list-status" role="status">Checking the file format and columns…</p>}
+        {format === 'mapped' && inspection && mapping && (
+          <ColumnPicker plan={mapping} columns={inspection.columns} disabled={saving} onChange={next => {
+            resetReview();
+            setMapping(next);
+          }} />
+        )}
         {validating && <p className="list-status" role="status">Checking the file. Counts will appear when validation finishes.</p>}
         {fileError && <p className="error-banner" role="alert">{fileError}</p>}
+        {file && !inspection && !inspecting && fileError && (
+          <button className="button button-secondary" disabled={saving} onClick={() => void choose(file)}>Retry inspection</button>
+        )}
       </section>
 
       {review && counts && (
@@ -308,6 +347,7 @@ function ImportRows({ client, review }: { client: Client; review: ImportReady })
           <button className="button button-secondary" onClick={() => void download()}>Download errors</button>
         )}
       </div>
+      {review.source.mapping && <div className="mapping">{describeMapping(review.source.mapping)}</div>}
       {review.source.format === 'alpaca_jsonl' && (
         <div className="mapping">
           <span><code>instruction</code> + <code>input</code> → User</span>

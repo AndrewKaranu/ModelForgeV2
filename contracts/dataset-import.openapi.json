@@ -76,6 +76,21 @@
         "title": "AssistantMessage",
         "type": "object"
       },
+      "Body_inspectDatasetFile": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_inspectDatasetFile",
+        "type": "object"
+      },
       "Body_startDatasetImport": {
         "properties": {
           "file": {
@@ -100,12 +115,106 @@
             ],
             "default": "auto",
             "title": "Format Hint"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ColumnMapping as JSON.",
+            "title": "Mapping"
           }
         },
         "required": [
           "file"
         ],
         "title": "Body_startDatasetImport",
+        "type": "object"
+      },
+      "ColumnMapping": {
+        "additionalProperties": false,
+        "description": "An explicit, replayable mapping. Field names are literal top-level keys, never expressions.",
+        "properties": {
+          "container": {
+            "enum": [
+              "jsonl",
+              "json_array",
+              "csv",
+              "tsv"
+            ],
+            "title": "Container",
+            "type": "string"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "messages": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messages"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "response": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response"
+          },
+          "system": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System"
+          }
+        },
+        "required": [
+          "container"
+        ],
+        "title": "ColumnMapping",
         "type": "object"
       },
       "ConversationRow": {
@@ -265,7 +374,7 @@
             ]
           },
           "schema_version": {
-            "maximum": 2.0,
+            "maximum": 3.0,
             "minimum": 1.0,
             "title": "Schema Version",
             "type": "integer"
@@ -343,12 +452,30 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "messages_jsonl",
-              "alpaca_jsonl"
+            "anyOf": [
+              {
+                "enum": [
+                  "messages_jsonl",
+                  "alpaca_jsonl"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "mapped",
+                "type": "string"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnMapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_id": {
             "title": "Source Id",
@@ -804,6 +931,34 @@
           "issues"
         ],
         "title": "RejectedRow",
+        "type": "object"
+      },
+      "SourceInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "container": {
+            "enum": [
+              "jsonl",
+              "json_array",
+              "csv",
+              "tsv"
+            ],
+            "title": "Container",
+            "type": "string"
+          }
+        },
+        "required": [
+          "container",
+          "columns"
+        ],
+        "title": "SourceInspection",
         "type": "object"
       },
       "SourceRow": {
@@ -1512,6 +1667,68 @@
           }
         },
         "summary": "Start Import",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/imports/inspect": {
+      "post": {
+        "description": "Inspect a local upload for column mapping without staging or publishing it.",
+        "operationId": "inspectDatasetFile",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_inspectDatasetFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceInspection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Inspect File",
         "tags": [
           "datasets"
         ]

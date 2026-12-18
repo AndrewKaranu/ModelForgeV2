@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
+import type { DownloadDatasetVersionRejectionsData, DownloadDatasetVersionRejectionsErrors, DownloadDatasetVersionRejectionsResponses, DownloadImportRejectionsData, DownloadImportRejectionsErrors, DownloadImportRejectionsResponses, GetDatasetImportData, GetDatasetImportErrors, GetDatasetImportResponses, GetDatasetVersionData, GetDatasetVersionErrors, GetDatasetVersionRefData, GetDatasetVersionRefErrors, GetDatasetVersionRefResponses, GetDatasetVersionResponses, InspectDatasetFileData, InspectDatasetFileErrors, InspectDatasetFileResponses, ListDatasetsData, ListDatasetsErrors, ListDatasetsResponses, ListDatasetVersionRowsData, ListDatasetVersionRowsErrors, ListDatasetVersionRowsResponses, ListImportRowsData, ListImportRowsErrors, ListImportRowsResponses, PreviewDatasetSplitsData, PreviewDatasetSplitsErrors, PreviewDatasetSplitsResponses, PublishDatasetImportData, PublishDatasetImportErrors, PublishDatasetImportResponses, PublishDatasetSplitsData, PublishDatasetSplitsErrors, PublishDatasetSplitsResponses, StartDatasetImportData, StartDatasetImportErrors, StartDatasetImportResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -29,6 +29,21 @@ export const listDatasets = <ThrowOnError extends boolean = false>(options?: Opt
 export const startDatasetImport = <ThrowOnError extends boolean = false>(options: Options<StartDatasetImportData, ThrowOnError>): RequestResult<StartDatasetImportResponses, StartDatasetImportErrors, ThrowOnError> => (options.client ?? client).post<StartDatasetImportResponses, StartDatasetImportErrors, ThrowOnError>({
     ...formDataBodySerializer,
     url: '/api/datasets/imports',
+    ...options,
+    headers: {
+        'Content-Type': null,
+        ...options.headers
+    }
+});
+
+/**
+ * Inspect File
+ *
+ * Inspect a local upload for column mapping without staging or publishing it.
+ */
+export const inspectDatasetFile = <ThrowOnError extends boolean = false>(options: Options<InspectDatasetFileData, ThrowOnError>): RequestResult<InspectDatasetFileResponses, InspectDatasetFileErrors, ThrowOnError> => (options.client ?? client).post<InspectDatasetFileResponses, InspectDatasetFileErrors, ThrowOnError>({
+    ...formDataBodySerializer,
+    url: '/api/datasets/imports/inspect',
     ...options,
     headers: {
         'Content-Type': null,

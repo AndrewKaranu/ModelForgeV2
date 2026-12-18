@@ -149,3 +149,67 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
   await page.getByRole('heading', { name: 'Source file' }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('keep failed inspection actionable, then map an extensionless CSV and save and reopen the mapping', { timeout: 35000 }, async t => {
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const data = await mkdtemp(join(tmpdir(), 'modelforge-mapping-'));
+  let worker;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await stop(worker);
+    await rm(data, { recursive: true, force: true });
+  });
+  worker = await controller(controllerPython(), data, port, origin);
+  browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(7000);
+  await page.goto(origin + '/#/data/import');
+  const picker = page.locator('input[type=file]');
+  const validate = page.getByRole('button', { name: 'Validate file' });
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/datasets/imports')) {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await picker.setInputFiles({ name: 'headers.csv', mimeType: 'text/csv', buffer: Buffer.from('question,answer\n') });
+  await page.getByRole('alert').getByText(/column headers but no data rows/).waitFor();
+  assert(await validate.isDisabled());
+  assert.deepEqual(posts, ['/api/datasets/imports/inspect']);
+
+  // A transient inspection failure can retry the same selected bytes, without starting validation.
+  await page.route('**/api/datasets/imports/inspect', route => route.abort(), { times: 1 });
+  await picker.setInputFiles({ name: 'no-extension', mimeType: 'text/plain',
+    buffer: Buffer.from('ask,response,context,category\nQuestion,Answer,Info,Other\nMissing,,Info,Other') });
+  await page.getByText('no-extension', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Retry inspection' }).waitFor();
+  assert(await validate.isDisabled());
+  await page.getByRole('button', { name: 'Retry inspection' }).click();
+  await page.getByText('Map columns · CSV').waitFor();
+  assert.deepEqual(posts, Array(3).fill('/api/datasets/imports/inspect'));
+  assert(await validate.isDisabled());
+  await page.getByLabel('User prompt').selectOption('ask');
+  assert.equal(await page.getByLabel('Assistant response').inputValue(), 'response');
+  await validate.click();
+  await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+  assert.deepEqual(await counts(page), ['2', '1', '1']);
+  await page.getByLabel('Context (optional)').selectOption('');
+  assert.equal(await page.getByRole('heading', { name: 'Row preview' }).count(), 0);
+  await validate.click();
+  await page.getByRole('checkbox', { name: 'Exclude 1 invalid row' }).check();
+  await page.getByRole('button', { name: 'Save 1 valid row' }).click();
+  await page.getByRole('heading', { name: 'Saved rows' }).waitFor();
+  await page.reload();
+  await page.getByText('CSV · ask → User prompt · response → Assistant response').waitFor();
+  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await picker.setInputFiles({ name: 'dolly.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify([{instruction: 'Summarize', context: 'Text', response: 'Summary'}])) });
+  await page.getByText('Map columns · JSON array').waitFor();
+  assert.equal(await page.getByLabel('User prompt').inputValue(), 'instruction');
+  assert.equal(await page.getByLabel('Context (optional)').inputValue(), 'context');
+  await validate.click();
+  await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+  assert.deepEqual(await counts(page), ['1', '1', '0']);
+});
