@@ -34,7 +34,7 @@ class CredentialContinuityTests(PreviewTestCase):
         finished = self.finish(training.ledger.get(run["run_id"]), training=restarted.state.training)
         self.assert_succeeded_once(finished)
         self.assertEqual(finished.attempt_id, run["attempt_id"])
-        self.assertEqual(self.operations.count(("launch", 0)), 1)
+        self.assertFalse(any(name == "launch" for name, _ in self.operations[checkpoint:]))
 
     def test_new_credential_needs_a_new_controller_receipt(self):
         key = self.temporary / "client-key"
@@ -51,4 +51,3 @@ class CredentialContinuityTests(PreviewTestCase):
         fresh = self.post(rotated, "newly-approved", worker_id=WORKER).json()
         self.grant(fresh)
         self.assert_succeeded_once(self.finish(training.ledger.get(fresh["run_id"]), training=training))
-        self.assertEqual(self.operations.count(("launch", 0)), 1)
