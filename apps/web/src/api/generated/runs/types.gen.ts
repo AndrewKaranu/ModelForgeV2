@@ -221,6 +221,12 @@ export type ComparableEval = {
      * Rows
      */
     rows: Array<EvalRowChange>;
+    /**
+     * Tuned Overlap
+     *
+     * Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.
+     */
+    tuned_overlap?: number | null;
 };
 
 /**
@@ -564,6 +570,22 @@ export type EvalCountDelta = {
      * Kind
      */
     kind: 'json' | 'tool_call' | 'text' | 'overall';
+    /**
+     * Paired Base Correct
+     */
+    paired_base_correct: number;
+    /**
+     * Paired Delta Correct
+     */
+    paired_delta_correct: number;
+    /**
+     * Paired Total
+     */
+    paired_total: number;
+    /**
+     * Paired Tuned Correct
+     */
+    paired_tuned_correct: number;
     tuned: EvalCounts;
 };
 
@@ -788,7 +810,7 @@ export type EvalRowChange = {
     /**
      * Change
      */
-    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong';
+    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong' | 'not_paired';
     /**
      * Kind
      */

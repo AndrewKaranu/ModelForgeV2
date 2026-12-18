@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from types import SimpleNamespace
@@ -114,6 +114,23 @@ class EvaluationJobTests(TrainingTestCase):
             output = client.get(f"/api/runs/{base.run_id}/attempts/{base.attempt_id}/output").json()
             self.assertNotIn(PRIVATE_OUTPUT, output["text"])
             self.assertEqual(client.get(f"/api/runs/{base.run_id}/checkpoints").json()["checkpoints"], [])
+
+            # Replay historical bytes through the committed artifact and comparison endpoints.
+            for overlap in ({}, {"overlap": None}):
+                with self.subTest(overlap=overlap):
+                    historical = dict(adapted)
+                    del historical["overlap"]
+                    raw = json.dumps({**historical, **overlap}).encode()
+                    with self.assertRaises(ValueError):
+                        EvalReport.model_validate_json(raw)  # New publication stays strict.
+                    ref = self.store.artifacts.put(io.BytesIO(raw))
+                    with closing(sqlite3.connect(self.ledger.database_path)) as db, db:
+                        db.execute("UPDATE runs SET artifact_json = ? WHERE run_id = ?",
+                                   (ref.model_dump_json(), tuned.run_id))
+                    restored = client.get(f"/api/runs/{tuned.run_id}/artifact").json()
+                    self.assertEqual(restored, {**adapted, "overlap": None})
+                    comparison = client.get(f"/api/evaluations/compare?base={base.run_id}&tuned={tuned.run_id}")
+                    self.assertEqual(comparison.json(), {**counts, "tuned_overlap": None})
 
     def test_older_local_adapter_uses_current_compatible_evidence_without_rewriting_lineage(self):
         recipe_id = "local-hf-" + "a" * 24

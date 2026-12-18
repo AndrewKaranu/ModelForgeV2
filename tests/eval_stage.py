@@ -53,9 +53,11 @@ def main() -> None:
                 wrap_call = False
         if spec.config.model.kind == "base" and index == 1:
             output = PRIVATE_OUTPUT
+        failed = index == plan.get("fail_base_case") and spec.config.model.kind == "base"
         raw = EvalRawCase(
             row_id=row.row_id, prompt_sha256=ArtifactRef.from_bytes(row.row_id.encode()).sha256, prompt_tokens=24,
-            output_tokens=4, output=output, finish="stop",
+            output_tokens=0 if failed else 4, output="" if failed else output, finish="error" if failed else "stop",
+            error_code="generation_failed" if failed else None,
         )
         outputs.append(raw.model_dump_json())
         channel.send(EvalProgress(type="eval_progress", done=index, total=len(rows)))

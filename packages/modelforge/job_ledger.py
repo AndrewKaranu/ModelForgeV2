@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import ValidationError
+from pydantic import NonNegativeInt, ValidationError
 
 from .artifact_store import ArtifactIntegrityError, ArtifactStore
 from .checkpoint_store import CheckpointError, check_resume, checkpoint_id, damaged_checkpoint
@@ -181,6 +181,12 @@ def _worker(row: sqlite3.Row) -> WorkerContact | None:
     elif age > _CONNECTED_FOR:
         health = "stale"
     return WorkerContact(worker_id=row["worker_id"], health=health, last_contact_at=last_contact_at)
+
+
+class _CommittedEvalReport(EvalReport):
+    """Older saved reports can omit overlap; API responses normalize it to null."""
+
+    overlap: NonNegativeInt | None = None
 
 
 class JobLedger:
@@ -1145,7 +1151,10 @@ class JobLedger:
         if run.artifact is None:
             raise JobError("artifact_not_found", "This run does not have a committed artifact.")
         with self.artifacts.open(run.artifact) as stream:
-            artifact = RUN_ARTIFACT.validate_json(stream.read())
+            if run.kind == "eval":
+                artifact = _CommittedEvalReport.model_validate_json(stream.read(), context="committed_artifact")
+            else:
+                artifact = RUN_ARTIFACT.validate_json(stream.read())
         expected = (run.run_id, run.attempt_id, _ARTIFACT_KINDS[run.kind])
         if (artifact.run_id, artifact.attempt_id, artifact.kind) != expected:
             raise ArtifactIntegrityError("The stored artifact does not match this run, attempt, and kind")
