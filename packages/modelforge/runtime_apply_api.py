@@ -318,6 +318,10 @@ class RuntimeApplyService:
         proposal, _ = saved
         try:
             if self._bound_install(proposal) is None:
+                # Consent can precede a job, but an orphaned launch intent means
+                # the missing journal is not evidence that nothing was started.
+                if os.path.lexists(self.orchestrator._intent(job_id)):
+                    raise _Refused("recovery_unavailable")
                 return ApplyStatus(
                     confirmation_id=job_id, install=PENDING, installed=False, activation="not_started",
                     activation_reason=None, activated=False, gpu_verification="not_verified",
