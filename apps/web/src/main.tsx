@@ -12,6 +12,7 @@ import { ExperimentPage } from './experiments/experiment-page';
 import { ExperimentNotFound, Experiments } from './experiments/experiments';
 import { StartExperiment } from './experiments/start-experiment';
 import { StartEvaluation } from './evaluation/start-evaluation';
+import { FirstRun, firstRunPath } from './onboarding/first-run';
 import { ComputePage } from './settings/compute-page';
 import { computePath, parseSettingsRoute } from './settings/compute-data';
 import { RunPage } from './runs/run-page';
@@ -83,6 +84,7 @@ function App() {
 
   const version = parseVersionPath(route);
   const importing = route === importPath;
+  const firstRun = route === firstRunPath;
   return (
     <div className="workbench">
       <header className="topbar">
@@ -94,8 +96,9 @@ function App() {
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="Workbench">
+            <a href={firstRunPath} aria-current={firstRun ? 'page' : undefined}>First run</a>
             <p className="nav-group">Data</p>
-            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+            <a href={dataPath} aria-current={!firstRun && !importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
             <p className="nav-group">Models</p>
             <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
@@ -109,7 +112,8 @@ function App() {
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} datasetClient={client} runId={runRoute.runId} tab={runRoute.tab} />
+          {firstRun ? <FirstRun controller={status} />
+            : runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} datasetClient={client} runId={runRoute.runId} tab={runRoute.tab} />
             : runRoute?.page === 'list' ? <Runs client={runClient} />
             : runRoute?.page === 'start' ? <StartRun client={client} runClient={runClient} />
             : runRoute ? <RunNotFound message="This page doesn’t exist." />
