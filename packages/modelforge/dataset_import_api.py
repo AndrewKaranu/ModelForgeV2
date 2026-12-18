@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Uplo
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from starlette.exceptions import HTTPException
 
@@ -18,6 +19,7 @@ from .dataset_contracts import (
     DatasetSource,
     NonBlank,
     RejectedRow,
+    RemoteSourceProvenance,
     Sha256Digest,
     SourceContainer,
     SplitRole,
@@ -40,6 +42,57 @@ class _ApiModel(BaseModel):
 class SourceInspection(_ApiModel):
     container: SourceContainer
     columns: tuple[str, ...]
+
+
+HubDatasetId = Annotated[str, Field(
+    max_length=193, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,95})?$",
+)]
+HubRevision = Annotated[str, Field(max_length=96, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")]
+HubCommit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+HubSplit = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\p{Cc}]+$")]
+
+
+class HuggingFaceDatasetRequest(_ApiModel):
+    dataset_id: HubDatasetId
+    revision: HubRevision = "main"
+
+
+class HuggingFaceDataset(_ApiModel):
+    dataset_id: HubDatasetId
+    revision: HubCommit
+    files: tuple[str, ...]
+    files_truncated: bool
+
+
+class HuggingFaceSampleRequest(HuggingFaceDatasetRequest):
+    mode: Literal["sample"]
+    config: HubSplit
+    split: HubSplit
+    offset: Annotated[int, Field(ge=0, le=1_000_000_000)]
+    length: Annotated[int, Field(ge=1, le=100)]
+
+
+class HuggingFaceFileRequest(HuggingFaceDatasetRequest):
+    mode: Literal["file"]
+    file_path: Annotated[NonBlank, Field(max_length=512)]
+
+
+HuggingFaceImportRequest = Annotated[
+    HuggingFaceSampleRequest | HuggingFaceFileRequest, Field(discriminator="mode"),
+]
+
+
+class PreparedRemoteSource(_ApiModel):
+    source_id: NonBlank
+    filename: NonBlank
+    inspection: SourceInspection
+    provenance: RemoteSourceProvenance
+    expires_at: AwareDatetime
+
+
+class ValidateRemoteSource(_ApiModel):
+    format_hint: ImportFormat = "auto"
+    mapping: ColumnMapping | None = None
 
 
 class ImportPending(_ApiModel):
@@ -172,7 +225,8 @@ ImportConflictCode = Literal["import_not_ready", "exclusion_confirmation_require
 ImportApiErrorCode = Literal[
     "invalid_request", "payload_too_large", "import_not_found", "import_expired",
     ImportConflictCode, "no_valid_rows", "dataset_version_not_found", "save_failed",
-    "split_not_possible", "split_plan_changed",
+    "split_not_possible", "split_plan_changed", "provider_unavailable", "provider_rate_limited",
+    "provider_access_denied", "provider_not_found", "provider_revision_mismatch",
 ]
 
 
@@ -209,6 +263,11 @@ ERROR_STATUS: dict[ImportApiErrorCode, int] = {
     "save_failed": 503,
     "split_not_possible": 422,
     "split_plan_changed": 409,
+    "provider_unavailable": 502,
+    "provider_rate_limited": 429,
+    "provider_access_denied": 403,
+    "provider_not_found": 404,
+    "provider_revision_mismatch": 409,
 }
 
 
@@ -250,6 +309,14 @@ class _ImportRoute(APIRoute):
 
 class DatasetImportService(Protocol):
     async def inspect_file(self, file: UploadFile) -> SourceInspection: ...
+
+    async def prepare_remote_source(
+        self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
+    ) -> PreparedRemoteSource: ...
+
+    async def validate_remote_source(
+        self, source_id: str, request: ValidateRemoteSource,
+    ) -> ImportPending: ...
 
     async def start_import(self, file: UploadFile, format_hint: ImportFormat | ColumnMapping) -> ImportPending: ...
 
@@ -356,6 +423,35 @@ async def start_import(
     except ValueError:
         raise DatasetImportError("invalid_request", "Map messages or choose distinct user and assistant columns.") from None
     return await service.start_import(file, plan)
+
+
+@dataset_import_router.post(
+    "/imports/hugging-face/info", responses=_errors(403, 404, 409, 413, 422, 429, 502),
+    operation_id="getHuggingFaceDataset",
+)
+async def hugging_face_info(request: HuggingFaceDatasetRequest) -> HuggingFaceDataset:
+    from .hugging_face_datasets import dataset_info
+
+    return await run_in_threadpool(dataset_info, request)
+
+
+@dataset_import_router.post(
+    "/imports/hugging-face", status_code=201, responses=_errors(403, 404, 409, 413, 422, 429, 502, 503),
+    operation_id="prepareHuggingFaceImport",
+)
+async def prepare_hugging_face_import(request: HuggingFaceImportRequest, service: Service) -> PreparedRemoteSource:
+    from .hugging_face_datasets import download_source
+
+    filename, payload, provenance = await run_in_threadpool(download_source, request)
+    return await service.prepare_remote_source(filename, payload, provenance)
+
+
+@dataset_import_router.post(
+    "/imports/remote/{source_id}/validate", status_code=202, responses=_errors(404, 410, 422, 503),
+    operation_id="validateRemoteDatasetSource",
+)
+async def validate_remote_source(source_id: str, request: ValidateRemoteSource, service: Service) -> ImportPending:
+    return await service.validate_remote_source(source_id, request)
 
 
 @dataset_import_router.get("/imports/{import_id}", responses=_errors(404, 410, 422), operation_id="getDatasetImport")

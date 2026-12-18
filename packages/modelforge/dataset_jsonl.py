@@ -16,6 +16,7 @@ from .dataset_contracts import (
     DatasetFormat,
     DatasetShard,
     DatasetSource,
+    RemoteSourceProvenance,
     RejectedRow,
     SourceRow,
     ValidationIssue,
@@ -200,6 +201,7 @@ def _convert(row: Any, source: SourceRow, format: DatasetFormat) -> Conversation
 
 def validate_jsonl(
     store: ArtifactStore, ref: ArtifactRef, source_id: str, filename: str, hint: ImportFormat | ColumnMapping,
+    provenance: RemoteSourceProvenance | None = None,
 ) -> ParsedDataset | ImportFailure:
     try:
         mapping = hint if isinstance(hint, ColumnMapping) else None
@@ -239,7 +241,7 @@ def validate_jsonl(
                 rejected.seek(0)
                 return ParsedDataset(
                     source=DatasetSource(source_id=source_id, filename=filename, format="mapped" if mapping else format,
-                                         artifact=ref, mapping=mapping),
+                                         artifact=ref, mapping=mapping, provenance=provenance),
                     validation=ValidationSummary(total_rows=valid + invalid, accepted_rows=valid, rejected_rows=invalid),
                     shard=DatasetShard(artifact=store.put(accepted), row_count=valid) if valid else None,
                     rejection_report=store.put(rejected) if invalid else None,

@@ -137,6 +137,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .file-picker:focus-within { outline: 3px solid #168573; outline-offset: 3px; }
 .file-icon { display: grid; place-items: center; width: 33px; height: 34px; border-radius: 7px; background: var(--mint); color: var(--primary); font: 700 13px ui-monospace, monospace; }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 15px; }
+.hosted-source { display: grid; gap: 12px; min-width: 0; }
+.hosted-fields { border: 0; min-width: 0; padding: 0; margin: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); align-items: end; }
+.hosted-fields .field { min-width: 0; }
+.source-provenance, .hosted-source p { overflow-wrap: anywhere; }
+.source-provenance { font-size: 13px; }
 .source-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 200px) auto; align-items: end; gap: 14px; border-top: 1px solid var(--line); padding-top: 15px; margin-top: 16px; }
 .selected-file { min-width: 0; align-self: center; font-size: 13px; }
 .selected-file strong, .selected-file span { display: block; overflow-wrap: anywhere; }

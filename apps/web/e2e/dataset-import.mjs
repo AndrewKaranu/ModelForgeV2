@@ -213,3 +213,82 @@ test('keep failed inspection actionable, then map an extensionless CSV and save 
   await page.getByRole('heading', { name: 'Row preview' }).waitFor();
   assert.deepEqual(await counts(page), ['1', '1', '0']);
 });
+
+test('Hugging Face: explicit sample selection, mapping, save, restart, and pinned file pull', { timeout: 60000 }, async t => {
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const data = await mkdtemp(join(tmpdir(), 'modelforge-hf-browser-'));
+  const python = controllerPython();
+  const options = { app: ['apps.web.e2e.fixtures.hugging_face_controller:app'] };
+  let worker;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await stop(worker);
+    await rm(data, { recursive: true, force: true });
+  });
+  worker = await controller(python, data, port, origin, options);
+  browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(7000);
+  await page.goto(origin + '/#/data/import');
+
+  async function findDataset() {
+    await page.getByLabel('Source type').selectOption('hugging_face');
+    await page.getByLabel('Dataset ID').fill('fixture/dolly');
+    await page.getByRole('button', { name: 'Find dataset' }).click();
+    await page.getByText(/Found fixture\/dolly at/).waitFor();
+  }
+
+  await page.getByLabel('Source type').selectOption('hugging_face');
+  await page.getByLabel('Dataset ID').fill('https://huggingface.co/datasets/fixture/dolly');
+  await page.getByRole('button', { name: 'Find dataset' }).click();
+  await page.getByRole('alert').filter({ hasText: 'not a URL' }).waitFor();
+  await page.getByLabel('Dataset ID').fill('fixture/dolly');
+  await page.getByLabel('Revision (optional)').fill('../main');
+  await page.getByRole('button', { name: 'Find dataset' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Enter a supported revision' }).waitFor();
+  await page.getByLabel('Revision (optional)').fill('');
+  await findDataset();
+  await page.getByLabel('Configuration').fill('   ');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Enter a Dataset Viewer configuration' }).waitFor();
+  await page.getByLabel('Configuration').fill('fixture-config');
+  await page.getByLabel('Split', { exact: true }).fill('test');
+  await page.getByLabel('Rows to fetch').fill('2');
+  await page.getByLabel('Starting row (zero-based)').fill('25');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Import an original file instead' }).waitFor();
+  await page.getByLabel('Starting row (zero-based)').fill('24');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByText('Map columns · JSONL').waitFor();
+  assert.equal(await page.getByLabel('Context (optional)').inputValue(), 'context');
+  await page.getByRole('button', { name: 'Validate source' }).click();
+  await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+  assert.deepEqual(await counts(page), ['2', '1', '1']);
+  const save = page.getByRole('button', { name: 'Save 1 valid row' });
+  assert(await save.isDisabled());
+  await page.getByRole('checkbox', { name: 'Exclude 1 invalid row' }).check();
+  await save.click();
+  await page.getByRole('heading', { name: 'Saved rows' }).waitFor();
+  const savedURL = page.url();
+  await stop(worker);
+  worker = await controller(python, data, port, origin);
+  await page.goto(savedURL);
+  await page.getByText(/Sample of 2 rows starting at 24/).waitFor();
+  await page.getByText(/instruction → User prompt.*response → Assistant response/).waitFor();
+
+  // Original files use the same review, but no synthetic sample/config provenance.
+  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await stop(worker);
+  worker = await controller(python, data, port, origin, options);
+  await findDataset();
+  await page.getByLabel('Import selection').selectOption('file');
+  assert.equal(await page.getByRole('combobox', { name: 'Original file' }).inputValue(), 'fixture/dolly.jsonl');
+  await page.getByRole('combobox', { name: 'Original file' }).selectOption({ label: 'Enter another file path' });
+  await page.getByLabel('Exact repository file path').fill('fixture/z-original.jsonl');
+  await page.getByRole('button', { name: 'Fetch for review' }).click();
+  await page.getByRole('button', { name: 'Validate source' }).click();
+  await page.getByRole('heading', { name: 'Row preview' }).waitFor();
+  assert.deepEqual(await counts(page), ['1', '1', '0']);
+});
