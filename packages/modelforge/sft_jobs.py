@@ -617,7 +617,7 @@ class SftCoordinator:
                     self._launch(attempt, state, host)
                 # A retained target may be observed or stopped but never launch or prepare.
                 return
-            if pending is not None and not pending.after_exit:
+            if state == "exited" and pending is not None and not pending.after_exit:
                 # The completed read may predate the terminal journal record. Drain again
                 # after observing exit, starting at the latest committed cursor on the next tick.
                 return

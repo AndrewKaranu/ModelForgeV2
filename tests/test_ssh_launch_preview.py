@@ -489,6 +489,25 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         self.assertEqual(done.state, "interrupted")
         self.assertEqual(done.error.code, "worker_disconnected")
 
+    def test_orphaned_remote_attempt_can_still_be_stopped_during_journal_drain(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "orphaned-during-journal-drain", worker_id=WORKER).json()
+        self.grant(run)
+        self.plan(verify={"wait_for": "go"})
+        self.drive((self.control / "verify.waiting").exists, training=training)
+        host = training.hosts[WORKER]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            training._read_pool = pool
+            training.tick()
+            pool.submit(lambda: None).result(timeout=5)
+            self.assertEqual(training.ledger.get(run["run_id"]).state, "finalizing")
+            mark = len(self.operations)
+            # Model the unlocked supervisor and a surviving attempt-lock holder.
+            with patch.object(host, "probe", return_value="orphaned"):
+                training.tick()
+            self.assertIn(("request_stop", 0), self.operations[mark:])
+
     def test_cancel_during_failed_remote_read_stops_the_original_process_that_tick(self):
         app, client = self.app()
         training = app.state.training
