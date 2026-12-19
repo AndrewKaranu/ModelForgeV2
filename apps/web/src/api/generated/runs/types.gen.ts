@@ -5,6 +5,38 @@ export type ClientOptions = {
 };
 
 /**
+ * AddLocalRecipe
+ */
+export type AddLocalRecipe = {
+    /**
+     * Model Id
+     */
+    model_id: string;
+};
+
+/**
+ * AddedLocalRecipe
+ */
+export type AddedLocalRecipe = {
+    /**
+     * Model Id
+     */
+    model_id: string;
+    /**
+     * Recipe Id
+     */
+    recipe_id: string;
+    /**
+     * Revision
+     */
+    revision: string;
+    /**
+     * Status
+     */
+    status: string;
+};
+
+/**
  * ApproveExperimentStage
  */
 export type ApproveExperimentStage = {
@@ -189,6 +221,12 @@ export type ComparableEval = {
      * Rows
      */
     rows: Array<EvalRowChange>;
+    /**
+     * Tuned Overlap
+     *
+     * Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.
+     */
+    tuned_overlap?: number | null;
 };
 
 /**
@@ -353,6 +391,15 @@ export type DatasetVersionRef = {
      * Version Id
      */
     version_id: string;
+};
+
+/**
+ * DeploymentStatus
+ */
+export type DeploymentStatus = {
+    gguf: ExportStatus;
+    merged: ExportStatus;
+    ollama: ExportStatus;
 };
 
 /**
@@ -523,6 +570,22 @@ export type EvalCountDelta = {
      * Kind
      */
     kind: 'json' | 'tool_call' | 'text' | 'overall';
+    /**
+     * Paired Base Correct
+     */
+    paired_base_correct: number;
+    /**
+     * Paired Delta Correct
+     */
+    paired_delta_correct: number;
+    /**
+     * Paired Total
+     */
+    paired_total: number;
+    /**
+     * Paired Tuned Correct
+     */
+    paired_tuned_correct: number;
     tuned: EvalCounts;
 };
 
@@ -659,6 +722,10 @@ export type EvalProtocol = {
      * Tokenizer Revision
      */
     tokenizer_revision: string;
+    /**
+     * Tool Format
+     */
+    tool_format?: 'qwen_json' | null;
 };
 
 /**
@@ -743,7 +810,7 @@ export type EvalRowChange = {
     /**
      * Change
      */
-    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong';
+    change: 'fixed' | 'regressed' | 'still_correct' | 'still_wrong' | 'not_paired';
     /**
      * Kind
      */
@@ -1051,6 +1118,28 @@ export type ExperimentView = {
 };
 
 /**
+ * ExportStatus
+ */
+export type ExportStatus = {
+    /**
+     * Download
+     */
+    download?: boolean;
+    /**
+     * Message
+     */
+    message?: string | null;
+    /**
+     * Ollama Model
+     */
+    ollama_model?: string | null;
+    /**
+     * State
+     */
+    state: 'idle' | 'running' | 'ready' | 'failed';
+};
+
+/**
  * GpuDetection
  */
 export type GpuDetection = {
@@ -1126,6 +1215,16 @@ export type GpuTestRunning = {
      * Message
      */
     message: string;
+};
+
+/**
+ * HTTPValidationError
+ */
+export type HttpValidationError = {
+    /**
+     * Detail
+     */
+    detail?: Array<ValidationError>;
 };
 
 /**
@@ -1503,6 +1602,10 @@ export type ModelRecipe = {
      */
     display_name: string;
     /**
+     * Local Worker Sha256
+     */
+    local_worker_sha256?: string | null;
+    /**
      * Lora Target Modules
      */
     lora_target_modules: Array<string>;
@@ -1546,6 +1649,10 @@ export type ModelRecipe = {
      * Tokenizer Revision
      */
     tokenizer_revision: string;
+    /**
+     * Tool Format
+     */
+    tool_format?: 'qwen_json' | null;
 };
 
 /**
@@ -1603,6 +1710,33 @@ export type OutputPage = {
      * Text
      */
     text: string;
+};
+
+/**
+ * PlaygroundReply
+ */
+export type PlaygroundReply = {
+    /**
+     * Finish
+     */
+    finish: 'stop' | 'length';
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * PlaygroundResult
+ */
+export type PlaygroundResult = {
+    base: PlaygroundReply;
+    /**
+     * Prompt Sha256
+     */
+    prompt_sha256: string;
+    runtime: RuntimeFingerprint;
+    tuned: PlaygroundReply;
 };
 
 /**
@@ -2446,6 +2580,16 @@ export type SshWorkerSummary = {
 };
 
 /**
+ * StartExport
+ */
+export type StartExport = {
+    /**
+     * Target
+     */
+    target: 'merged' | 'gguf' | 'ollama';
+};
+
+/**
  * StateChanged
  */
 export type StateChanged = {
@@ -2555,7 +2699,7 @@ export type TrainingMetrics = {
 /**
  * TrainingOptions
  *
- * What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.
+ * What this controller can train without checking the GPU.
  */
 export type TrainingOptions = {
     /**
@@ -2570,6 +2714,14 @@ export type TrainingOptions = {
      * False when training targets are configured only on SSH workers. Omitted on older controllers.
      */
     local_available?: boolean | null;
+    /**
+     * Local Recipe Intake Available
+     */
+    local_recipe_intake_available?: boolean;
+    /**
+     * Recipe Warnings
+     */
+    recipe_warnings?: Array<string>;
     /**
      * Recipes
      *
@@ -2598,6 +2750,34 @@ export type TrainingStatus = {
      * The first thing in the way of training, in this order: platform, driver, build tools or another host check, runtime. `configured` means the runtime is set up and the host checks passed. It doesn't mean a GPU run works.
      */
     state: 'unsupported_platform' | 'hardware_unavailable' | 'host_incomplete' | 'runtime_missing' | 'configured';
+};
+
+/**
+ * ValidationError
+ */
+export type ValidationError = {
+    /**
+     * Context
+     */
+    ctx?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Input
+     */
+    input?: unknown;
+    /**
+     * Location
+     */
+    loc: Array<string | number>;
+    /**
+     * Message
+     */
+    msg: string;
+    /**
+     * Error Type
+     */
+    type: string;
 };
 
 /**
@@ -3271,6 +3451,75 @@ export type ReviseExperimentResponses = {
 
 export type ReviseExperimentResponse = ReviseExperimentResponses[keyof ReviseExperimentResponses];
 
+export type AddLocalRecipeData = {
+    body: AddLocalRecipe;
+    path?: never;
+    query?: never;
+    url: '/api/local-recipes';
+};
+
+export type AddLocalRecipeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AddLocalRecipeError = AddLocalRecipeErrors[keyof AddLocalRecipeErrors];
+
+export type AddLocalRecipeResponses = {
+    /**
+     * Successful Response
+     */
+    201: AddedLocalRecipe;
+};
+
+export type AddLocalRecipeResponse = AddLocalRecipeResponses[keyof AddLocalRecipeResponses];
+
+export type AvailabilityApiPlaygroundAvailabilityGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/playground/availability';
+};
+
+export type AvailabilityApiPlaygroundAvailabilityGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/playground/{run_id}';
+};
+
+export type ComparePromptApiPlaygroundRunIdPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostError = ComparePromptApiPlaygroundRunIdPostErrors[keyof ComparePromptApiPlaygroundRunIdPostErrors];
+
+export type ComparePromptApiPlaygroundRunIdPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaygroundResult;
+};
+
+export type ComparePromptApiPlaygroundRunIdPostResponse = ComparePromptApiPlaygroundRunIdPostResponses[keyof ComparePromptApiPlaygroundRunIdPostResponses];
+
 export type ListRunsData = {
     body?: never;
     path?: never;
@@ -3673,6 +3922,136 @@ export type ListRunCheckpointsResponses = {
 };
 
 export type ListRunCheckpointsResponse = ListRunCheckpointsResponses[keyof ListRunCheckpointsResponses];
+
+export type GetDeploymentExportsData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports';
+};
+
+export type GetDeploymentExportsErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type GetDeploymentExportsError = GetDeploymentExportsErrors[keyof GetDeploymentExportsErrors];
+
+export type GetDeploymentExportsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DeploymentStatus;
+};
+
+export type GetDeploymentExportsResponse = GetDeploymentExportsResponses[keyof GetDeploymentExportsResponses];
+
+export type StartDeploymentExportData = {
+    body: StartExport;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports';
+};
+
+export type StartDeploymentExportErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type StartDeploymentExportError = StartDeploymentExportErrors[keyof StartDeploymentExportErrors];
+
+export type StartDeploymentExportResponses = {
+    /**
+     * Successful Response
+     */
+    202: ExportStatus;
+};
+
+export type StartDeploymentExportResponse = StartDeploymentExportResponses[keyof StartDeploymentExportResponses];
+
+export type DownloadDeploymentExportData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+        /**
+         * Target
+         */
+        target: 'merged' | 'gguf';
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/deployment-exports/{target}';
+};
+
+export type DownloadDeploymentExportErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Conflict
+     */
+    409: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type DownloadDeploymentExportError = DownloadDeploymentExportErrors[keyof DownloadDeploymentExportErrors];
+
+export type DownloadDeploymentExportResponses = {
+    /**
+     * Completed deployment artifact.
+     */
+    200: Blob | File;
+};
+
+export type DownloadDeploymentExportResponse = DownloadDeploymentExportResponses[keyof DownloadDeploymentExportResponses];
 
 export type ListRunEventsData = {
     body?: never;

@@ -212,6 +212,20 @@ test('start an experiment from saved versions, recover a lost reply, approve, co
   }
   const compared = (await api(`/experiments/${revision}/comparisons`)).suites;
   assert.deepEqual(compared.map(item => item.status), ['comparable', 'comparable']);
+  const comparisonsPath = `**/api/experiments/${revision}/comparisons`;
+  await page.route(comparisonsPath, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.suites[0].comparison.tuned_overlap = 1;
+    await route.fulfill({ response, json: data });
+  });
+  await page.reload();
+  const suiteWarning = results.first().getByRole('note', { name: 'Training or validation overlap' });
+  await suiteWarning.waitFor();
+  assert.match(await suiteWarning.innerText(), /1 suite case exactly matches a turn/);
+  assert.equal(await results.nth(1).getByRole('note', { name: 'Training or validation overlap' }).count(), 0);
+  await page.unroute(comparisonsPath);
+
   const overall = compared[0].comparison.counts.find(count => count.kind === 'overall');
   assert.match(await results.first().getByRole('row', { name: /Overall/ }).innerText(),
     new RegExp(`${overall.base.correct}\\s*/\\s*${overall.base.total}\\s+${overall.tuned.correct}\\s*/\\s*${overall.tuned.total}`));

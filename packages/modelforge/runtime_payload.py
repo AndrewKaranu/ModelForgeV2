@@ -18,10 +18,11 @@ import re
 import stat
 import sys
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO, Protocol
 
 from pydantic import ValidationError
 
-from .artifact_store import ArtifactIntegrityError, ArtifactStore
+from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import ArtifactRef
 from .process_lock import try_lock
 from .worker_protocol import sync_directory
@@ -196,7 +197,11 @@ def _no_replace_rename():
     return rename
 
 
-def _write_member(store: ArtifactStore, ref: ArtifactRef, draft_fd: int, rel: str) -> None:
+class PayloadObjectReader(Protocol):
+    def open(self, ref: ArtifactRef) -> BinaryIO: ...
+
+
+def _write_member(store: PayloadObjectReader, ref: ArtifactRef, draft_fd: int, rel: str) -> None:
     descriptor = os.open(rel, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=draft_fd)
     with os.fdopen(descriptor, "wb") as target:
         os.fchmod(target.fileno(), 0o600)
@@ -219,7 +224,7 @@ class PayloadDurabilityUnconfirmed(OSError):
 
 
 def materialize_runtime_payload(
-    store: ArtifactStore, raw: bytes, trusted_sha256: str, trusted_bundle_sha256: str, destination: Path,
+    store: PayloadObjectReader, raw: bytes, trusted_sha256: str, trusted_bundle_sha256: str, destination: Path,
 ) -> Path:
     """Publish the pinned members without replacement. A post-rename sync failure leaves the directory intact."""
     refs = _parse_manifest(raw, trusted_sha256, trusted_bundle_sha256)

@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from threading import Lock
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +21,8 @@ from .coordinator_lock import coordinator_lock
 from .cpu_jobs import CpuJobCoordinator
 from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
+from .deployment_export_api import deployment_export_router
+from .deployment_exports import DeploymentExports, ExportConfig
 from .experiment_api import experiment_router
 from .experiments import ExperimentRunner, ExperimentService
 from .job_api import evaluation_router, job_router, training_router
@@ -25,6 +30,10 @@ from .job_ledger import JobLedger
 from .local_attempt_host import LocalAttemptHost
 from .local_dataset_import import LocalDatasetImportService
 from .local_requests import LocalRequestMiddleware
+from .local_recipe_api import BrowserLocalRecipes, local_recipe_router
+from .local_recipes import load_recipe_catalog
+from .playground_api import PromptPlayground, playground_router
+from .runtime_launch import read_runtime_config
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment import EnrollmentError
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
@@ -33,6 +42,10 @@ from .ssh_preparation_client import PreparationTransport
 from .ssh_read_client import ReadTransport
 from .ssh_recipe_metadata import load_pinned_remote_recipes
 from .ssh_recheck import ssh_recheck_router
+
+
+if TYPE_CHECKING:
+    from .runtime_apply_api import RuntimeApplyService
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,7 +60,9 @@ def create_app(
     jobs: CpuJobCoordinator | None = None, training: SftCoordinator | None = None,
     experiments: ExperimentService | None = None, experiment_runner: ExperimentRunner | None = None,
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
-    ssh_enrollment_config: str | None = None,
+    ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
+    local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
+    runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -66,6 +81,18 @@ def create_app(
         app.include_router(ssh_recheck_router)
         app.include_router(ssh_enrollment_router)
 
+    # Browser Apply is opt-in. Do not import the Linux-only payload modules on the disabled path.
+    if runtime_apply is not None:
+        from .runtime_apply_api import runtime_apply_router
+
+        app.state.runtime_apply = runtime_apply
+        app.include_router(runtime_apply_router)
+
+    app.state.local_recipes = local_recipes
+    app.include_router(local_recipe_router)
+    app.state.prompt_playground = prompt_playground
+    app.include_router(playground_router)
+
     if dataset_imports is not None:
         app.state.dataset_imports = dataset_imports
         app.include_router(dataset_import_router)
@@ -74,6 +101,9 @@ def create_app(
         app.state.job_coordinator = jobs
         app.state.training = training
         app.include_router(job_router)
+        if deployment_exports is not None:
+            app.state.deployment_exports = deployment_exports
+            app.include_router(deployment_export_router)
         app.include_router(training_router)
         app.include_router(evaluation_router)
         if experiments is not None:
@@ -90,15 +120,22 @@ def create_app(
 
 
 def local_app() -> FastAPI:
-    """Training is available only when MODELFORGE_SFT_RUNTIME names an installed training runtime."""
+    """ASGI factory equivalent of the normal launcher, with an explicitly configured pinned managed release."""
     runtime = os.environ.get("MODELFORGE_SFT_RUNTIME")
-    return build_local_app(load_training_setup(Path(runtime).expanduser()) if runtime else None)
+    data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
+    installer = read_runtime_config(os.environ, data_dir)
+    active = installer.active_runtime() if installer and not runtime else None
+    selected = Path(runtime).expanduser() if runtime else active.path if active else None
+    setup = load_training_setup(selected, data_dir=data_dir) if selected is not None else None
+    runtime_apply = installer.service(active, use_managed=not runtime) if installer is not None else None
+    return build_local_app(setup, data_dir=data_dir, runtime_apply=runtime_apply)
 
 
 def build_local_app(
     setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
     ssh_launch_preview: str | None = None, ssh_preparation: PreparationTransport | None = None,
     ssh_reads: ReadTransport | None = None,
+    runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST.
 
@@ -118,6 +155,12 @@ def build_local_app(
         dataset_store.artifacts.root, (setup.command or None) if setup is not None else None,
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
+    playground_gate = Lock()
+    prompt_playground = None
+    if host is not None and setup is not None and setup.evaluation_command is not None:
+        prompt_playground = PromptPlayground(
+            ledger, Path(setup.evaluation_command[0]), Path(setup.evaluation_command[-1]).parent, playground_gate,
+        )
     preview = load_ssh_launch_preview(
         data_dir, ssh_launch_preview if ssh_launch_preview is not None else os.environ.get(SSH_LAUNCH_PREVIEW_ENV),
         preparation=ssh_preparation, reads=ssh_reads,
@@ -135,7 +178,12 @@ def build_local_app(
         remote_grant=preview.grant if preview is not None else None,
         remote_verify=preview.verify if preview is not None else None,
         recover_host=lambda attempt: retained_ssh_host(data_dir, attempt, reads=ssh_reads),
+        local_claim_gate=playground_gate if prompt_playground is not None else None,
     )
+    deployment_exports = DeploymentExports(dataset_store.artifacts.root, ExportConfig(setup.command[0] if setup else None))
+    recipe_setup = BrowserLocalRecipes(setup, data_dir) if setup is not None and setup.runtime_dir is not None else None
+    if recipe_setup is not None:
+        training.recipe_catalog = lambda: load_recipe_catalog(recipe_setup.setup.runtime_dir, data_dir)
     experiments = ExperimentService(ledger, dataset_store, training)
     # Wake training as soon as an experiment queues a run, rather than at its next poll.
     experiment_runner = ExperimentRunner(experiments, training.wake)
@@ -149,6 +197,8 @@ def build_local_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            if runtime_apply is not None:
+                await run_in_threadpool(runtime_apply.startup)
             # Upgrade run metadata under the lock this controller keeps until it stops.
             await run_in_threadpool(ledger.migrate)
             # The lock guarantees that no other controller is staging artifacts here.
@@ -169,10 +219,18 @@ def build_local_app(
                     await asyncio.gather(advancer, runner, trainer)
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
-                    await service.finish_pending()
+                    try:
+                        await service.finish_pending()
+                    finally:
+                        try:
+                            await run_in_threadpool(deployment_exports.close)
+                        finally:
+                            if runtime_apply is not None:
+                                await run_in_threadpool(runtime_apply.shutdown)
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
-                      experiment_runner=experiment_runner, lifespan=lifespan,
-                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"),
+                      experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
+                      ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
+                      prompt_playground=prompt_playground, runtime_apply=runtime_apply,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

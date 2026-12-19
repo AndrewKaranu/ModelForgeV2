@@ -444,6 +444,14 @@ class CompareTests(Scratch):
 
         base, adapter = summary["groups"][0]["base"], summary["groups"][0]["adapter"]
         self.assertEqual((base["truncated"], base["failed"], adapter["truncated"]), (1, 0, 0))
+        groups = summary["groups"]
+        self.assertEqual([group["paired_total"] for group in groups], [8, 7, 8, 8])
+        self.assertEqual([group["not_paired"] for group in groups], [0, 1, 0, 0])
+        for group in groups:
+            self.assertEqual(set(group["paired"]), {"fixed", "regressed", "still_correct", "still_wrong"})
+            self.assertEqual(sum(group["paired"].values()), group["paired_total"])
+        self.assertEqual([row["row_id"] for group in groups for row in group["rows"]
+                          if row["change"] == "not_paired"], ["gemma-expanded:10"])
         self.assertEqual(summary["groups"][1]["base"]["failed"], 1)
         self.assertEqual(summary["groups"][2]["adapter"]["truncated"], 1)
         self.assertEqual(summary["groups"][1]["errors"]["base"], [

@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import sys
+from io import BytesIO
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
@@ -24,10 +25,12 @@ from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import (
     SPLIT_ROLES,
     ArtifactRef,
+    ColumnMapping,
     ConversationRow,
     DatasetManifest,
     DatasetShard,
     RejectedRow,
+    RemoteSourceProvenance,
     SplitDerivation,
     SplitMember,
     SplitParent,
@@ -48,14 +51,18 @@ from .dataset_import_api import (
     ImportReady,
     ImportRowsPage,
     ImportStatus,
+    PreparedRemoteSource,
     PublishImportRequest,
     PublishSplitRequest,
     RejectedPreviewRow,
     RowFilter,
+    SourceInspection,
     SplitPreview,
     SplitPublication,
     SplitSettings,
+    ValidateRemoteSource,
 )
+from .dataset_intake import inspect_source
 from .dataset_jsonl import ParsedDataset, validate_jsonl
 from .dataset_splits import SPLITTER_VERSION, SplitPlan, plan_split
 from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
@@ -71,10 +78,11 @@ _LOGGER = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class _StagedImport:
     filename: str
-    hint: ImportFormat
+    hint: ImportFormat | ColumnMapping
     source: ArtifactRef
     expires_at: datetime
     result: ParsedDataset | ImportFailure | None
+    provenance: RemoteSourceProvenance | None
 
 
 def _split_id(kind: str, parent: DatasetVersionRef, key: str, role: SplitRole) -> str:
@@ -127,7 +135,68 @@ class LocalDatasetImportService:
         except _STORAGE_ERRORS as error:
             _LOGGER.warning("Could not persist import validation state (%s)", type(error).__name__)
 
-    async def start_import(self, file: UploadFile, format_hint: ImportFormat) -> ImportPending:
+    async def inspect_file(self, file: UploadFile) -> SourceInspection:
+        return await run_in_threadpool(inspect_source, file.file, self.max_upload_bytes, file.filename)
+
+    async def prepare_remote_source(
+        self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
+    ) -> PreparedRemoteSource:
+        try:
+            return await run_in_threadpool(self._prepare_remote_source, filename, payload, provenance)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not stage a hosted dataset (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The hosted source could not be saved for review. Check local storage.") from None
+
+    def _prepare_remote_source(
+        self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
+    ) -> PreparedRemoteSource:
+        with BytesIO(payload) as stream:
+            inspection = inspect_source(stream, self.max_upload_bytes, filename)
+            stream.seek(0)
+            source = self.store.artifacts.put(stream)
+        source_id = uuid4().hex
+        expiry = (self.clock() + self.ttl).astimezone(UTC)
+        with self.store.connection() as connection, connection:
+            connection.execute("""
+                INSERT INTO dataset_remote_sources (
+                    source_id, filename, source_sha256, source_size_bytes, provenance_json, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, (source_id, filename, source.sha256, source.size_bytes, provenance.model_dump_json(),
+                  expiry.isoformat(timespec="microseconds")))
+        return PreparedRemoteSource(
+            source_id=source_id, filename=filename, inspection=inspection, provenance=provenance, expires_at=expiry,
+        )
+
+    async def validate_remote_source(self, source_id: str, request: ValidateRemoteSource) -> ImportPending:
+        import_id = uuid4().hex
+        try:
+            await run_in_threadpool(self._stage_remote_import, import_id, source_id, request)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not open the hosted dataset stage (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The hosted source could not be opened for review.") from None
+        self._schedule(import_id)
+        return ImportPending(import_id=import_id, state="validating")
+
+    def _stage_remote_import(self, import_id: str, source_id: str, request: ValidateRemoteSource) -> None:
+        if request.mapping is not None and request.format_hint != "auto":
+            raise DatasetImportError("invalid_request", "Choose a column mapping or a native format, not both.")
+        hint = request.mapping.model_dump_json() if request.mapping is not None else request.format_hint
+        with self.store.connection() as connection, connection:
+            row = connection.execute("""
+                SELECT filename, source_sha256, source_size_bytes, expires_at, provenance_json
+                FROM dataset_remote_sources WHERE source_id = ?
+            """, (source_id,)).fetchone()
+            if row is None:
+                raise DatasetImportError("import_not_found", "Fetch the hosted source first.")
+            filename, digest, size, expiry, provenance = row
+            self._check_expiry(datetime.fromisoformat(expiry))
+            connection.execute("""
+                INSERT INTO dataset_imports (
+                    import_id, filename, format_hint, source_sha256, source_size_bytes, expires_at, provenance_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (import_id, filename, hint, digest, size, expiry, provenance))
+
+    async def start_import(self, file: UploadFile, format_hint: ImportFormat | ColumnMapping) -> ImportPending:
         import_id = uuid4().hex
         try:
             await run_in_threadpool(self._stage, import_id, file, format_hint)
@@ -137,39 +206,45 @@ class LocalDatasetImportService:
         self._schedule(import_id)
         return ImportPending(import_id=import_id, state="validating")
 
-    def _stage(self, import_id: str, upload: UploadFile, hint: ImportFormat) -> None:
+    def _stage(self, import_id: str, upload: UploadFile, hint: ImportFormat | ColumnMapping) -> None:
         if upload.file.seek(0, os.SEEK_END) > self.max_upload_bytes:
             raise DatasetImportError("payload_too_large", f"Choose a file no larger than {self.max_upload_bytes} bytes.")
         upload.file.seek(0)
         source = self.store.artifacts.put(upload.file)
         filename = upload.filename if upload.filename and upload.filename.strip() else "upload.jsonl"
+        # The hint column is opaque TEXT. Persist the plan before scheduling, so a controller
+        # restart replays exactly the selected mapping rather than inferring a new one.
+        stored_hint = hint.model_dump_json() if isinstance(hint, ColumnMapping) else hint
         expiry = (self.clock() + self.ttl).astimezone(UTC).isoformat(timespec="microseconds")
         with self.store.connection() as connection, connection:
             connection.execute("""
                 INSERT INTO dataset_imports (
                     import_id, filename, format_hint, source_sha256, source_size_bytes, expires_at
                 ) VALUES (?, ?, ?, ?, ?, ?)
-            """, (import_id, filename, hint, source.sha256, source.size_bytes, expiry))
+            """, (import_id, filename, stored_hint, source.sha256, source.size_bytes, expiry))
 
     def _get_stage(self, import_id: str) -> _StagedImport:
         with self.store.connection() as connection:
             row = connection.execute("""
-                SELECT filename, format_hint, source_sha256, source_size_bytes, expires_at, result_json
+                SELECT filename, format_hint, source_sha256, source_size_bytes, expires_at, result_json, provenance_json
                 FROM dataset_imports WHERE import_id = ?
             """, (import_id,)).fetchone()
         if row is None:
             raise DatasetImportError("import_not_found", "Choose a file to start a new import.")
-        filename, hint, digest, size, expiry, result = row
+        filename, hint, digest, size, expiry, result, provenance = row
+        if hint.startswith("{"):
+            hint = ColumnMapping.model_validate_json(hint)
         expires_at = datetime.fromisoformat(expiry)
         self._check_expiry(expires_at)
         return _StagedImport(
             filename, hint, ArtifactRef(sha256=digest, size_bytes=size), expires_at,
             _VALIDATION_RESULT.validate_json(result) if result is not None else None,
+            RemoteSourceProvenance.model_validate_json(provenance) if provenance is not None else None,
         )
 
     def _check_expiry(self, expiry: datetime) -> None:
         if self.clock() >= expiry:
-            raise DatasetImportError("import_expired", "The review expired. Upload the file again to create a new review.")
+            raise DatasetImportError("import_expired", "The review expired. Choose the file or fetch the hosted source again.")
 
     def _complete_validation(self, import_id: str) -> None:
         try:
@@ -179,7 +254,7 @@ class LocalDatasetImportService:
         if stage.result is not None:
             return
         try:
-            result = validate_jsonl(self.store.artifacts, stage.source, import_id, stage.filename, stage.hint)
+            result = validate_jsonl(self.store.artifacts, stage.source, import_id, stage.filename, stage.hint, stage.provenance)
         except _STORAGE_ERRORS as error:
             _LOGGER.warning("Could not validate dataset upload (%s)", type(error).__name__)
             result = ImportFailure(code="validation_failed", message="The file could not be validated. Check local storage and try again.")
@@ -310,7 +385,8 @@ class LocalDatasetImportService:
             raise DatasetImportError("exclusion_confirmation_required", "Confirm that the rejected rows should be excluded.")
 
         manifest = DatasetManifest(
-            schema_version=1, dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
+            schema_version=4 if data.source.provenance else 3 if data.source.mapping else 1,
+            dataset_id=uuid4().hex, version_id=uuid4().hex, version_number=1,
             name=request.name, created_at=self.clock(), sources=(data.source,), shards=(data.shard,),
             validation=data.validation, rejection_report=data.rejection_report,
         )
@@ -419,15 +495,37 @@ class LocalDatasetImportService:
             _LOGGER.warning("Could not publish dataset splits (%s)", type(error).__name__)
             raise DatasetImportError("save_failed", "The splits could not be saved. Retry using the same attempt.") from None
 
+    @staticmethod
+    def _split_members(parent: DatasetVersionRef, key: str) -> tuple[SplitMember, ...]:
+        # Deriving IDs from the original key lets a retry find a commit whose response was lost.
+        return tuple(SplitMember(
+            role=role, dataset_id=_split_id("dataset", parent, key, role),
+            version_id=_split_id("version", parent, key, role),
+        ) for role in SPLIT_ROLES)
+
+    async def recover_split(
+        self, dataset_id: str, version_id: str, plan_sha256: str, idempotency_key: str,
+    ) -> SplitPublication:
+        def recover() -> SplitPublication:
+            parent = self._version_ref(dataset_id, version_id)
+            members = self._split_members(parent, idempotency_key)
+            saved = self._split_replay(parent, members, plan_sha256)
+            if saved is None:
+                raise DatasetImportError("split_publication_not_found", "No saved splits were found for this attempt.")
+            return saved
+
+        try:
+            return await run_in_threadpool(recover)
+        except (*_STORAGE_ERRORS, DatasetVersionConflict, InvalidDatasetArtifact) as error:
+            _LOGGER.warning("Could not recover dataset splits (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "Saved splits could not be checked. Try again.") from None
+
     def _publish_split(
         self, dataset_id: str, version_id: str, request: PublishSplitRequest, key: str,
     ) -> SplitPublication:
         ref = self._version_ref(dataset_id, version_id)
-        # Deriving IDs from the key lets a retry find a commit whose response was lost.
-        members = tuple(SplitMember(
-            role=role, dataset_id=_split_id("dataset", ref, key, role), version_id=_split_id("version", ref, key, role),
-        ) for role in SPLIT_ROLES)
-        previous = self._split_replay(members, request)
+        members = self._split_members(ref, key)
+        previous = self._split_replay(ref, members, request.plan_sha256, settings=request)
         if previous is not None:
             return previous
 
@@ -441,7 +539,8 @@ class LocalDatasetImportService:
         shards = self._write_split_shards(parent, plan.roles)
         created_at = self.clock()
         manifests = tuple(DatasetManifest(
-            schema_version=2, dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
+            schema_version=max(parent.schema_version, 2),
+            dataset_id=member.dataset_id, version_id=member.version_id, version_number=1,
             name=f"{parent.name} · {member.role}", created_at=created_at, sources=parent.sources,
             shards=(shards[member.role],),
             validation=ValidationSummary(
@@ -457,7 +556,7 @@ class LocalDatasetImportService:
             refs = self.store.publish_all(manifests)
         except DatasetVersionConflict:
             # A concurrent request with the same key committed first.
-            previous = self._split_replay(members, request)
+            previous = self._split_replay(ref, members, request.plan_sha256, settings=request)
             if previous is None:
                 raise
             return previous
@@ -466,22 +565,29 @@ class LocalDatasetImportService:
             for member, manifest in zip(members, refs)
         })
 
-    def _split_replay(self, members: tuple[SplitMember, ...], request: PublishSplitRequest) -> SplitPublication | None:
-        refs = [self.store.get_version_ref(member.dataset_id, member.version_id) for member in members]
+    def _split_replay(
+        self, parent: DatasetVersionRef, members: tuple[SplitMember, ...], plan_sha256: str,
+        *, settings: SplitSettings | None = None,
+    ) -> SplitPublication | None:
+        refs = self.store.get_version_refs([(member.dataset_id, member.version_id) for member in members])
         if all(ref is None for ref in refs):
             return None
-        if any(ref is None for ref in refs):
-            raise DatasetVersionConflict("version_exists", "Only some versions of this split are committed")
-        for ref in refs:
+        expected_parent = SplitParent(**parent.model_dump())
+        results = {}
+        for member, ref in zip(members, refs, strict=True):
+            if ref is None:
+                raise DatasetVersionConflict("version_exists", "Only some versions of this split are committed")
             derivation = self.store.read_manifest(ref).derivation
-            if derivation is None or (derivation.seed, derivation.balance_test_kinds, derivation.plan_sha256) != (
-                request.seed, request.balance_test_kinds, request.plan_sha256,
+            if (
+                derivation is None or derivation.parent != expected_parent or derivation.role != member.role
+                or derivation.members != members
             ):
+                raise DatasetVersionConflict("version_exists", "The saved split versions do not form the expected group")
+            if derivation.plan_sha256 != plan_sha256 or (settings is not None
+                    and (derivation.seed, derivation.balance_test_kinds) != (settings.seed, settings.balance_test_kinds)):
                 raise DatasetImportError("idempotency_conflict", "This key is already associated with different split settings.")
-        return SplitPublication(plan_sha256=request.plan_sha256, **{
-            member.role: DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=ref)
-            for member, ref in zip(members, refs)
-        })
+            results[member.role] = DatasetVersionRef(dataset_id=member.dataset_id, version_id=member.version_id, manifest=ref)
+        return SplitPublication(plan_sha256=plan_sha256, **results)
 
     def _write_split_shards(self, parent: DatasetManifest, roles: tuple[SplitRole, ...]) -> dict[SplitRole, DatasetShard]:
         """Copy each parent row's exact bytes into its split's shard."""

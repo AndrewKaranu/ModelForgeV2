@@ -61,8 +61,11 @@ MAX_OUTPUT_BYTES = 64 * 1024
 
 def worker_environment() -> dict[str, str]:
     allowed = {name: os.environ[name] for name in _ENVIRONMENT if name in os.environ}
+    # Preserve explicit no-network settings without forwarding credentials.
+    offline = {name: "1" for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+               if os.environ.get(name, "").upper() in {"1", "ON", "YES", "TRUE"}}
     return {
-        **allowed,
+        **allowed, **offline,
         "PYTHONUNBUFFERED": "1",
         # Keep a saved Hugging Face token out of requests, and don't send telemetry.
         "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",

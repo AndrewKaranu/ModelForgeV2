@@ -49,8 +49,11 @@ def _finite_float(text: str) -> Decimal:
         raise ValueError("Unsupported JSON number") from None
 
 
+_STRICT_JSON = json.JSONDecoder(object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
+
+
 def _strict_json(output: str) -> Any:
-    return json.loads(output, object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
+    return _STRICT_JSON.decode(output)
 
 
 def _object(output: str) -> dict[str, Any] | None:
@@ -150,14 +153,47 @@ def _parse_calls(output: str, *, allow_wrapped: bool = False) -> list[ParsedCall
     return calls
 
 
+_QWEN_TOOL_OPEN, _QWEN_TOOL_CLOSE = "<tool_call>", "</tool_call>"
+
+
+def parse_qwen_tool_calls(output: str) -> list[ParsedCall] | None:
+    """Parse complete Qwen-style tool blocks only; never treat free-form text as a call."""
+    remaining = output.strip()
+    results = []
+    while remaining:
+        if not remaining.startswith(_QWEN_TOOL_OPEN):
+            return None
+        remaining = remaining[len(_QWEN_TOOL_OPEN):].lstrip()
+        try:
+            record, end = _STRICT_JSON.raw_decode(remaining)
+        except (ValueError, RecursionError):
+            return None
+        remaining = remaining[end:].lstrip()
+        if (not remaining.startswith(_QWEN_TOOL_CLOSE) or not isinstance(record, dict)
+                or record.keys() != {"name", "arguments"}):
+            return None
+        name, arguments = record["name"], record["arguments"]
+        if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
+            return None
+        results.append((name, arguments))
+        remaining = remaining[len(_QWEN_TOOL_CLOSE):].lstrip()
+    return results or None
+
+
+def _tool_parser(chat_template_sha256: str, tool_format: str | None):
+    if tool_format == "qwen_json":
+        return parse_qwen_tool_calls
+    return _TOOL_PARSERS.get(chat_template_sha256)
+
+
 # Register the parser against the exact Unsloth chat template.
 _TOOL_PARSERS = {
     "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4": _parse_calls,
 }
 
 
-def supports_tool_calls(chat_template_sha256: str) -> bool:
-    return chat_template_sha256 in _TOOL_PARSERS
+def supports_tool_calls(chat_template_sha256: str, tool_format: str | None = None) -> bool:
+    return _tool_parser(chat_template_sha256, tool_format) is not None
 
 
 def _text(output: str) -> str:
@@ -186,6 +222,7 @@ def score_case(
     case: EvalCase, output: str, *, chat_template_sha256: str, prompt_sha256: str,
     prompt_tokens: int, output_tokens: int, finish: Literal["stop", "length", "error"],
     error_code: str | None = None, scorer_version: ScorerVersion = SCORER_VERSION,
+    tool_format: str | None = None,
 ) -> EvalCaseResult:
     """Score one completion. A limit hit is incorrect even if the text looks complete."""
     parse: Literal["parsed", "unparsed", "not_applicable"] = "not_applicable"
@@ -206,7 +243,7 @@ def score_case(
                 fields = tuple(EvalFieldResult(field=key, correct=key in actual and _same_json(value, actual[key]))
                                for key, value in expected.items())
         elif case.kind == "tool_call":
-            parser = _TOOL_PARSERS.get(chat_template_sha256)
+            parser = _tool_parser(chat_template_sha256, tool_format)
             if parser is None:
                 raise ValueError("The chat template has no supported tool-call parser")
             actual_calls = parser(output)
@@ -294,15 +331,29 @@ def compare_reports(base: EvalReport, tuned: EvalReport) -> EvalComparison:
         (False, True): "fixed", (True, False): "regressed",
         (True, True): "still_correct", (False, False): "still_wrong",
     }
-    rows = tuple(EvalRowChange(
-        row_id=case.row_id, kind=case.kind,
-        change=changes[(case.correct is True, tuned_by_id[case.row_id].correct is True)],
-    ) for case in base.results)
-    counts = [EvalCountDelta(
-        kind="overall", base=base.metrics.overall, tuned=tuned.metrics.overall,
-        delta_correct=tuned.metrics.overall.correct - base.metrics.overall.correct,
-    )]
-    for kind in CASE_KINDS:
-        before, after = base.metrics.for_kind(kind), tuned.metrics.for_kind(kind)
-        counts.append(EvalCountDelta(kind=kind, base=before, tuned=after, delta_correct=after.correct - before.correct))
-    return ComparableEval(counts=tuple(counts), rows=rows)
+    rows = []
+    paired: dict[str, Counter[str]] = {kind: Counter() for kind in ("overall", *CASE_KINDS)}
+    for case in base.results:
+        after = tuned_by_id[case.row_id]
+        if case.correct is None or after.correct is None:
+            change = "not_paired"
+        else:
+            change = changes[(case.correct, after.correct)]
+            for kind in ("overall", case.kind):
+                counts = paired[kind]
+                counts["total"] += 1
+                counts["base"] += case.correct
+                counts["tuned"] += after.correct
+        rows.append(EvalRowChange(row_id=case.row_id, kind=case.kind, change=change))
+
+    compared = []
+    for kind in ("overall", *CASE_KINDS):
+        before = base.metrics.overall if kind == "overall" else base.metrics.for_kind(kind)
+        after = tuned.metrics.overall if kind == "overall" else tuned.metrics.for_kind(kind)
+        counts = paired[kind]
+        compared.append(EvalCountDelta(
+            kind=kind, base=before, tuned=after, delta_correct=after.correct - before.correct,
+            paired_total=counts["total"], paired_base_correct=counts["base"],
+            paired_tuned_correct=counts["tuned"], paired_delta_correct=counts["tuned"] - counts["base"],
+        ))
+    return ComparableEval(counts=tuple(compared), rows=tuple(rows), tuned_overlap=tuned.overlap)

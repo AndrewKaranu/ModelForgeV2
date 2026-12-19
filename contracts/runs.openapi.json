@@ -1,6 +1,51 @@
 {
   "components": {
     "schemas": {
+      "AddLocalRecipe": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 193,
+            "minLength": 3,
+            "title": "Model Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id"
+        ],
+        "title": "AddLocalRecipe",
+        "type": "object"
+      },
+      "AddedLocalRecipe": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "model_id",
+          "revision",
+          "status"
+        ],
+        "title": "AddedLocalRecipe",
+        "type": "object"
+      },
       "ApproveExperimentStage": {
         "additionalProperties": false,
         "properties": {
@@ -284,6 +329,19 @@
             },
             "title": "Rows",
             "type": "array"
+          },
+          "tuned_overlap": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.",
+            "title": "Tuned Overlap"
           }
         },
         "required": [
@@ -590,6 +648,27 @@
           "manifest"
         ],
         "title": "DatasetVersionRef",
+        "type": "object"
+      },
+      "DeploymentStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "gguf": {
+            "$ref": "#/components/schemas/ExportStatus"
+          },
+          "merged": {
+            "$ref": "#/components/schemas/ExportStatus"
+          },
+          "ollama": {
+            "$ref": "#/components/schemas/ExportStatus"
+          }
+        },
+        "required": [
+          "merged",
+          "gguf",
+          "ollama"
+        ],
+        "title": "DeploymentStatus",
         "type": "object"
       },
       "DownloadEstimate": {
@@ -934,6 +1013,25 @@
             ],
             "title": "Kind"
           },
+          "paired_base_correct": {
+            "minimum": 0.0,
+            "title": "Paired Base Correct",
+            "type": "integer"
+          },
+          "paired_delta_correct": {
+            "title": "Paired Delta Correct",
+            "type": "integer"
+          },
+          "paired_total": {
+            "minimum": 0.0,
+            "title": "Paired Total",
+            "type": "integer"
+          },
+          "paired_tuned_correct": {
+            "minimum": 0.0,
+            "title": "Paired Tuned Correct",
+            "type": "integer"
+          },
           "tuned": {
             "$ref": "#/components/schemas/EvalCounts"
           }
@@ -942,7 +1040,11 @@
           "kind",
           "base",
           "tuned",
-          "delta_correct"
+          "delta_correct",
+          "paired_total",
+          "paired_base_correct",
+          "paired_tuned_correct",
+          "paired_delta_correct"
         ],
         "title": "EvalCountDelta",
         "type": "object"
@@ -1164,6 +1266,18 @@
             "pattern": "^[0-9a-f]{40}$",
             "title": "Tokenizer Revision",
             "type": "string"
+          },
+          "tool_format": {
+            "anyOf": [
+              {
+                "const": "qwen_json",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Format"
           }
         },
         "required": [
@@ -1344,7 +1458,8 @@
               "fixed",
               "regressed",
               "still_correct",
-              "still_wrong"
+              "still_wrong",
+              "not_paired"
             ],
             "title": "Change",
             "type": "string"
@@ -1968,6 +2083,53 @@
         "title": "ExperimentView",
         "type": "object"
       },
+      "ExportStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "download": {
+            "default": false,
+            "title": "Download",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "ollama_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ollama Model"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "running",
+              "ready",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ExportStatus",
+        "type": "object"
+      },
       "GpuDetection": {
         "additionalProperties": false,
         "properties": {
@@ -2093,6 +2255,19 @@
           "message"
         ],
         "title": "GpuTestRunning",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
         "type": "object"
       },
       "HostInfo": {
@@ -2871,6 +3046,18 @@
             "title": "Display Name",
             "type": "string"
           },
+          "local_worker_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Worker Sha256"
+          },
           "lora_target_modules": {
             "items": {
               "type": "string"
@@ -2927,6 +3114,18 @@
             "pattern": "^[0-9a-f]{40}$",
             "title": "Tokenizer Revision",
             "type": "string"
+          },
+          "tool_format": {
+            "anyOf": [
+              {
+                "const": "qwen_json",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Format"
           }
         },
         "required": [
@@ -3033,6 +3232,57 @@
           "complete"
         ],
         "title": "OutputPage",
+        "type": "object"
+      },
+      "PlaygroundReply": {
+        "additionalProperties": false,
+        "properties": {
+          "finish": {
+            "enum": [
+              "stop",
+              "length"
+            ],
+            "title": "Finish",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32768,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "finish"
+        ],
+        "title": "PlaygroundReply",
+        "type": "object"
+      },
+      "PlaygroundResult": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/PlaygroundReply"
+          },
+          "prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Prompt Sha256",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeFingerprint"
+          },
+          "tuned": {
+            "$ref": "#/components/schemas/PlaygroundReply"
+          }
+        },
+        "required": [
+          "prompt_sha256",
+          "runtime",
+          "base",
+          "tuned"
+        ],
+        "title": "PlaygroundResult",
         "type": "object"
       },
       "PreflightCompleted": {
@@ -4579,6 +4829,25 @@
         "title": "SshWorkerSummary",
         "type": "object"
       },
+      "StartExport": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "enum": [
+              "merged",
+              "gguf",
+              "ollama"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "StartExport",
+        "type": "object"
+      },
       "StateChanged": {
         "additionalProperties": false,
         "properties": {
@@ -4820,7 +5089,7 @@
       },
       "TrainingOptions": {
         "additionalProperties": false,
-        "description": "What this controller can train. It reads the recipes loaded at startup, and doesn't check the GPU.",
+        "description": "What this controller can train without checking the GPU.",
         "properties": {
           "available": {
             "description": "Whether this controller can start training. It's false when no loaded recipe can be used. Preflight still checks the GPU and the datasets when each run starts.",
@@ -4838,6 +5107,19 @@
             ],
             "description": "False when training targets are configured only on SSH workers. Omitted on older controllers.",
             "title": "Local Available"
+          },
+          "local_recipe_intake_available": {
+            "default": false,
+            "title": "Local Recipe Intake Available",
+            "type": "boolean"
+          },
+          "recipe_warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipe Warnings",
+            "type": "array"
           },
           "recipes": {
             "description": "The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always refuses aren't listed. Empty when training isn't available.",
@@ -4889,6 +5171,46 @@
           "headline"
         ],
         "title": "TrainingStatus",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
         "type": "object"
       },
       "WorkerContact": {
@@ -6053,6 +6375,108 @@
         ]
       }
     },
+    "/api/local-recipes": {
+      "post": {
+        "operationId": "addLocalRecipe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddLocalRecipe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedLocalRecipe"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Local Recipe",
+        "tags": [
+          "local-recipes"
+        ]
+      }
+    },
+    "/api/playground/availability": {
+      "get": {
+        "operationId": "availability_api_playground_availability_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Availability",
+        "tags": [
+          "playground"
+        ]
+      }
+    },
+    "/api/playground/{run_id}": {
+      "post": {
+        "operationId": "compare_prompt_api_playground__run_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaygroundResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Prompt",
+        "tags": [
+          "playground"
+        ]
+      }
+    },
     "/api/runs": {
       "get": {
         "operationId": "listRuns",
@@ -6780,6 +7204,250 @@
         "summary": "List Run Checkpoints",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/deployment-exports": {
+      "get": {
+        "operationId": "getDeploymentExports",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Deployment Exports",
+        "tags": [
+          "deployment-exports"
+        ]
+      },
+      "post": {
+        "operationId": "startDeploymentExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartExport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start Deployment Export",
+        "tags": [
+          "deployment-exports"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/deployment-exports/{target}": {
+      "get": {
+        "operationId": "downloadDeploymentExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "enum": [
+                "merged",
+                "gguf"
+              ],
+              "title": "Target",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Completed deployment artifact."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Download Deployment Export",
+        "tags": [
+          "deployment-exports"
         ]
       }
     },

@@ -167,6 +167,16 @@ class RuntimeTests(TestCase):
         self.assertEqual([issue.code for issue in result.issues], list(codes))
         self.assertEqual((result.runtime, result.precision), (None, None))
 
+    def test_controller_recipe_evidence_is_checked_again_on_the_executing_machine(self):
+        recipe = RECIPE.model_copy(update={"recipe_id": "local-hf-" + "c" * 24, "status": "verified"})
+        measured = self.check(recipe=recipe).runtime
+        pin = worker_preflight.worker_sha256(measured, machine="controller-fixture")
+        recipe = recipe.model_copy(update={"local_worker_sha256": pin})
+        with patch.object(worker_preflight, "machine_sha256", return_value="controller-fixture"):
+            self.assertEqual(self.check(recipe=recipe).issues, ())
+        with patch.object(worker_preflight, "machine_sha256", return_value="remote-fixture"):
+            self.assert_issues(self.check(recipe=recipe), "runtime_mismatch")
+
     def test_a_matching_worker_is_measured(self):
         torch = FakeTorch()
         result = self.check(torch)

@@ -23,7 +23,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .training_contracts import ModelRecipe, Precision, RuntimeFingerprint, WorkerIssue
+from .training_contracts import ModelRecipe, Precision, RuntimeFingerprint, WorkerIssue, _canonical_sha256
 
 
 # Package names as recorded in MF-003a runtime fingerprints.
@@ -39,6 +39,22 @@ TRAINER_SOURCES = tuple(
     for name in ("chat_rendering.py", "qwen3_mask_encoder.py", "sft_preflight.py", "unsloth_loading.py")
 )
 STAGE_FILE = "sft_stage.py"
+
+
+def machine_sha256() -> str:
+    """Identify the local machine without storing its system ID."""
+    for path in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+        try:
+            value = path.read_bytes().strip()
+        except OSError:
+            continue
+        if value:
+            return sha256(value).hexdigest()
+    raise RuntimeError("This machine does not have a readable system ID.")
+
+
+def worker_sha256(runtime: RuntimeFingerprint, *, machine: str | None = None) -> str:
+    return _canonical_sha256({"machine": machine or machine_sha256(), "runtime": runtime.model_dump(mode="json")})
 _COMPILE_SECONDS = 60
 
 
@@ -269,6 +285,8 @@ def check_runtime(torch: Any, recipe: ModelRecipe, runtime_dir: Path) -> Runtime
     gpu = torch.cuda.get_device_properties(0)
     packages = {name: found for name, found in installed.items() if found is not None}
     trainer = trainer_sha256((*TRAINER_SOURCES, runtime_dir / STAGE_FILE))
+    if recipe.recipe_id.startswith("local-hf-") and (uuid := getattr(gpu, "uuid", None)) is not None:
+        packages["modelforge_gpu"] = sha256(str(uuid).encode()).hexdigest()
     runtime = RuntimeFingerprint(
         runtime_id=runtime_id,
         packages={**packages, "python": platform.python_version(), "modelforge_trainer": trainer},
@@ -277,6 +295,11 @@ def check_runtime(torch: Any, recipe: ModelRecipe, runtime_dir: Path) -> Runtime
         gpu_name=gpu.name,
         gpu_memory_mib=gpu.total_memory // 2**20,
     )
+    if recipe.local_worker_sha256 is not None and worker_sha256(runtime) != recipe.local_worker_sha256:
+        return RuntimeCheck(issues=(WorkerIssue(
+            code="runtime_mismatch",
+            message="This local recipe was tested on a different machine or runtime. Run its smoke test again.",
+        ),))
     # Emulated bf16 doesn't count as supported.
     precision: Precision = "bf16" if torch.cuda.is_bf16_supported(including_emulation=False) else "fp16"
     return RuntimeCheck(issues=(), runtime=runtime, precision=precision)

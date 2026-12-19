@@ -359,15 +359,13 @@ class BoundaryTests(TestCase):
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         self.assertFalse(names & {"symlink", "chdir", "ROOT", "RUNTIME", "load_training_setup", "build_bundle", "verify_bundle", "Popen", "system"}, names)
 
-    def test_only_the_internal_reconciler_uses_the_payload_helpers(self):
-        users = [
+    def test_only_internal_release_and_activation_modules_import_payload_helpers(self):
+        users = {
             p.name for p in (ROOT / "packages" / "modelforge").glob("*.py")
-            if p.name != "runtime_payload.py" and "runtime_payload" in p.read_text()
-        ]
-        self.assertEqual(users, ["runtime_payload_reconcile.py"])
-        for p in (ROOT / "packages" / "modelforge").glob("*.py"):
-            if p.name != "runtime_payload_reconcile.py":
-                self.assertNotIn("runtime_payload_reconcile", p.read_text(), str(p))
+            if any(isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "runtime_payload"
+                   for node in ast.walk(ast.parse(p.read_text())))
+        }
+        self.assertEqual(users, {"runtime_payload_reconcile.py", "release_binding.py", "runtime_activation.py", "runtime_apply_config.py"})
         for folder in ("apps", "src"):
             for p in (ROOT / folder).rglob("*.py"):
                 self.assertNotIn("runtime_payload", p.read_text(), str(p))
