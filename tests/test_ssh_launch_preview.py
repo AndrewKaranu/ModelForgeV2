@@ -12,6 +12,7 @@ import io
 import json
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryFile
 from unittest.mock import patch
@@ -438,6 +439,55 @@ class SshLaunchPreviewApiTests(PreviewTestCase):
         restarted.state.training.tick()
         self.assertIn(("request_stop", 0), self.operations[mark:])
         self.assertFalse(training.ledger.get(run["run_id"]).worker_active)
+
+    def _complete_after_a_running_journal_snapshot(self, *, omit_terminal=False):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "journal-snapshot", worker_id=WORKER).json()
+        run_id, attempt_id = run["run_id"], run["attempt_id"]
+        self.grant(run)
+        self.plan(verify={"wait_for": "go"})
+        self.drive((self.control / "verify.waiting").exists, training=training)
+
+        host = training.hosts[WORKER]
+        worker = LocalAttemptHost(self.scratch)
+        self.assertEqual(worker.probe(attempt_id), "running")
+        read_messages = host.read_messages
+
+        def journal(*args):
+            # Stand-in for a genuine exited attempt with no terminal record.
+            return (message for message in read_messages(*args)
+                    if not omit_terminal or message.body.type != "model_saved")
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(host, "read_messages", side_effect=journal):
+            training._read_pool = pool
+            training.tick()
+            # The old snapshot completed while the worker was still at its verify gate.
+            # Leave its result queued for the coordinator until the worker has fully exited.
+            pool.submit(lambda: None).result(timeout=5)
+            self.assertEqual(training.ledger.get(run_id).state, "finalizing")
+            self.release("go")
+            self.wait(lambda: worker.probe(attempt_id) == "exited")
+            mark = len(self.operations)
+            training.tick()
+            self.assertEqual(training.ledger.get(run_id).state, "finalizing")
+            self.assertNotIn(("request_stop", 0), self.operations[mark:])
+            done = self.finish(training.ledger.get(run_id), training=training)
+
+        self.assertFalse(done.worker_active)
+        self.assertFalse((self.root / "attempts").exists())
+        self.assertEqual(len(self.stages("train")), 1)
+        return training, done
+
+    def test_remote_exit_drains_the_final_journal_after_a_running_snapshot(self):
+        training, done = self._complete_after_a_running_journal_snapshot()
+        self.assert_succeeded_once(done)
+        self.assertTrue(training.ledger.artifact(done.run_id).files)
+
+    def test_remote_exit_without_a_terminal_message_still_interrupts_after_a_final_read(self):
+        _, done = self._complete_after_a_running_journal_snapshot(omit_terminal=True)
+        self.assertEqual(done.state, "interrupted")
+        self.assertEqual(done.error.code, "worker_disconnected")
 
     def test_cancel_during_failed_remote_read_stops_the_original_process_that_tick(self):
         app, client = self.app()
