@@ -362,15 +362,25 @@ class BoundaryTests(TestCase):
         tree = ast.parse(Path(release_bundle.__file__).read_text())
         imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-        self.assertFalse(imported & {"subprocess", "socket", "urllib", "http", "requests", "httpx", "shutil", "os", "asyncio"}, imported)
+        self.assertFalse(imported & {"subprocess", "socket", "urllib", "http", "requests", "httpx", "shutil", "asyncio"}, imported)
+        os_calls = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "os"}
+        self.assertLessEqual(os_calls, {"open", "fdopen", "fstat", "scandir"})
 
-    def test_bundle_and_runner_remain_unwired_from_production(self):
+    def test_only_internal_installer_modules_use_release_helpers(self):
         modules = list((ROOT / "packages" / "modelforge").glob("*.py"))
-        users = {p.name for p in modules if p.name != "release_bundle.py" and "release_bundle" in p.read_text()}
-        self.assertEqual(users, {"install_runner.py", "uv_install_process.py"})
-        internal = {"install_runner.py", "uv_install_process.py"}
-        self.assertFalse([p.name for p in modules if p.name not in internal
-                          and any(name in p.read_text() for name in ("install_runner", "uv_install_process"))])
+
+        def users(name):
+            return {p.name for p in modules if any(
+                isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == name
+                for node in ast.walk(ast.parse(p.read_text()))
+            )}
+
+        self.assertEqual(users("release_bundle"),
+                         {"install_runner.py", "uv_install_process.py", "release_binding.py",
+                          "runtime_apply_config.py", "runtime_apply_api.py"})
+        self.assertEqual(users("uv_install_process"), {"runtime_apply_config.py"})
+        self.assertEqual(users("release_binding"), {"runtime_activation.py", "runtime_apply_api.py", "runtime_apply_config.py"})
 
     def test_cli_exit_codes(self):
         with Workspace() as w, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

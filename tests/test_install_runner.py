@@ -337,7 +337,7 @@ class RestartTests(Fixture):
 
 
 class BoundaryTests(TestCase):
-    def test_module_starts_no_process_and_nothing_imports_it(self):
+    def test_module_starts_no_process_and_only_installer_modules_import_it(self):
         source = (REPO / "packages" / "modelforge" / "install_runner.py").read_text()
         imported = set()
         for node in ast.walk(ast.parse(source)):
@@ -347,7 +347,7 @@ class BoundaryTests(TestCase):
                 imported.add((node.module or "").split(".")[0])
         self.assertFalse(imported & {"subprocess", "socket", "urllib", "http", "asyncio", "multiprocessing", "requests"})
         for path in (REPO / "packages").rglob("*.py"):
-            if path.name not in {"install_runner.py", "uv_install_process.py"}:
+            if path.name not in {"install_runner.py", "uv_install_process.py", "runtime_activation.py", "runtime_apply_api.py", "runtime_apply_config.py"}:
                 self.assertNotIn("install_runner", path.read_text(), path.name)
 
     def test_there_is_no_activation_entry_point(self):

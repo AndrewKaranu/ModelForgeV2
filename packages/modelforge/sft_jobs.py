@@ -112,9 +112,9 @@ class TrainingSetup:
 
 def load_training_setup(runtime_dir: Path, *, data_dir: Path | None = None) -> TrainingSetup:
     """Use an installed training runtime. Raises RuntimeError if it isn't complete."""
-    # Workers start in another folder, so these paths must be absolute. Don't resolve the Python
-    # link, because that would lose the runtime's packages.
-    runtime_dir = Path(os.path.abspath(runtime_dir))
+    # Pin the release directory once so a later activation cannot hot-swap this controller.
+    # Resolve the directory, not the Python link, which would lose the runtime's packages.
+    runtime_dir = runtime_dir.resolve()
     python, stage = runtime_dir / ".venv" / "bin" / "python", runtime_dir / STAGE_FILE
     if not stage.is_file() or not (runtime_dir / "uv.lock").is_file():
         raise RuntimeError(f"{runtime_dir} isn't a ModelForge training runtime. Check MODELFORGE_SFT_RUNTIME.")
