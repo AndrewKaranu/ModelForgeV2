@@ -187,6 +187,13 @@ def queued_remote_spec(ledger: JobLedger, run_id: str, attempt_id: str, worker_i
     return _training_spec(ledger, attempt, config, start)
 
 
+@dataclass(frozen=True)
+class _RemoteRead:
+    future: Future[RunError | None]
+    cancel: Event
+    after_exit: bool
+
+
 class SftCoordinator:
     def __init__(
         self, ledger: JobLedger, datasets: DatasetStore, host: AttemptHost | None,
@@ -226,7 +233,7 @@ class SftCoordinator:
         ):
             raise ValueError("Injected hosts need unique worker IDs, distinct from local, launch and observer IDs")
         self._refused: set[str] = set()
-        self._remote_reads: dict[str, tuple[Future[RunError | None], Event]] = {}
+        self._remote_reads: dict[str, _RemoteRead] = {}
         self._read_pool: ThreadPoolExecutor | None = None
         self.checkpoints = CheckpointStore(ledger.artifacts.root)
         self.recipes = recipes or {}
@@ -411,8 +418,8 @@ class SftCoordinator:
         """Stop coordinating. Training keeps running, and the next controller reconnects to it."""
         self._stopping = True
         self.wake()
-        for _, cancel in tuple(self._remote_reads.values()):
-            cancel.set()
+        for pending in tuple(self._remote_reads.values()):
+            pending.cancel.set()
         if self._read_pool is not None:
             self._read_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -566,30 +573,31 @@ class SftCoordinator:
         if host is None:
             return
         if not attempt.active and (pending := self._remote_reads.get(attempt.attempt_id)) is not None:
-            pending[1].set()
+            pending.cancel.set()
         # Check for processes before reading the journal. If they've all exited, it's complete.
         state = host.probe(attempt.attempt_id)
         if state == "unknown":
             return
+        pending = None
         try:
             if attempt.active and isinstance(host, SshAttemptHost) and self._read_pool is not None:
                 pending = self._remote_reads.get(attempt.attempt_id)
                 if not self._is_active(attempt):
                     if pending is not None:
-                        pending[1].set()
+                        pending.cancel.set()
                     self._finish(attempt, state, None, host)
                     return
                 if pending is None:
                     cancel = Event()
                     future = self._read_pool.submit(self._collect_remote_messages, attempt, host, cancel)
-                    self._remote_reads[attempt.attempt_id] = (future, cancel)
+                    self._remote_reads[attempt.attempt_id] = _RemoteRead(future, cancel, after_exit=state == "exited")
                     if self._stopping:
                         cancel.set()
                     return
-                if not pending[0].done():
+                if not pending.future.done():
                     return
                 del self._remote_reads[attempt.attempt_id]
-                problem = pending[0].result()
+                problem = pending.future.result()
             else:
                 problem = self._save_messages(attempt, host=host) if attempt.active else None
         except ConnectionError as error:
@@ -608,6 +616,10 @@ class SftCoordinator:
                 if host is self.host or self.hosts.get(attempt.worker_id or "") is host:
                     self._launch(attempt, state, host)
                 # A retained target may be observed or stopped but never launch or prepare.
+                return
+            if pending is not None and not pending.after_exit:
+                # The completed read may predate the terminal journal record. Drain again
+                # after observing exit, starting at the latest committed cursor on the next tick.
                 return
             problem = _DISCONNECTED
         self._finish(attempt, state, problem if active else None, host)
@@ -711,8 +723,8 @@ class SftCoordinator:
     def _release(self, attempt_id: str) -> None:
         self.ledger.mark_released(attempt_id)
         if (pending := self._remote_reads.pop(attempt_id, None)) is not None:
-            pending[1].set()
-            pending[0].cancel()
+            pending.cancel.set()
+            pending.future.cancel()
         for saved in (self._launches, self._launched_at, self._stop_requested, self._next_stop_retry, self._contacts):
             saved.pop(attempt_id, None)
 
