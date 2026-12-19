@@ -1,5 +1,6 @@
 """SQLite ledger for local execution attempts and their durable events."""
 
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -190,9 +191,10 @@ class _CommittedEvalReport(EvalReport):
 
 
 class JobLedger:
-    def __init__(self, artifacts: ArtifactStore):
+    def __init__(self, artifacts: ArtifactStore, *, read_only: bool = False):
         self.artifacts = artifacts
         self.database_path = artifacts.root / "runs.sqlite3"
+        self.read_only = read_only
 
     def migrate(self) -> None:
         """Create or upgrade the database before any other call.
@@ -206,7 +208,8 @@ class JobLedger:
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self.database_path)) as db:
+        path = self.database_path.as_uri() + "?mode=ro" if self.read_only else self.database_path
+        with closing(sqlite3.connect(path, uri=self.read_only)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous = FULL")
             db.execute("PRAGMA foreign_keys = ON")
@@ -269,7 +272,7 @@ class JobLedger:
             run_id=row["run_id"], attempt_id=row["attempt_id"], attempt_number=row["attempt_number"],
             kind=row["kind"], request=cls._request(row), state=row["state"],
             error=RunError.model_validate_json(error) if error is not None else None,
-            worker=_worker(row), worker_active=bool(row["worker_active"]),
+            requested_worker_id=row["requested_worker_id"], worker=_worker(row), worker_active=bool(row["worker_active"]),
             last_sequence=row["last_sequence"], created_at=_time(row["created_at"]),
             updated_at=_time(row["updated_at"]),
             artifact=ArtifactRef.model_validate_json(artifact) if artifact is not None else None,
@@ -302,7 +305,9 @@ class JobLedger:
     def _transition(row: sqlite3.Row, state: RunState, error: RunError | None = None) -> StateChanged:
         return StateChanged(type="state_changed", from_state=row["state"], to_state=state, error=error)
 
-    def _submitted(self, db: sqlite3.Connection, request: RunRequest, key: str) -> JobRun | None:
+    def _submitted(
+        self, db: sqlite3.Connection, request: RunRequest, key: str, worker_id: str | None = None,
+    ) -> JobRun | None:
         prior = db.execute(f"{_RUNS} WHERE runs.submit_key = ?", (key,)).fetchone()
         if prior is None:
             return None
@@ -310,23 +315,52 @@ class JobLedger:
         # A request this version cannot read never matches, but it still owns its key.
         if self._request(prior) != request:
             raise JobError("idempotency_conflict", "This key is already associated with a different run request.")
+        # The target is part of the submission. A replay naming another target, or none, is a conflict,
+        # so it can never be answered with a run bound elsewhere, or with a local one.
+        if prior["requested_worker_id"] != worker_id:
+            raise JobError("idempotency_conflict", "This key is already associated with a different worker.")
         return self._run(prior)
 
-    def find_submission(self, request: RunRequest, key: str) -> JobRun | None:
+    def find_submission(
+        self, request: RunRequest, key: str, worker_id: str | None = None,
+    ) -> JobRun | None:
         """Return the run this key already created, before checking recipes or datasets."""
         with self._connection() as db:
-            return self._submitted(db, request, key)
+            return self._submitted(db, request, key, worker_id)
 
-    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
-        """Queue a run. GPU jobs save their submission-time config with the request."""
+    def requested_worker(self, run_id: str) -> str | None:
+        """The worker the run's submission asked for, or None if it asked for none.
+
+        It never changes. An attempt's own worker ID is where that attempt was reserved or observed.
+        """
+        with self._connection() as db:
+            return self._row(db, run_id)["requested_worker_id"]
+
+    def submit(self, request: RunRequest, key: str, config: ResolvedSftConfig | ResolvedEvalConfig | None = None,
+               *, worker_id: str | None = None) -> JobRun:
+        """Queue a run. GPU jobs save their submission-time config with the request.
+
+        With `worker_id`, the target is saved with the run and its first attempt is reserved for it
+        in the same transaction. Internal, for trusted controller code.
+        """
         with self._write() as db:
-            return self.submit_in(db, request, key, config)
+            return self.submit_in(db, request, key, config, worker_id=worker_id)
 
     def submit_in(self, db: sqlite3.Connection, request: RunRequest, key: str,
-                  config: ResolvedSftConfig | ResolvedEvalConfig | None = None) -> JobRun:
-        """`submit` inside the caller's write transaction."""
-        if (prior := self._submitted(db, request, key)) is not None:
+                  config: ResolvedSftConfig | ResolvedEvalConfig | None = None,
+                  *, worker_id: str | None = None) -> JobRun:
+        """`submit` inside the caller's write transaction.
+
+        A targeted submission has no moment at which it is queued without its reservation, so the local
+        queue can never take it. A key that already saved a run answers only for the same request and
+        the same target. Nothing here falls back to another worker.
+        """
+        if worker_id is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", worker_id) is None:
+            raise JobError("invalid_request", "A worker assignment needs a valid worker ID.")
+        if (prior := self._submitted(db, request, key, worker_id)) is not None:
             return prior
+        if worker_id is not None and request.kind not in ("sft", "eval"):
+            raise JobError("invalid_transition", "Only training and evaluation runs can target a worker.")
         if not isinstance(request, CpuJobRequest) and config is None:
             raise JobError("training_unavailable", TRAINING_UNAVAILABLE)
         if isinstance(request, EvalRequest) and (not isinstance(config, ResolvedEvalConfig) or request != config.request):
@@ -336,14 +370,15 @@ class JobLedger:
         run_id, attempt_id, fence, now = uuid4().hex, uuid4().hex, uuid4().hex, _now()
         # A run can't be saved without its current attempt, so the attempt goes first.
         db.execute("""
-            INSERT INTO run_attempts (attempt_id, run_id, number, created_at) VALUES (?, ?, 1, ?)
-        """, (attempt_id, run_id, now))
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, worker_id) VALUES (?, ?, 1, ?, ?)
+        """, (attempt_id, run_id, now, worker_id))
         db.execute("""
             INSERT INTO runs (
-                run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at, kind, config_json,
+                requested_worker_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (run_id, key, request.model_dump_json(), attempt_id, fence, now, now, request.kind,
-              config.model_dump_json() if config is not None else None))
+              config.model_dump_json() if config is not None else None, worker_id))
         row = self._row(db, run_id)
         self._append(db, row, self._transition(row, "queued"))
         return self._run(self._row(db, run_id))
@@ -639,9 +674,9 @@ class JobLedger:
             raise JobError("run_changed", RUN_CHANGED)
         checkpoint_id, attempt_id = self._start_checkpoint(db, row, start), uuid4().hex
         db.execute("""
-            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id))
+            INSERT INTO run_attempts (attempt_id, run_id, number, created_at, start_checkpoint_id, worker_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (attempt_id, run_id, row["attempt_number"] + 1, _now(), checkpoint_id, row["requested_worker_id"]))
         db.execute("UPDATE runs SET attempt_id = ?, fence = ? WHERE run_id = ?", (attempt_id, uuid4().hex, run_id))
         row = self._row(db, run_id)
         self._append(db, row, self._transition(row, "queued"))
@@ -670,6 +705,30 @@ class JobLedger:
             active=bool(row["active"]), launched=row["launched_at"] is not None,
             journal_position=row["journal_position"], kind=row["kind"], worker_id=row["worker_id"],
         ) for row in rows)
+
+    def next_reserved_training(self, worker_id: str) -> tuple[str, str] | None:
+        """Find the oldest SFT reservation for this exact worker; claiming rechecks it."""
+        with self._connection() as db:
+            row = db.execute("""
+                SELECT runs.run_id, runs.attempt_id FROM runs
+                JOIN run_attempts AS attempt ON attempt.attempt_id = runs.attempt_id
+                WHERE runs.state = 'queued' AND runs.kind = 'sft'
+                    AND runs.requested_worker_id = ? AND attempt.worker_id = ?
+                ORDER BY runs.created_at, runs.rowid LIMIT 1
+            """, (worker_id, worker_id)).fetchone()
+        return (row["run_id"], row["attempt_id"]) if row is not None else None
+
+    def fail_remote_reservation(self, run_id: str, attempt_id: str, worker_id: str, error: RunError) -> None:
+        """Fail only the exact unclaimed SSH reservation, without taking any worker slot."""
+        with self._write() as db:
+            run = self._row(db, run_id)
+            saved = db.execute("SELECT worker_id, launched_at FROM run_attempts WHERE attempt_id = ?",
+                               (attempt_id,)).fetchone()
+            if (run["state"] != "queued" or run["attempt_id"] != attempt_id
+                    or run["requested_worker_id"] != worker_id or saved is None
+                    or saved["worker_id"] != worker_id or saved["launched_at"] is not None):
+                raise JobError("stale_attempt", "This execution attempt is no longer reserved.")
+            self._append(db, run, self._transition(run, "failed", error))
 
     def claim_training(self, *, include_eval: bool = True, include_sft: bool = True) -> bool:
         """Claim the oldest runnable GPU job while the worker is idle."""
@@ -769,22 +828,43 @@ class JobLedger:
         """, (run_id,)).fetchone()
         return ResolvedSftConfig.model_validate_json(row["config_json"]) if row is not None else None
 
+    def _training_config_in(self, db: sqlite3.Connection, row: sqlite3.Row) -> ResolvedSftConfig:
+        try:
+            config = self._pinned_config(db, row["run_id"])
+            if config is not None:
+                return config
+            if row["config_json"] is not None:
+                return ResolvedSftConfig.model_validate_json(row["config_json"])
+        except ValidationError:
+            raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
+        raise JobError("config_invalid", "This run doesn't have a saved config.")
+
     def training_config(self, attempt: AttemptOwner) -> ResolvedSftConfig:
         """The config an attempt must use. It never comes from the current recipes."""
         with self._connection() as db:
-            row = self._active(db, attempt)
-            try:
-                pinned = self._pinned_config(db, attempt.run_id)
-            except ValidationError:
-                raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
-        if pinned is not None:
-            return pinned
-        if row["config_json"] is None:
-            raise JobError("config_invalid", "This run doesn't have a saved config.")
-        try:
-            return ResolvedSftConfig.model_validate_json(row["config_json"])
-        except ValidationError:
-            raise JobError("config_invalid", "This ModelForge version can't read the run's config.") from None
+            return self._training_config_in(db, self._active(db, attempt))
+
+    def queued_training_inputs(
+        self, run_id: str, attempt_id: str, worker_id: str,
+    ) -> tuple[TrainingAttempt, ResolvedSftConfig, CheckpointManifest | None]:
+        """Read one queued remote reservation, its config and resume pin in one read transaction.
+
+        Does not claim, upload, alter the active-attempt rules, or expose a fence through HTTP.
+        A later claim independently rechecks the same attempt and the worker.
+        """
+        with self._connection() as db:
+            db.execute("BEGIN")
+            row = self._row(db, run_id)
+            if (
+                row["attempt_id"] != attempt_id or row["state"] != "queued" or row["kind"] != "sft"
+                or row["requested_worker_id"] != worker_id or row["worker_id"] != worker_id
+            ):
+                raise JobError("stale_attempt", "Choose the current queued SFT reservation on that worker.")
+            attempt = TrainingAttempt(
+                run_id=run_id, attempt_id=attempt_id, fence=row["fence"], active=False,
+                launched=False, journal_position=0, kind="sft", worker_id=worker_id,
+            )
+            return (attempt, self._training_config_in(db, row), self._start_manifest(db, run_id, attempt_id))
 
     def start_checkpoint(self, attempt: AttemptOwner) -> CheckpointManifest | None:
         """The checkpoint an attempt must start from, or None for step 0. Its files still need checking."""

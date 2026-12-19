@@ -718,8 +718,8 @@ class JobApiTests(TestCase):
 
         connect = sqlite3.connect
 
-        def connect_with_wait(path):
-            return connect(path, timeout=LOG_WAIT if getattr(writing_log, "active", False) else 5)
+        def connect_with_wait(path, **kwargs):
+            return connect(path, **{**kwargs, "timeout": LOG_WAIT if getattr(writing_log, "active", False) else 5})
 
         with (
             patch("modelforge.job_ledger.sqlite3.connect", connect_with_wait),

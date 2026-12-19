@@ -79,6 +79,25 @@ def _check_identity(path: Path) -> None:
         raise EnrollmentError("Could not access the SSH identity file") from None
 
 
+def identity_sha256(path: Path) -> str:
+    """Fingerprint a checked identity without copying it or exposing its contents."""
+    _absolute_path(path)
+    limit = 128 * 1024
+    try:
+        with _directory(path.parent) as parent:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            with os.fdopen(os.open(path.name, flags, dir_fd=parent), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not _input_file(info, private=True) or info.st_size > limit:
+                    raise EnrollmentError("Use an owned, private SSH identity file")
+                encoded = stream.read(limit + 1)
+                if len(encoded) != info.st_size:
+                    raise EnrollmentError("Could not read the complete SSH identity file")
+                return sha256(encoded).hexdigest()
+    except (OSError, ValueError):
+        raise EnrollmentError("Could not access a bounded SSH identity file") from None
+
+
 def _key_fields(payload: bytes, count: int) -> list[bytes]:
     fields = []
     for _ in range(count):

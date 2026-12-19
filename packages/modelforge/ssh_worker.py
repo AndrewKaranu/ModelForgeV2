@@ -34,6 +34,10 @@ class SshWorkerError(ConnectionError):
     """The call produced no verified result, including no stop acknowledgment."""
 
 
+class SshLaunchRefused(Exception):
+    """The authenticated agent confirmed the supervisor could not spawn."""
+
+
 class SshUnavailable(SshWorkerError):
     """SSH could not be started or the session failed."""
 
@@ -76,6 +80,7 @@ class SshWorkerConfig:
     host_id: str
     port: int = 22
     timeout: float = 5.0
+    identity_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not _valid_host(self.host):
@@ -88,6 +93,8 @@ class SshWorkerConfig:
             raise ValueError("SSH timeout must be greater than zero and at most 60 seconds")
         if not _TOKEN.fullmatch(self.host_id):
             raise ValueError("Invalid pinned agent host ID")
+        if self.identity_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", self.identity_sha256):
+            raise ValueError("Invalid pinned SSH credential digest")
         for path in (self.known_hosts, self.identity_file):
             # OpenSSH parses -o values as configuration and expands tokens in these paths.
             if not re.fullmatch(r"/[A-Za-z0-9_./ -]+", str(path)):
@@ -142,6 +149,33 @@ class SshWorkerTransport:
         if self._attempt_call("request_stop", attempt_id, fence, "acknowledged") is not True:
             raise SshProtocolError("SSH worker did not acknowledge the stop request")
 
+    def verify_authorized(self, attempt_id: str, *, fence: str, spec_sha256: str) -> bool:
+        """Verify one exact start/read authorization without staging or running anything."""
+        if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
+            raise ValueError("Invalid SSH worker attempt ID or fence")
+        if re.fullmatch(r"[0-9a-f]{64}", spec_sha256) is None:
+            raise ValueError("Invalid attempt spec digest")
+        response = self._call({
+            "version": _VERSION, "operation": "authorize_attempt", "host_id": self.host_id,
+            "attempt_id": attempt_id, "fence": fence, "spec_sha256": spec_sha256,
+        }, {"authorized"})
+        return response["authorized"] is True
+
+    def launch(self, attempt_id: str, *, fence: str, spec_sha256: str) -> None:
+        """Request the fixed launch operation; a missing reply is not evidence of no launch."""
+        if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
+            raise ValueError("Invalid SSH worker attempt ID or fence")
+        if re.fullmatch(r"[0-9a-f]{64}", spec_sha256) is None:
+            raise ValueError("Invalid attempt spec digest")
+        response = self._call({
+            "version": _VERSION, "operation": "launch", "host_id": self.host_id,
+            "attempt_id": attempt_id, "fence": fence, "spec_sha256": spec_sha256,
+        }, {"launched"})
+        if response["launched"] is False:
+            raise SshLaunchRefused("The worker could not start its supervisor")
+        if response["launched"] is not True:
+            raise SshProtocolError("SSH worker did not acknowledge the launch request")
+
     def _attempt_call(self, operation: WorkerCapability, attempt_id: str, fence: str, result: str) -> object:
         if not _TOKEN.fullmatch(attempt_id) or not _TOKEN.fullmatch(fence):
             raise ValueError("Invalid SSH worker attempt ID or fence")
@@ -164,6 +198,14 @@ class SshWorkerTransport:
 
     def _argv(self) -> list[str]:
         config = self._config
+        if config.identity_sha256 is not None:
+            from .ssh_enrollment import EnrollmentError, identity_sha256
+            try:
+                matches = identity_sha256(config.identity_file) == config.identity_sha256
+            except EnrollmentError:
+                matches = False
+            if not matches:
+                raise SshUnavailable("The original pinned SSH credential is missing or changed")
         return [
             _SSH, "-F", os.devnull, "-T",
             "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oGlobalKnownHostsFile=none",

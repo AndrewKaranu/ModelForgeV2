@@ -41,6 +41,14 @@ class CpuJobRequest(_Contract):
 class SftJobRequest(_Contract):
     kind: Literal["sft"]
     sft: SftRequest
+    worker_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$",
+        description=(
+            "Optional. One of the worker IDs listed by the training options. The run is reserved for that "
+            "worker and never starts anywhere else. Leave it out to train on this machine. It is not saved "
+            "in the request: the ledger saves it as the run's requested worker."
+        ),
+    )
 
 
 RunRequest = Annotated[CpuJobRequest | SftJobRequest | EvalRequest, Field(discriminator="kind")]
@@ -103,6 +111,10 @@ class CpuJobArtifact(_Contract):
 RunArtifact = Annotated[CpuJobArtifact | ModelArtifactManifest | EvalReport, Field(discriminator="kind")]
 
 
+class LaunchTarget(_Contract):
+    worker_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$", description="The ID to send as `worker_id` when submitting a run.")
+
+
 class TrainingOptions(_Contract):
     """What this controller can train without checking the GPU."""
 
@@ -116,6 +128,18 @@ class TrainingOptions(_Contract):
         description=(
             "The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always "
             "refuses aren't listed. Empty when training isn't available."
+        ),
+    )
+    local_available: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="False when training targets are configured only on SSH workers. Omitted on older controllers.",
+    )
+    workers: tuple[LaunchTarget, ...] = Field(
+        default=(),
+        description=(
+            "SSH workers this controller's operator configured as launch targets, sorted by ID. Empty unless "
+            "the operator enabled the SSH launch preview. A listed worker is configured, not shown to be "
+            "reachable, and a reserved run waits until the operator grants it."
         ),
     )
     local_recipe_intake_available: bool = Field(default=False, exclude_if=lambda available: not available)
@@ -136,6 +160,10 @@ class JobRun(_Contract):
     request: RunRequest | None = Field(description="Null when this controller cannot read the stored request.")
     state: RunState
     error: RunError | None = Field(description="The error from the latest state change, if it had one.")
+    requested_worker_id: NonBlank | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Requested SSH target, shown even before it is approved or has made contact.",
+    )
     worker: WorkerContact | None = Field(
         description=(
             "The current attempt's worker. Null before its first contact, and for CPU test runs. "

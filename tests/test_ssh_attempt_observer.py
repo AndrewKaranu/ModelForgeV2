@@ -342,15 +342,32 @@ class SshAttemptObserverTests(TestCase):
         legacy = JobLedger(store.artifacts)
         build_version_2(legacy.database_path)
 
-        # Version 1 had CPU jobs only. Version 2 could record a local launch.
+        # Seed a scoped local run using the version 2 column layout, not the current submit SQL.
+        # V2 could record a local launch, but it did not have an immutable requested worker.
         coordinator = SftCoordinator(legacy, store, self.host, {RECIPE.recipe_id: RECIPE})
+        request = make_request(store)
+        config = coordinator.resolve_training(request)
+        run_id, attempt_id = "legacy-local-run", "legacy-local-attempt"
+        now = datetime.now(UTC).isoformat()
         with patch("modelforge.job_ledger.LEDGER_VERSION", 2):
-            run = coordinator.submit(make_request(store), "legacy-local")
+            with legacy._write() as db:
+                db.execute("""
+                    INSERT INTO run_attempts (attempt_id, run_id, number, created_at)
+                    VALUES (?, ?, 1, ?)
+                """, (attempt_id, run_id, now))
+                db.execute("""
+                    INSERT INTO runs (run_id, submit_key, request_json, attempt_id, fence, created_at, updated_at,
+                                      kind, config_json) VALUES (?, 'legacy-local', ?, ?, 'legacy-fence', ?, ?, 'sft', ?)
+                """, (run_id, request.model_dump_json(), attempt_id, now, now, config.model_dump_json()))
+                saved = legacy._row(db, run_id)
+                legacy._append(db, saved, legacy._transition(saved, "queued"))
             self.assertTrue(legacy.claim_training())
             (attempt,) = legacy.training_attempts()
             legacy.mark_launched(attempt, LocalAttemptHost.worker_id)
 
         legacy.migrate()
+        run = legacy.get(run_id)
+        self.assertIsNone(run.requested_worker_id)
         with legacy.reading() as db:
             records = db.execute("""
                 SELECT worker_id, launched_at FROM run_attempts WHERE attempt_id != ?
