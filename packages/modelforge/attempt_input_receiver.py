@@ -16,7 +16,7 @@ from .attempt_preparation import (
     _verify_input, _verify_stored_input,
 )
 from .dataset_contracts import ArtifactRef
-from .worker_protocol import INPUTS, SPEC, UnsafeFileError, open_worker_file, sync_directory
+from .worker_protocol import INPUTS, SPEC, AttemptSpec, UnsafeFileError, open_worker_file, sync_directory
 
 _MAX_FILES = 16
 _MAX_FILE_BYTES = 16 * 1024**2
@@ -82,6 +82,17 @@ def _verify_tree(folder: Path, files: dict[str, ArtifactRef], children: dict[str
         _verify_stored_input(folder, name, ref)
 
 
+def validate_input_layout(spec: AttemptSpec) -> tuple[dict[str, ArtifactRef], dict[str, set[str]]]:
+    """Enforce the same layout bounds on the receiver and before controller reservation."""
+    if len(spec.encode()) > _MAX_SPEC_BYTES:
+        raise ValueError("Attempt specification exceeds the receive limit")
+    files, children = _input_layout(spec)
+    if (len(files) > _MAX_FILES or sum(ref.size_bytes for ref in files.values()) > _MAX_TOTAL_BYTES
+            or any(ref.size_bytes > _MAX_FILE_BYTES for ref in files.values())):
+        raise ValueError("Attempt inputs exceed the receive limits")
+    return files, children
+
+
 class AttemptInputReceiver:
     """Store and publish one attempt for an already-authorized caller.
 
@@ -118,11 +129,7 @@ class AttemptInputReceiver:
         spec = _parse_spec(spec_json)
         if (spec.attempt_id, spec.fence) != (self._attempt_id, self._fence):
             raise SpecChangedError("Spec does not match the authorized attempt and fence")
-        files, children = _input_layout(spec)
-        if (len(files) > _MAX_FILES or sum(ref.size_bytes for ref in files.values()) > _MAX_TOTAL_BYTES
-                or any(ref.size_bytes > _MAX_FILE_BYTES for ref in files.values())):
-            raise ValueError("Attempt inputs exceed the receive limits")
-        return files, children
+        return validate_input_layout(spec)
 
     def _paths(self, attempts: Path) -> tuple[Path, Path]:
         return attempts / self._attempt_id, attempts / f".{self._attempt_id}.receive"

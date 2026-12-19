@@ -35,7 +35,12 @@ from .local_recipes import load_recipe_catalog
 from .playground_api import PromptPlayground, playground_router
 from .runtime_launch import read_runtime_config
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
+from .ssh_enrollment import EnrollmentError
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
+from .ssh_launch_preview import ENV as SSH_LAUNCH_PREVIEW_ENV, load_ssh_launch_preview, retained_ssh_host
+from .ssh_preparation_client import PreparationTransport
+from .ssh_read_client import ReadTransport
+from .ssh_recipe_metadata import load_pinned_remote_recipes
 from .ssh_recheck import ssh_recheck_router
 
 
@@ -128,9 +133,15 @@ def local_app() -> FastAPI:
 
 def build_local_app(
     setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
+    ssh_launch_preview: str | None = None, ssh_preparation: PreparationTransport | None = None,
+    ssh_reads: ReadTransport | None = None,
     runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
-    """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST."""
+    """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST.
+
+    The SSH launch preview is off unless `ssh_launch_preview` or MODELFORGE_SSH_LAUNCH_PREVIEW lists worker IDs.
+    The transports are for tests. They default to the pinned SSH client.
+    """
     if web_dist is None and (configured := os.environ.get("MODELFORGE_WEB_DIST")):
         web_dist = Path(configured)
     if data_dir is None:
@@ -141,7 +152,7 @@ def build_local_app(
     jobs = CpuJobCoordinator(ledger)
     # Training needs POSIX locks and process groups, so Windows uses it through WSL2.
     host = LocalAttemptHost(
-        dataset_store.artifacts.root, setup.command if setup is not None else None,
+        dataset_store.artifacts.root, (setup.command or None) if setup is not None else None,
         evaluation_command=setup.evaluation_command if setup is not None else None,
     ) if os.name == "posix" else None
     playground_gate = Lock()
@@ -150,8 +161,25 @@ def build_local_app(
         prompt_playground = PromptPlayground(
             ledger, Path(setup.evaluation_command[0]), Path(setup.evaluation_command[-1]).parent, playground_gate,
         )
-    training = SftCoordinator(ledger, dataset_store, host, setup.recipes if setup is not None else None,
-                              local_claim_gate=playground_gate if prompt_playground is not None else None)
+    preview = load_ssh_launch_preview(
+        data_dir, ssh_launch_preview if ssh_launch_preview is not None else os.environ.get(SSH_LAUNCH_PREVIEW_ENV),
+        preparation=ssh_preparation, reads=ssh_reads,
+    )
+    recipes = setup.recipes if setup is not None else None
+    if setup is None and preview is not None and (configured := os.environ.get("MODELFORGE_SSH_RECIPE_RUNTIME")):
+        try:
+            recipes = load_pinned_remote_recipes(Path(configured).expanduser().absolute())
+        except (EnrollmentError, KeyError, OSError, TypeError, ValueError):
+            _LOGGER.warning("SSH training metadata is unavailable; check the controller's pinned recipe runtime")
+    training = SftCoordinator(
+        ledger, dataset_store, host, recipes,
+        hosts=preview.hosts if preview is not None else None,
+        remote_ready=preview.ready if preview is not None else None,
+        remote_grant=preview.grant if preview is not None else None,
+        remote_verify=preview.verify if preview is not None else None,
+        recover_host=lambda attempt: retained_ssh_host(data_dir, attempt, reads=ssh_reads),
+        local_claim_gate=playground_gate if prompt_playground is not None else None,
+    )
     deployment_exports = DeploymentExports(dataset_store.artifacts.root, ExportConfig(setup.command[0] if setup else None))
     recipe_setup = BrowserLocalRecipes(setup, data_dir) if setup is not None and setup.runtime_dir is not None else None
     if recipe_setup is not None:
@@ -205,4 +233,4 @@ def build_local_app(
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
                       prompt_playground=prompt_playground, runtime_apply=runtime_apply,
                       compute=ComputeInventoryService(
-                          data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))
+                          data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

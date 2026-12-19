@@ -13,7 +13,9 @@ import subprocess
 import sys
 import sysconfig
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -159,11 +161,30 @@ class RuntimeCheck:
     precision: Precision | None = None
 
 
+_VERIFIED_STAGE: ContextVar[tuple[Path, bytes] | None] = ContextVar("verified_stage", default=None)
+
+
+@contextmanager
+def verified_stage_source(runtime_dir: Path, content: bytes) -> Iterator[None]:
+    token = _VERIFIED_STAGE.set((runtime_dir, content))
+    try:
+        yield
+    finally:
+        _VERIFIED_STAGE.reset(token)
+
+
+def stage_runtime_dir(filename: str) -> Path:
+    verification = _VERIFIED_STAGE.get()
+    return verification[0] if verification is not None else Path(filename).resolve().parent
+
+
 def trainer_sha256(sources: Iterable[Path]) -> str:
     """Hash the trainer source by file name and content, ignoring line-ending differences."""
     digest = sha256()
+    verification = _VERIFIED_STAGE.get()
     for path in sorted(sources, key=lambda source: source.name):
-        content = path.read_bytes().replace(b"\r\n", b"\n")
+        content = (verification[1] if verification is not None and path == verification[0] / STAGE_FILE
+                   else path.read_bytes()).replace(b"\r\n", b"\n")
         digest.update(f"{path.name}\0{len(content)}\0".encode("utf-8") + content)
     return digest.hexdigest()
 

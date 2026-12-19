@@ -113,6 +113,54 @@ function watchSubmissions(page) {
   return sent;
 }
 
+test('Start Run sends the reviewed SSH worker ID and no connection settings', { timeout: 120000 }, async t => {
+  const { api, open } = await start(t);
+  await publish(api, 'Training');
+  const page = await open('#/runs');
+  const options = await api('/training/options');
+  await page.route('**/api/training/options', route => route.fulfill({ json: {
+    ...options, local_available: false, workers: [{ worker_id: 'wsl-test' }],
+  } }));
+  await page.route('**/api/runs', route => route.request().method() === 'POST' ? route.abort() : route.fallback());
+  await page.getByRole('link', { name: '+ Start a run' }).click();
+  const sent = watchSubmissions(page);
+  await field(page, 'train').waitFor();
+  await page.getByText(/never fall back to this computer/).waitFor();
+  await page.getByRole('button', { name: 'Review' }).click();
+  await page.getByText('Choose an SSH worker. This controller has no local training runtime.').waitFor();
+  assert.deepEqual(sent, []);
+  await page.getByLabel('Training worker').selectOption('wsl-test');
+  await review(page);
+  await page.locator('.start-review').getByText('wsl-test', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await until(() => sent.length === 1, 'one targeted submission');
+  assert.equal(sent[0].body.worker_id, 'wsl-test');
+  assert.deepEqual(Object.keys(sent[0].body).sort(), ['kind', 'sft', 'worker_id']);
+});
+
+test('a recipe verified on this controller cannot be reviewed for an SSH worker', { timeout: 120000 }, async t => {
+  const { api, open } = await start(t);
+  await publish(api, 'Training');
+  const page = await open('#/runs');
+  const options = await api('/training/options');
+  const local = { ...options.recipes[0], recipe_id: 'local-hf-' + 'a'.repeat(24), local_worker_sha256: '1'.repeat(64) };
+  await page.route('**/api/training/options', route => route.fulfill({ json: {
+    ...options, recipes: [options.recipes[0], local], workers: [{ worker_id: 'wsl-test' }],
+  } }));
+  await page.getByRole('link', { name: '+ Start a run' }).click();
+  const sent = watchSubmissions(page);
+  await field(page, 'train').selectOption({ label: 'Training' });
+  await field(page, 'recipe').selectOption(local.recipe_id);
+  await page.getByLabel('Training worker').selectOption('wsl-test');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await page.getByText('This recipe was tested on this machine. Use the local worker or choose a built-in recipe for SSH.').waitFor();
+  assert.equal(await page.locator('.start-review').count(), 0);
+  assert.deepEqual(sent, []);
+  await page.getByLabel('Training worker').selectOption('');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await page.locator('.start-review').waitFor();
+});
+
 test('a run can be started from the browser alone, with only the changed settings', { timeout: 120000 }, async t => {
   const { origin, api, open, errors } = await start(t);
   const train = await publish(api, 'Training');

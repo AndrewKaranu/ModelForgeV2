@@ -1428,6 +1428,12 @@ export type JobRun = {
         kind: 'eval';
     } & EvalRequest) | null;
     /**
+     * Requested Worker Id
+     *
+     * Requested SSH target, shown even before it is approved or has made contact.
+     */
+    requested_worker_id?: string | null;
+    /**
      * Run Id
      */
     run_id: string;
@@ -1454,6 +1460,18 @@ export type JobRun = {
 export type JsonValue = {
     [key: string]: JsonValue;
 } | Array<JsonValue> | string | boolean | number | number | null;
+
+/**
+ * LaunchTarget
+ */
+export type LaunchTarget = {
+    /**
+     * Worker Id
+     *
+     * The ID to send as `worker_id` when submitting a run.
+     */
+    worker_id: string;
+};
 
 /**
  * LogLine
@@ -2211,6 +2229,12 @@ export type SftJobRequest = {
      */
     kind: 'sft';
     sft: SftRequest;
+    /**
+     * Worker Id
+     *
+     * Optional. One of the worker IDs listed by the training options. The run is reserved for that worker and never starts anywhere else. Leave it out to train on this machine. It is not saved in the request: the ledger saves it as the run's requested worker.
+     */
+    worker_id?: string | null;
 };
 
 /**
@@ -2685,6 +2709,12 @@ export type TrainingOptions = {
      */
     available: boolean;
     /**
+     * Local Available
+     *
+     * False when training targets are configured only on SSH workers. Omitted on older controllers.
+     */
+    local_available?: boolean | null;
+    /**
      * Local Recipe Intake Available
      */
     local_recipe_intake_available?: boolean;
@@ -2698,6 +2728,12 @@ export type TrainingOptions = {
      * The loaded recipes that a new run can use, sorted by recipe ID. Recipes that submission always refuses aren't listed. Empty when training isn't available.
      */
     recipes: Array<ModelRecipe>;
+    /**
+     * Workers
+     *
+     * SSH workers this controller's operator configured as launch targets, sorted by ID. Empty unless the operator enabled the SSH launch preview. A listed worker is configured, not shown to be reachable, and a reserved run waits until the operator grants it.
+     */
+    workers?: Array<LaunchTarget>;
 };
 
 /**

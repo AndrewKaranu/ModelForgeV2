@@ -150,6 +150,14 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
 
   async function startReview() {
     if (!recipe || !loaded) return;
+    if (loaded.options.local_available === false && !form.workerId) {
+      setMessage({ tone: 'error', text: 'Choose an SSH worker. This controller has no local training runtime.' });
+      return;
+    }
+    if (form.workerId && recipe.recipe_id.startsWith('local-hf-')) {
+      setMessage({ tone: 'error', text: 'This recipe was tested on this machine. Use the local worker or choose a built-in recipe for SSH.' });
+      return;
+    }
     const built = buildRequest(form, recipe);
     showProblems(built.problems);
     if (!built.request) {
@@ -269,6 +277,7 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
           <p className="detail-note">Starting it queues the run. The checks and training happen after that.</p>
           <dl className="facts">
             <div><dt>Name</dt><dd>{review.built.sft.output_label ?? 'Training run'}</dd></div>
+            {review.built.worker_id && <div><dt>Training worker</dt><dd>{review.built.worker_id}</dd></div>}
             <div><dt>Recipe</dt><dd>{recipe?.display_name} <code>{review.built.sft.recipe.recipe_id}</code>, version {review.built.sft.recipe.recipe_version}</dd></div>
             <div><dt>Training data</dt><dd>{datasetName(review.train.dataset_id)} <code>{review.train.version_id}</code></dd></div>
             <div><dt>Validation data</dt><dd>{review.validation ? <>{datasetName(review.validation.dataset_id)} <code>{review.validation.version_id}</code></> : 'None'}</dd></div>
@@ -291,6 +300,18 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
           <Labelled field="label" label="Name (optional)" problems={problems}>
             <input value={form.label} maxLength={200} onChange={event => update({ label: event.target.value })} />
           </Labelled>
+          {!!loaded.options.workers?.length && (
+            <label>
+              Training worker
+              <select value={form.workerId ?? ''} onChange={event => update({ workerId: event.target.value })}>
+                {loaded.options.local_available === false
+                  ? <option value="" disabled>Choose an SSH worker</option>
+                  : <option value="">Local controller</option>}
+                {loaded.options.workers.map(worker => <option key={worker.worker_id} value={worker.worker_id}>{worker.worker_id}</option>)}
+              </select>
+              <small>SSH runs wait for the operator to approve that exact attempt on the worker and controller. They never fall back to this computer.</small>
+            </label>
+          )}
           <DatasetChoice field="train" label="Training data" loaded={loaded} value={form.trainId} problems={problems}
             onChange={trainId => update({ trainId })} />
           <DatasetChoice field="validation" label="Validation data (optional)" loaded={loaded} value={form.validationId} problems={problems}

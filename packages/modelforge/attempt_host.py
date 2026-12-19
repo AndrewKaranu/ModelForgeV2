@@ -22,6 +22,10 @@ class JournalError(Exception):
     """A complete journal line is invalid or out of order."""
 
 
+class WorkerSpawnError(OSError):
+    """The subprocess could not be spawned; no supervisor was started."""
+
+
 class SpecChangedError(Exception):
     """The prepared spec isn't the one this attempt must use."""
 

@@ -321,3 +321,89 @@ In Settings, choose the exact worker ID and paste the OpenSSH `SHA256:` fingerpr
 `GET /api/compute/ssh-workers/enrollment` is a local, non-cacheable read. The POST at that path accepts only the worker ID, fingerprint, explicit `confirmed: true`, and the token in a JSON body up to 1 KiB, received within three seconds. The local request checks cover both methods. The controller allows one POST at a time and a five-second gap after an attempt finishes. An accepted confirmation consumes the token even when verification fails. Responses include fixed outcomes and exclude connection details, paths, key material, fingerprints, and transport diagnostics.
 
 The API tests in `tests/test_ssh_enrollment_route.py` and the Chromium test in `apps/web/e2e/compute-settings.mjs` use temporary files and fake SSH exchanges. The browser test exercises explicit confirmation, mismatch, and the saved-list refresh after success.
+
+## Part I. #71 worker-side fixed launch (capability off)
+
+The agent has an internal `launch` operation. Its request is exactly `version`, `operation`, `host_id`, `attempt_id`, `fence`, and `spec_sha256`. It carries no command, argument, or path. It is not in the handshake capabilities. `serve_request` refuses it (status 2, no scratch access) unless it is given both the trusted `authorize` seam and an operator-configured `launch_command`. `main()` supplies neither, so production has no launch.
+
+- The request digest must equal the digest the authorizer returns for the exact attempt and fence. The stored `spec.json` must hash to it, parse strictly, match the attempt and fence, and be in canonical encoding. Only a published attempt directory counts, never a receive draft.
+- `attempt_launch.launch_attempt` runs under the attempt's existing prepare lock and starts the supervisor through `LocalAttemptHost.launch`. A `stop` or `kill` marker refuses it. Before the first launch it verifies the input tree and every input digest.
+- Existing evidence decides repeats. A recorded `started.json` or a held supervisor lock (`running` or `exited`) acknowledges with `launched: true` and starts nothing. A launch intent (`launch.intent`, written durably before the spawn) with no recorded start is ambiguous, so repeats are refused. Orphaned locks without a start are refused. This fails closed: a crash between intent and spawn, or a supervisor that dies before recording a start, leaves the attempt unlaunchable, and the controller must retire it. The supervisor's own `started.json` exclusivity is a second guard.
+
+`tests/test_ssh_launch.py` patches `Popen`, so no process, SSH or GPU is involved. Nothing here has run on a real worker. Wiring the controller-side client, the production authorizer, and the launch command is still open.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_ssh_launch.py' -v
+```
+
+## Part J. #71 remote journal and artifact read path (capability off)
+
+Two internal, read-only operations, `read_journal` and `read_artifact`. Neither is in the handshake capabilities, and `serve_request` refuses both (status 2, no scratch access) unless it is given the trusted `authorize` seam. `main()` supplies none, so production serves no reads. They write nothing and take no lock. The launch semantics are unchanged.
+
+- **Authority.** A request carries `attempt_id`, `fence`, and `spec_sha256`. The digest must equal what the authorizer returns for that exact attempt and fence, and the stored `spec.json` must hash to it, parse strictly, be canonical, and name that attempt and fence. Only a published attempt directory counts.
+- **Journal frames.** `read_journal` takes `after`, a message number, and nothing else. The agent re-reads the journal through `LocalAttemptHost.read_messages`, so numbering, order, and the rule that an unfinished last line is never returned are the existing ones. A response is one header frame (at most 4,096 bytes, repeating every request field plus `count`, `body_bytes`, `body_sha256`, `more`) followed by a body of canonical `WorkerMessage` lines. A response holds at most 256 messages and 256 KiB. A single message that can't fit is refused, not split. The controller repeats the call from the last number it received while `more` is true.
+- **Artifacts.** `read_artifact` takes `folder` (`""`, `model`, or `checkpoints/<step>`), `path`, `size_bytes`, and `sha256`. The agent sends the file only if a validated journal message names exactly that folder, path, size, and digest. A message names its own report or manifest. The files in a model or checkpoint manifest are named by that manifest, which the agent first reads and checks against the digest in its message, and whose attempt and run must match the spec. Nothing else can be selected: not `spec.json`, the journal, inputs, logs, or other outbox files. The file is opened through `LocalAttemptHost.open_output_file` (no links, regular file) and must be owned by the agent account, have one link, and have the declared size. It is sent whole from byte 0.
+- **No resume.** No request has an offset or range, and an interrupted transfer is repeated whole.
+- **Controller.** `SshAttemptJournal` implements `AttemptJournal` for one attempt, fence, and digest, and can be given to `SshAttemptObserver(journal=...)`. It uses the pinned SSH argv and sends no command. A journal response must echo the request, match its declared length and digest, and contain canonical, contiguous messages for this attempt and fence. An artifact response is spooled to a private unlinked file, must match the declared size and digest exactly with nothing trailing, and is only then opened for the caller. Any failure raises an `SshWorkerError` (a `ConnectionError`) and returns nothing. Nothing wires the client into the coordinator or `main()`.
+
+`tests/test_ssh_read.py` runs the real agent over a temporary scratch folder through an in-process transport that can damage responses. It also runs `exchange_spooled` against a local Python child in place of `ssh`. It covers reading by saved cursor, fixed batch bounds, authorization, no unauthorized files, tampered and interrupted output, and unchanged scratch after reads.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_ssh_read.py' -v
+```
+
+Not run in the session that wrote this part. Nothing has run against a real worker, over real SSH, or with a GPU job. (Part K adds the coordinator's handling of a read failure.) Open: wiring the production authorizer, eval attempts (their spec doesn't parse as an `AttemptSpec`, so reads are refused), and the agent's cost of re-scanning the journal from the start on every call, because the cursor is a message number and not a byte offset.
+
+## Part K. #71 coordinator integration for one remote SFT attempt
+
+`SshAttemptHost` (`ssh_attempt_host.py`) implements `AttemptHost` by composing the existing fixed operations: `SshPreparationClient` for `put_spec`, `put_input` and `publish`, `SshWorkerTransport` for `launch`, `probe` and `request_stop`, and `SshAttemptJournal` for the journal and artifact reads. It adds no wire operation. A coordinator is given it through the existing `hosts` and `remote_ready` arguments.
+
+- **Flow.** A run is submitted with `worker_id` (reservation), then trusted code calls `SftCoordinator.claim_assigned`. The next tick prepares the attempt on that host only, records `mark_launched`, then launches. An assigned attempt whose host is missing or not ready is still refused untouched, and the launch host is never used in its place.
+- **Saved identity.** Before the first request, `prepare` writes `<state_dir>/<attempt_id>.json` (mode 0600, fsynced, atomically renamed) with the worker ID, run, attempt, fence and the SHA-256 of the exact spec bytes. Every later request, including after a restart, is built from that record. A record for another worker, or one that is unreadable or missing, makes `probe` return `unknown` and sends nothing. The digest has no ledger column, so this slice adds no migration. Whether it should move into the ledger is a question for the migration owner.
+- **Transport loss.** An unverified `probe` is `unknown`, so the coordinator does nothing. A lost `launch` reply is not counted toward the three-launch limit and the same launch is repeated. The agent acknowledges a launch that already happened, or refuses one whose intent is recorded without a start, so a second supervisor can't start. A failed journal or file read leaves the attempt owned and reads again from the saved cursor, even when the probe said `exited`. A failed `prepare` marks nothing launched and is sent again.
+- **Collection.** Messages and files go through the unchanged `_collect`, so the artifact store checks size and SHA-256 and the ledger applies each message by number and key. Nothing about the adapter is trusted from the wire.
+
+`tests/test_ssh_controller.py` runs one controller test with the real coordinator, ledger, artifact store, client classes, `serve_request`, `launch_attempt`, supervisor and the CPU stand-in stage. A fake byte pipe replaces `/usr/bin/ssh`. It loses the `launch` reply after the agent acted, takes the link down while training runs and finishes, then starts a new controller from the saved record and checks that one supervisor ran, the run succeeded, the adapter files in the artifact store equal the worker's, and nothing ran locally. The agent's `authorize` seam is a test fake that vouches for the saved digest.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_ssh_controller.py' -v
+```
+
+**Not run** in the session that wrote this part: the session had no shell, so neither this test nor the existing suites were executed. Treat the code as reviewed by reading only.
+
+Gaps, none of which this part closes:
+
+- **Production serves none of it.** `main()` supplies no authorizer or launch command, so a real agent refuses preparation, launch and reads. The production authorizer needs independent digest state on the worker.
+- **Nothing claims a reserved run.** `claim_assigned` has no caller outside tests, and `tick()` only claims unassigned runs.
+- **No readiness check.** `remote_ready` is whatever the caller injects. Nothing connects `verify_profile`, runtime preflight or GPU checks to it.
+- **No wire operation for** kill, heartbeat (`last_contact` is `None`), terminal output (`read_output` raises), remote cleanup (`discard_files` and `discard_checkpoint` do nothing, so inputs, outbox and checkpoints stay on the worker), or reading a start checkpoint back. The `SftCoordinator.output` route reads only the launch host.
+- **Ambiguous launch has no timer.** If a supervisor dies after the agent wrote its launch intent but before it recorded a start, the agent refuses every repeat and the probe stays `not_started`. The attempt stays owned until the user cancels it. The controller does not retire it by itself.
+- **A damaged remote file never fails the run.** The read client raises `SshProtocolError`, which the coordinator treats as a lost transfer, so a worker that keeps sending bad bytes is retried and logged but the run is not interrupted.
+- **Size and memory.** `prepare` reads each input fully into memory, and the preparation contract caps one input at 16 MiB. Start-checkpoint upload is implemented but untested. Evaluation attempts are refused.
+- **No real SSH, no GPU.** Nothing here shows trainer, checkpoint or numerical behavior on a worker.
+
+## Part L. #71 browser/API wiring for one reserved remote attempt (preview, default off)
+
+`SftJobRequest` takes an optional `worker_id`, on SFT submission only (CPU and evaluation requests still reject it). It is saved as the run's requested worker and is not part of the stored request. The idempotent resend rules are the ledger's: the same key with the same request and worker returns the same run, and a different worker, or none, is `idempotency_conflict`. A resend is answered before recipes, datasets or the allowlist are checked.
+
+- **Allowlist.** `MODELFORGE_SSH_LAUNCH_PREVIEW` is a JSON list of up to four worker IDs, read at startup. It is separate from `MODELFORGE_SSH_ENROLLMENT`, which only permits pairing. Unset, empty, malformed, containing `local`, or repeating an ID ignoring case, it disables the whole preview. An ID with no valid saved profile (`modelforge worker enroll` output, with a private owned identity file) is left out. A `worker_id` that is not a loaded target is `invalid_request` (422), and nothing is reserved or run locally.
+- **Options.** `GET /api/training/options` lists `workers` (IDs only) when the preview is on and a recipe is usable. It never carries a host, user, key, pin, command or path, and listing is not a reachability check.
+- **Grant.** A reserved run is claimed only while the operator has written `<data dir>/ssh-launch/grants/<lowercase worker ID>.json` as `{"worker_id": ..., "attempt_id": ...}` (owner-only file, owner-only folder, no links). It names one attempt, so a retry needs a new grant. It is read at each decision. Nothing in the controller writes it, and the browser cannot. Without it the run stays `queued` and reserved, and the local queue never takes it. Removing it after the claim leaves the attempt owned but unstarted until it is granted again or cancelled.
+- **Wiring.** `ssh_launch_preview.py` builds one `SshAttemptHost` per target from the saved profile, with a private copy of its pin under `<data dir>/ssh-launch/pins` and attempt records under `ssh-launch/attempts`. `build_local_app` passes them to `SftCoordinator` as `hosts`, `remote_ready` and `remote_grant`. The existing `tick` then claims the reservation and runs the Part K flow. This changes nothing in the agent, the protocol or `main()` on the worker.
+
+`tests/test_ssh_launch_preview.py` posts through the real app and reaches the simulated remote flow of Part K: waiting without a grant, a wrong grant, then the right one, then a succeeded run whose adapter files equal the worker's, nothing run locally, and an untargeted run unchanged.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_ssh_launch_preview.py' -v
+```
+
+**Not run** in the session that wrote this part: the shell required approval for `uv run`, so no test, type check, or generator ran. `contracts/runs.openapi.json` and `apps/web/src/api/generated/runs` were not regenerated, so `tests/test_run_contracts.py` fails until `scripts/export_run_openapi.py` and `tools/api-codegen` (`npm run generate`) are run. The browser form has no worker picker yet.
+
+Gaps:
+
+- **The worker still refuses.** The production agent serves preparation, launch and reads only when started with its own operator grant and stage (`ssh_agent.main`). Nothing here provisions that, and the digest it trusts is independent of the controller's saved record. Against a real worker the run will wait or fail at `put_spec`.
+- **Two grants.** The controller grant names the attempt before it exists, so the operator reads the attempt ID from the run, and separately provisions the worker's grant with the attempt's fence and spec digest, which are only known after preparation. There is no tool for that.
+- **No readiness check.** `remote_ready` means the profile loaded. The handshake, runtime, GPU and version are not checked before the run is claimed.
+- **No explanation in the browser.** A run waiting for a grant shows `queued`, with no reason.
+- **Recipes come from the controller's own runtime** (`MODELFORGE_SFT_RUNTIME`), so a controller with no local runtime cannot submit a remote run. Policy and settings are validated against that runtime, not the worker's.
+- **Revoking is not stopping.** A removed grant does not stop a launched attempt, and the preview has no kill, remote cleanup or terminal output (Part K).
