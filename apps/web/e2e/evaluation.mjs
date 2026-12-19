@@ -29,7 +29,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   const folder = await mkdtemp(join(tmpdir(), 'modelforge-evaluate-browser-'));
   const control = join(folder, 'control');
   await mkdir(control);
-  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 }, evaluate: { wait_for: 'go' } }));
+  await writeFile(join(control, 'plan.json'), JSON.stringify({ train: { steps: 4, save_every: 2 }, evaluate: { wait_for: 'go', fail_base_case: 2 } }));
   const app = ['--app-dir', join(root, 'tests'), 'sft_controller:create'];
   const env = { XDG_STATE_HOME: join(folder, 'state'), MODELFORGE_TEST_CONTROL: control, MODELFORGE_SFT_RUNTIME: '' };
   const worker = await controller(python, join(folder, 'data'), port, origin, { app, env });
@@ -89,7 +89,8 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   }, `run ${id} to finish`);
   await finished(trained.run_id);
 
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const errors = [];
   const sent = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -126,7 +127,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('link', { name: 'Results', exact: true }).click();
   await page.getByRole('heading', { name: 'Cases', exact: true }).waitFor();
   await page.getByRole('row', { name: /Overall/ }).waitFor();
-  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32/);
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*32/);
   await page.getByLabel(/^Outcome/).selectOption('unparsed');
   await page.getByRole('button', { name: /JSON extraction.*Unparsed/ }).click();
   await page.getByRole('heading', { name: 'Prompt messages' }).waitFor();
@@ -167,18 +168,175 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
   await page.getByRole('link', { name: 'Open comparison' }).click();
   await page.getByRole('heading', { name: 'Compatible evaluations', exact: true }).waitFor();
   const compared = await api(`/evaluations/compare?base=${base}&tuned=${tuned}`);
-  assert.equal(compared.counts[0].delta_correct, 1);
-  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /31\s*\/\s*32\s+32\s*\/\s*32\s+\+1/u);
-  await page.getByRole('button', { name: /JSON extraction/ }).click();
+  assert.equal(compared.counts[0].delta_correct, 2);
+  assert.equal(compared.counts[0].paired_total, 31);
+  assert.equal(compared.counts[0].paired_delta_correct, 1);
+  assert.equal(compared.tuned_overlap, 0);
+  await page.getByText('No exact training or validation matches were recorded.', { exact: false }).waitFor();
+  const comparisonRequest = /\/api\/evaluations\/compare\?/;
+  await page.route(comparisonRequest, async route => {
+    const response = await route.fetch();
+    const saved = await response.json();
+    await route.fulfill({ response, json: { ...saved, tuned_overlap: 2 } });
+  });
+  await page.reload();
+  const historical = page.getByRole('note', { name: 'Training or validation overlap' });
+  await historical.waitFor();
+  await page.getByRole('status').filter({ hasText: 'Scores may be inflated' }).waitFor();
+  assert.match(await historical.innerText(), /2 suite cases exactly match a turn/);
+  assert.match(await historical.innerText(), /scores below are unchanged/);
+  assert.match(await historical.innerText(), /can miss other contamination/);
+  await page.unroute(comparisonRequest);
+
+  await page.route(comparisonRequest, async route => {
+    const rows = Array.from({ length: 1001 }, (_, i) => ({ row_id: `failed-${i}`, change: 'not_paired', kind: 'text' }));
+    await route.fulfill({ json: { ...compared, rows, tuned_overlap: null } });
+  });
+  await page.reload();
+  const pages = page.getByRole('navigation', { name: 'Not scored by both models cases' });
+  await pages.waitFor();
+  const toggles = page.locator('.evaluation-changes .evaluation-case-toggle');
+  assert.equal(await toggles.count(), 50);
+  await pages.getByRole('button', { name: 'Next' }).click();
+  assert.match(await toggles.first().innerText(), /failed-50/);
+  const previous = pages.getByRole('button', { name: 'Previous' });
+  await previous.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await previous.evaluate(button => button === document.activeElement), true);
+  assert.equal(await previous.isDisabled(), true);
+  await page.keyboard.press('Enter');
+  assert.match(await pages.ariaSnapshot(), /1–50 of 1001/);
+  assert.match(await toggles.first().innerText(), /failed-0/);
+  await page.getByText(/overlap was not reported/).waitFor();
+  await page.unroute(comparisonRequest);
+  await page.reload();
+
+  await page.getByRole('heading', { name: 'Not scored by both models (1)', exact: true }).waitFor();
+  assert.match(await page.getByRole('row', { name: /Overall/ }).innerText(), /30\s*\/\s*31\s+31\s*\/\s*31\s+\+1\s+31\s*\/\s*32\s+1\s*\/\s*0/u);
+  await page.locator('.evaluation-changes').filter({ has: page.getByRole('heading', { name: 'Improved (1)', exact: true }) })
+    .getByRole('button', { name: /JSON extraction/ }).click();
   await page.getByRole('heading', { name: /Base output/ }).waitFor();
   await page.getByRole('heading', { name: /Tuned output/ }).waitFor();
   await page.getByText(privateOutput, { exact: true }).waitFor();
   assert(!decodeURIComponent(page.url()).includes(privateOutput));
 
+  await page.evaluate(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 0, array) : random(array));
+  });
+  await page.getByText(/Start blind review before exposing the labeled case outputs/).waitFor();
+  await page.getByRole('link', { name: 'Start blind review' }).click();
+  await page.getByRole('heading', { name: 'Blind review', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Response B', exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: /Response.*\((?:base|tuned)\)/ }).count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Expected answer' }).count(), 0);
+  assert.equal(await page.getByRole('table').count(), 0);
+  const ballot = page.getByRole('region', { name: 'Case 1 of 31' });
+  const choices = ballot.getByRole('group', { name: 'Which reply better answers the prompt?' });
+  const blindTree = await ballot.ariaSnapshot();
+  assert.match(blindTree, /heading "Response A"/);
+  assert.match(blindTree, /heading "Response B"/);
+  assert.doesNotMatch(blindTree, /heading "(?:Response [AB] \(|Expected answer)/);
+  const assignment = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('modelforge.blind-vote.v1:')));
+  assert(assignment);
+  assert.deepEqual(JSON.parse(assignment[1]), { aIsBase: true });
+  const firstShown = await page.locator('.evaluation-output pre').allTextContents();
+  await page.getByRole('button', { name: 'Skip to next case', exact: true }).click();
+  // The failed base generation remains in the evaluation, but not in blind voting.
+  await page.getByRole('heading', { name: 'Case 2 of 31', exact: true }).waitFor();
+  await page.evaluate(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
+  await page.getByRole('button', { name: 'Previous case', exact: true }).click();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.evaluation-output pre').allTextContents(), firstShown);
+  await page.addInitScript(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
+  await page.reload();
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.evaluation-output pre').allTextContents(), firstShown);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), assignment[0]), assignment[1]);
+  const otherTab = await context.newPage();
+  await otherTab.addInitScript(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => (array.byteLength === 1 ? (array[0] = 1, array) : random(array));
+  });
+  await otherTab.goto(page.url());
+  await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  const beforeVote = await otherTab.locator('.evaluation-output pre').allTextContents();
+  assert.deepEqual(beforeVote, firstShown);
+  const keyboardVote = choices.getByRole('button', { name: 'Prefer A', exact: true });
+  await keyboardVote.focus();
+  for (const name of ['Prefer B', 'Tie', 'Neither is satisfactory']) {
+    await page.keyboard.press('Tab');
+    assert(await choices.getByRole('button', { name, exact: true }).evaluate(element => element === document.activeElement));
+  }
+  for (let index = 0; index < 3; index++) await page.keyboard.press('Shift+Tab');
+  assert(await keyboardVote.evaluate(element => element === document.activeElement));
+  await page.keyboard.press('Enter');
+  const confirmation = ballot.getByRole('status').filter({ hasText: 'Vote recorded: Prefer A.' });
+  await until(() => confirmation.evaluate(element => element === document.activeElement), 'keyboard focus on vote confirmation status');
+  await page.keyboard.press('Tab');
+  assert(await ballot.getByRole('button', { name: 'Next case', exact: true }).evaluate(element => element === document.activeElement));
+  await otherTab.getByText(/Preference totals \(1 of 31 voted\)/).waitFor();
+  // A vote from another tab refreshes the counts, but should not reveal this tab's ballot.
+  await otherTab.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  await otherTab.getByRole('button', { name: 'Prefer B', exact: true }).click();
+  await otherTab.getByText(/A vote was already recorded in this browser/).waitFor();
+  await otherTab.getByRole('heading', { name: 'Response A (base)', exact: true }).waitFor();
+  await otherTab.getByText(/Prefer A was the saved choice/).waitFor();
+  assert.deepEqual(await otherTab.locator('.evaluation-output pre').allTextContents(), beforeVote);
+  await otherTab.close();
+  const identity = await page.getByRole('heading', { name: /^Response A \(/ }).innerText();
+  assert.match(identity, /^Response A \((?:base|tuned)\)$/);
+  await page.reload();
+  assert.equal(await page.getByRole('heading', { name: identity, exact: true }).innerText(), identity);
+  await page.getByRole('button', { name: 'Next case', exact: true }).press('Enter');
+  const caseHeading = page.getByRole('heading', { name: 'Case 2 of 31', exact: true });
+  await until(() => caseHeading.evaluate(element => element === document.activeElement), 'keyboard focus on next case heading');
+  await page.getByRole('heading', { name: 'Response A', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Neither is satisfactory', exact: true }).click();
+  await page.getByText('Vote recorded: Neither is satisfactory.', { exact: true }).waitFor();
+  await page.getByText(/Preference totals \(2 of 31 voted\)/).click();
+  assert.match(await page.getByText(/Base:.*Tuned:/).innerText(), /Neither: 1/);
+  const blindHref = new URL(page.url()).hash;
+  await page.goto(`${origin}${blindHref.replace(base, mismatch.run_id)}`);
+  await page.getByRole('alert').getByText('Blind review needs two compatible evaluation reports.', { exact: false }).waitFor();
+
   await page.goto(`${origin}/#/evaluations/compare/${mismatch.run_id}/${tuned}`);
   await page.getByRole('heading', { name: 'These evaluations can’t be compared' }).waitFor();
   assert.equal(await page.getByRole('table').count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Changed cases' }).count(), 0);
+  const playgroundRequests = [];
+  await page.route('**/api/playground/availability', route => route.fulfill({ json: { available: true } }));
+  await page.route('**/api/playground/*', route => {
+    if (new URL(route.request().url()).pathname.endsWith('/availability')) return route.fallback();
+    playgroundRequests.push({ url: route.request().url(), body: route.request().postDataJSON() });
+    return route.fulfill({ json: {
+      base: { text: 'Synthetic base answer', finish: 'stop' },
+      tuned: { text: 'Synthetic tuned answer', finish: 'length' },
+    } });
+  });
+  await page.getByRole('link', { name: 'Compare a prompt' }).click();
+  await page.getByLabel('Saved training run').selectOption(trained.run_id);
+  await page.getByLabel('Prompt', { exact: true }).fill('One private example, please.');
+  await page.getByLabel('Maximum reply tokens').fill('40');
+  await page.getByRole('button', { name: 'Compare replies' }).click();
+  await page.getByText('Synthetic base answer', { exact: true }).waitFor();
+  await page.getByText('Synthetic tuned answer', { exact: true }).waitFor();
+  assert.deepEqual(playgroundRequests, [{
+    url: `${origin}/api/playground/${trained.run_id}`,
+    body: { prompt: 'One private example, please.', max_new_tokens: 40 },
+  }]);
+  await page.reload();
+  await page.getByLabel('Prompt', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Prompt', { exact: true }).inputValue(), '');
+  assert.equal(await page.getByText('Synthetic tuned answer', { exact: true }).count(), 0);
+
   await page.goto(`${origin}/#/runs`);
   await page.getByRole('link', { name: /Exact baseline.*Evaluation/ }).waitFor();
   assert.equal(await page.getByText(privateOutput, { exact: true }).count(), 0);

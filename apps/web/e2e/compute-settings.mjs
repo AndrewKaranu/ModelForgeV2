@@ -435,7 +435,7 @@ test('the install preview shows what is missing, its size and scope, and only re
 
   // The user runs the install. The page offers no way to apply it, and it made no write.
   assert.match(await plan.locator('pre code').innerText(), /uv sync --locked/);
-  assert.match(await plan.innerText(), /no Apply button/);
+  assert.match(await plan.innerText(), /The app doesn.t run this command/);
   assert.equal(await plan.getByRole('button').count(), 0);
   assert.equal(await page.getByRole('button', { name: /apply|install/i }).count(), 0);
   assert.deepEqual(writes, []);
@@ -491,7 +491,7 @@ test('OS steps that need the user are separate from the app’s own, and an unsu
   // The app's steps are still described, so the user sees the whole plan. They say what they need first.
   assert.equal(await step(page, 'runtime_env').getAttribute('data-state'), 'missing');
   assert.match(await step(page, 'runtime_env').innerText(), /Needs: platform, uv, runtime_files, storage/);
-  assert.match(await plan.innerText(), /The app doesn.t run it/);
+  assert.match(await plan.innerText(), /The app doesn.t run this command/);
 
   await host(['driver_unavailable']);
   await facts({ uv_found: true });

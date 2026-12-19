@@ -26,6 +26,7 @@ from modelforge.chat_rendering import (
     EncodedRow,
     RecipeRefusedError,
     RenderError,
+    encode_conversation,
     encode_row,
     prompt_sha256,
     render_chat,
@@ -207,9 +208,10 @@ def trained_prompt(tokenizer: Any, recipe: ModelRecipe) -> dict[str, Any]:
     served something that it wasn't trained on.
     """
     # The same selection as prepare_split, so this check sees the masks that training rows get.
-    encoder = pinned_candidate_encoder(recipe) or encode_row
+    pinned = pinned_candidate_encoder(recipe)
     try:
-        encoded = encoder(tokenizer, recipe, example_row(recipe))
+        encoded = encode_conversation(tokenizer, recipe, example_row(recipe), pinned or encode_row,
+                                      allow_split=pinned is None)[-1]
         prompt = served_prompt(tokenizer, recipe)
     except RenderError:
         raise StageError(
@@ -260,7 +262,11 @@ def preflight(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
 
     dataset_issues: tuple[ConfigIssue, ...] = ()
     try:
-        tokenizer = load_tokenizer(download_base_snapshot(recipe), recipe)
+        if recipe.recipe_id.startswith("local-hf-") and worker_issues:
+            channel.send(PreflightOutcome(worker_issues=tuple(worker_issues)))
+            return
+        snapshot = find_base_snapshot(recipe) if recipe.recipe_id.startswith("local-hf-") else download_base_snapshot(recipe)
+        tokenizer = load_tokenizer(snapshot, recipe)
         _, dataset_issues = encode_datasets(folder, spec, tokenizer)
     except BaseModelUnavailableError:
         # If the worker has problems too, report those first. The download can be tried again later.
@@ -640,7 +646,9 @@ def verify(folder: Path, spec: AttemptSpec | None, channel: StageChannel, *, reb
             pad_token_id=tokenizer.pad_token_id, return_dict_in_generate=True, output_logits=True,
         )
     generated = result.sequences[0, inputs["input_ids"].shape[1]:]
-    if len(generated) == 0:
+    if len(generated) == 0 or (recipe.recipe_id.startswith("local-hf-") and not tokenizer.decode(
+        generated, skip_special_tokens=True, clean_up_tokenization_spaces=False,
+    ).strip()):
         raise failed("The saved model didn't generate any text.")
     if not result.logits or not all(bool(torch.isfinite(scores).all()) for scores in result.logits):
         raise failed("The saved model's output has values that aren't finite numbers.")

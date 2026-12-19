@@ -22,6 +22,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import stat
 import sys
@@ -31,6 +32,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from email.parser import Parser
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 SCHEMA = 1
@@ -125,7 +127,11 @@ def _read_bytes(path: Path, limit: int) -> bytes:
     """One read of a regular, non-link file. These bytes are what every later check and copy must use."""
     if path.is_symlink() or not path.is_file():
         raise BundleError(f"{path.name} is not a regular file")
-    with path.open("rb") as handle:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise BundleError(f"{path.name} is not a regular file")
         data = handle.read(limit + 1)
     if len(data) > limit:
         raise BundleError(f"{path.name} is too large")
@@ -560,12 +566,19 @@ def _snapshot(root: Path, trusted_sha256: str) -> tuple[Snapshot | None, list[Fi
         return None, [Finding("bundle_symlink", f"{WHEEL_DIR} is a link.")]
     listed = record["files"]  # from here on only the keys of this validated copy are used as paths
     out: list[Finding] = []
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            out.append(Finding("bundle_symlink", f"{rel} is a link."))
-        elif path.is_file() and rel != BUNDLE_MANIFEST and rel not in listed:
-            out.append(Finding("bundle_unlisted", f"{rel} is not listed in {BUNDLE_MANIFEST}."))
+    expected_root = {BUNDLE_MANIFEST, *BUNDLE_FILES, WHEEL_DIR}
+    expected_wheels = {record["wheel"].split("/", 1)[1]}
+    # The bundle format has a fixed layout. Never recurse into unexpected carrier directories.
+    for folder, expected in ((root, expected_root), (root / WHEEL_DIR, expected_wheels)):
+        try:
+            with os.scandir(folder) as entries:
+                actual = {entry.name: entry.is_symlink() for entry in islice(entries, len(expected) + 2)}
+            if set(actual) - expected:
+                out.append(Finding("bundle_unlisted", "The release bundle has unexpected entries."))
+            if any(actual.values()):
+                out.append(Finding("bundle_symlink", "The release bundle must not contain links."))
+        except OSError:
+            out.append(Finding("bundle_missing_file", "A release bundle directory is missing or unreadable."))
     files: dict[str, bytes] = {}
     for rel, entry in listed.items():
         try:

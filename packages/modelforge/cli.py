@@ -13,22 +13,23 @@ import platform
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
-from pydantic import ValidationError
-
 from .api import build_local_app
 from .compute_inventory import COMFORTABLE_TRAINING_BYTES, GIB, MIN_FREE_BYTES
+from .local_attempt_host import worker_environment
+from .local_recipes import load_recipe_catalog
+from .runtime_launch import APPLY_CONFIG_ENV, DESCRIPTOR_PIN_ENV, RuntimeConfigError, read_runtime_config
 from .sft_jobs import load_training_setup
 from .ssh_enrollment import EnrollmentError, enroll_ssh_worker
 from .ssh_grant_cli import add_commands as add_worker_grant_commands, run_command as run_worker_grant_command
 from .ssh_worker import SshIdentityError, SshProtocolError, SshTimedOut, SshWorkerConfig, SshWorkerError
-from .training_contracts import ModelRecipe
 from .worker_preflight import STAGE_FILE, _runtime_id, check_host
 
 
@@ -92,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="modelforge", description="Check and start the local ModelForge workbench or enroll an SSH worker.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker,recipe}")
     summaries = {
         "check": "Report what is missing and how to fix it. Changes nothing.",
         "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
@@ -109,7 +110,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--runtime", metavar="DIR",
             help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
-                 "Without one, only CPU test runs work.",
+                 "Without one, use a verified active managed release if enabled, or CPU test runs only.",
         )
     worker = commands.add_parser("worker", help="Manage SSH worker enrollment and exact run permissions.")
     worker_commands = worker.add_subparsers(dest="worker_command", required=True)
@@ -125,7 +126,73 @@ def _parser() -> argparse.ArgumentParser:
     enroll.add_argument("--data-dir", metavar="DIR",
                         help="Profile store root. Default: MODELFORGE_DATA_DIR, then ~/.modelforge.")
     add_worker_grant_commands(worker_commands)
+    recipe = commands.add_parser("recipe", help="Add, test, and list local Hugging Face recipes.")
+    recipe_commands = recipe.add_subparsers(dest="recipe_action", required=True)
+    for action in ("add", "verify", "setup", "list"):
+        command = recipe_commands.add_parser(action)
+        if action != "list":
+            command.add_argument("subject", metavar="OWNER/MODEL" if action in ("add", "setup") else "RECIPE_ID")
+            command.add_argument("--use-hf-token", action="store_true",
+                                 help="Use your existing Hugging Face token for this command only.")
+        if action in ("add", "setup"):
+            command.add_argument("--revision", help="Full commit ID, otherwise pin the current Hub revision.")
+        if action in ("verify", "setup"):
+            command.add_argument("--timeout", type=int, default=1200,
+                                 help="Seconds allowed for the GPU smoke attempt (default: 1200).")
+        command.add_argument("--data-dir", help="Private catalog root. Defaults to MODELFORGE_DATA_DIR or ~/.modelforge.")
+        command.add_argument("--runtime", help="Installed runtime directory. Defaults to MODELFORGE_SFT_RUNTIME.")
     return parser
+
+
+def _recipe_command(options: argparse.Namespace, environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
+    configured = options.runtime or environ.get("MODELFORGE_SFT_RUNTIME")
+    if not configured:
+        print("Choose an installed Unsloth runtime with --runtime or MODELFORGE_SFT_RUNTIME.", file=err)
+        return 1
+    runtime = Path(configured).expanduser().absolute()
+    data_dir = _data_directory(options.data_dir, environ)
+    action = options.recipe_action
+    if action == "list":
+        recipes, warnings = load_recipe_catalog(runtime, data_dir)
+        for warning in warnings:
+            print(warning, file=err)
+        for recipe in recipes.values():
+            if recipe.recipe_id.startswith("local-hf-"):
+                state = "works on this machine (worker checked again at preflight)" if recipe.status == "verified" else "untested"
+                print(f"{recipe.recipe_id}: {state} ({recipe.base_model.repo_id}@{recipe.base_model.revision})", file=out)
+        return 0
+    python = runtime / ".venv" / "bin" / "python"
+    if not python.is_file() or not (runtime / STAGE_FILE).is_file():
+        print("Install the selected Unsloth runtime with uv sync --locked before adding or testing recipes.", file=err)
+        return 1
+    args = [str(python), "-P", "-m", "modelforge.local_recipes", action, options.subject,
+            "--runtime", str(runtime), "--data-dir", str(data_dir)]
+    env = worker_environment()
+    if options.use_hf_token:
+        args.append("--use-hf-token")
+        for field in ("HF_TOKEN_PATH", "HF_TOKEN"):
+            if field in environ:
+                env[field] = environ[field]
+    if action in ("add", "setup") and options.revision:
+        args.extend(("--revision", options.revision))
+    if action in ("verify", "setup"):
+        if not 15 <= options.timeout <= 10800:
+            print("Choose a smoke test timeout from 15 to 10800 seconds.", file=err)
+            return 1
+        args.extend(("--timeout", str(options.timeout)))
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        if environ.get(key) in ("1", "ON", "YES", "TRUE"):
+            env[key] = "1"
+    try:
+        if out is sys.stdout and err is sys.stderr:
+            return subprocess.run(args, env=env).returncode
+        result = subprocess.run(args, env=env, capture_output=True, text=True)
+        print(result.stdout, end="", file=out)
+        print(result.stderr, end="", file=err)
+        return result.returncode
+    except (OSError, KeyboardInterrupt):
+        print("The recipe operation could not run or was cancelled.", file=err)
+        return 1
 
 
 def _data_directory(option: str | None, environ: Mapping[str, str]) -> Path:
@@ -315,28 +382,12 @@ def _runtime_findings(settings: Settings, report: Report) -> None:
                 "fail", "The training runtime isn't installed.", f"Run `(cd {runtime} && uv sync --locked)`.",
             ))
         return
-    recipes: dict[str, ModelRecipe] = {}
-    recipe_dir = runtime / "recipes"
-    paths = sorted(recipe_dir.glob("*.json"))
-    broken = False
-    for path in paths:
-        try:
-            recipe = ModelRecipe.model_validate_json(path.read_bytes())
-        except (ValidationError, OSError):
-            problems.append(Finding("fail", f"The training recipe {path.name} can't be read.", _RESTORE))
-            broken = True
-            continue
-        if recipe.recipe_id in recipes:
-            problems.append(Finding(
-                "fail", f"More than one training recipe is named {recipe.recipe_id}.",
-                f"Delete the duplicate from {recipe_dir}.",
-            ))
-            broken = True
-            continue
-        recipes[recipe.recipe_id] = recipe
-    if not paths:
-        problems.append(Finding("fail", f"{runtime} has no training recipes.", _RESTORE))
-    if broken or not recipes:
+    recipes, warnings = load_recipe_catalog(runtime, settings.data_dir)
+    for warning in warnings:
+        problems.append(Finding("warn" if recipes and not warning.startswith("More than one") else "fail", warning, _RESTORE))
+    if not recipes:
+        if not warnings:
+            problems.append(Finding("fail", f"{runtime} has no training recipes.", _RESTORE))
         return
     report.runtime, report.recipes = runtime, tuple(recipes)
     problems.append(Finding("ok", f"Training runtime: {runtime}"))
@@ -351,7 +402,7 @@ def _runtime_findings(settings: Settings, report: Report) -> None:
         return
     actual = _runtime_id(lock.read_bytes(), unsloth)
     for recipe in recipes.values():
-        if recipe.runtime_id != actual:
+        if recipe.runtime_id != actual and not recipe.recipe_id.startswith("local-hf-"):
             report.training.append(Finding(
                 "fail", f"Recipe {recipe.recipe_id} needs runtime {recipe.runtime_id}, but this runtime's lockfile gives {actual}.",
                 "Use the recipes and the runtime from the same ModelForge version.",
@@ -459,9 +510,25 @@ def main(
         if options.worker_command == "enroll":
             return _enroll(options, environ, out, err)
         return run_worker_grant_command(options, _data_directory(getattr(options, "data_dir", None), environ), out, err)
+    if options.command == "recipe":
+        return _recipe_command(options, environ, out, sys.stderr if stderr is None else stderr)
     settings = _settings(options, environ)
-    report = diagnose(settings)
     is_start = options.command == "start"
+    use_managed = settings.runtime is None
+    try:
+        installer = read_runtime_config(environ, settings.data_dir)
+        active = installer.active_runtime() if installer and use_managed else None
+    except RuntimeConfigError as error:
+        print(f"Runtime installer configuration: {error}", file=out)
+        print(f"To turn managed runtime Apply off, unset {APPLY_CONFIG_ENV} and {DESCRIPTOR_PIN_ENV}.", file=out)
+        if is_start:
+            print("ModelForge did not start.", file=out)
+        return 1
+    if active is not None:
+        settings = replace(settings, runtime=active.path, runtime_source="the pinned managed release")
+    report = diagnose(settings)
+    if installer is not None:
+        report.controller.append(Finding("ok", "Browser Apply: operator-pinned Linux release configured; GPU verification is separate."))
     if not is_start:
         print("ModelForge check\n", file=out)
     _print_report(report, out, only_problems=is_start)
@@ -477,8 +544,13 @@ def main(
     if not is_start:
         return 0
 
-    setup = load_training_setup(report.runtime) if report.runtime is not None else None
-    app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist)
+    try:
+        setup = load_training_setup(report.runtime, data_dir=settings.data_dir) if report.runtime is not None else None
+        apply = {"runtime_apply": installer.service(active, use_managed=use_managed)} if installer is not None else {}
+        app = build_local_app(setup, data_dir=settings.data_dir, web_dist=settings.web_dist, **apply)
+    except (RuntimeConfigError, OSError):
+        print("ModelForge did not start. Check the runtime directory and private installer storage.", file=out)
+        return 1
     url = f"http://{HOST}:{settings.port}"
     # This only says what is about to happen. The data folder's lock and the port are taken after it.
     print(

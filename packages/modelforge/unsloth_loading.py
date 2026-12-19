@@ -86,6 +86,7 @@ def load_base(
         # Never use a saved Hugging Face token.
         token=False,
         on_model_resolved=check,
+        **({"use_safetensors": True} if recipe.recipe_id.startswith("local-hf-") else {}),
     )
     if not chosen:
         raise BaseModelUnavailableError(f"Unsloth didn't confirm that it loaded {name}.")

@@ -50,6 +50,16 @@ export type AssistantMessage = {
 };
 
 /**
+ * Body_inspectDatasetFile
+ */
+export type BodyInspectDatasetFile = {
+    /**
+     * File
+     */
+    file: Blob | File;
+};
+
+/**
  * Body_startDatasetImport
  */
 export type BodyStartDatasetImport = {
@@ -61,6 +71,44 @@ export type BodyStartDatasetImport = {
      * Format Hint
      */
     format_hint?: 'auto' | 'messages_jsonl' | 'alpaca_jsonl';
+    /**
+     * Mapping
+     *
+     * ColumnMapping as JSON.
+     */
+    mapping?: string | null;
+};
+
+/**
+ * ColumnMapping
+ *
+ * An explicit, replayable mapping. Field names are literal top-level keys, never expressions.
+ */
+export type ColumnMapping = {
+    /**
+     * Container
+     */
+    container: 'jsonl' | 'json_array' | 'csv' | 'tsv';
+    /**
+     * Context
+     */
+    context?: string | null;
+    /**
+     * Messages
+     */
+    messages?: string | null;
+    /**
+     * Prompt
+     */
+    prompt?: string | null;
+    /**
+     * Response
+     */
+    response?: string | null;
+    /**
+     * System
+     */
+    system?: string | null;
 };
 
 /**
@@ -184,7 +232,9 @@ export type DatasetSource = {
     /**
      * Format
      */
-    format: 'messages_jsonl' | 'alpaca_jsonl';
+    format: 'messages_jsonl' | 'alpaca_jsonl' | 'mapped';
+    mapping?: ColumnMapping | null;
+    provenance?: RemoteSourceProvenance | null;
     /**
      * Source Id
      */
@@ -239,13 +289,105 @@ export type DuplicateSummary = {
 };
 
 /**
+ * HuggingFaceDataset
+ */
+export type HuggingFaceDataset = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Files
+     */
+    files: Array<string>;
+    /**
+     * Files Truncated
+     */
+    files_truncated: boolean;
+    /**
+     * Revision
+     */
+    revision: string;
+};
+
+/**
+ * HuggingFaceDatasetRequest
+ */
+export type HuggingFaceDatasetRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Revision
+     */
+    revision?: string;
+};
+
+/**
+ * HuggingFaceFileRequest
+ */
+export type HuggingFaceFileRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path: string;
+    /**
+     * Mode
+     */
+    mode: 'file';
+    /**
+     * Revision
+     */
+    revision?: string;
+};
+
+/**
+ * HuggingFaceSampleRequest
+ */
+export type HuggingFaceSampleRequest = {
+    /**
+     * Config
+     */
+    config: string;
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Length
+     */
+    length: number;
+    /**
+     * Mode
+     */
+    mode: 'sample';
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Revision
+     */
+    revision?: string;
+    /**
+     * Split
+     */
+    split: string;
+};
+
+/**
  * ImportApiError
  */
 export type ImportApiError = {
     /**
      * Code
      */
-    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed';
+    code: 'invalid_request' | 'payload_too_large' | 'import_not_found' | 'import_expired' | 'import_not_ready' | 'exclusion_confirmation_required' | 'idempotency_conflict' | 'no_valid_rows' | 'dataset_version_not_found' | 'save_failed' | 'split_not_possible' | 'split_plan_changed' | 'split_publication_not_found' | 'provider_unavailable' | 'provider_rate_limited' | 'provider_access_denied' | 'provider_not_found' | 'provider_revision_mismatch';
     /**
      * Message
      */
@@ -348,6 +490,44 @@ export type JsonValue = {
 } | Array<JsonValue> | string | boolean | number | number | null;
 
 /**
+ * KaggleSourceRequest
+ */
+export type KaggleSourceRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path: string;
+    /**
+     * Version
+     */
+    version: number;
+};
+
+/**
+ * PreparedRemoteSource
+ */
+export type PreparedRemoteSource = {
+    /**
+     * Expires At
+     */
+    expires_at: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    inspection: SourceInspection;
+    provenance: RemoteSourceProvenance;
+    /**
+     * Source Id
+     */
+    source_id: string;
+};
+
+/**
  * PublishImportRequest
  */
 export type PublishImportRequest = {
@@ -428,6 +608,76 @@ export type RejectedRow = {
 };
 
 /**
+ * RemoteSourceProvenance
+ *
+ * Verified by a provider adapter, never accepted from a client request.
+ */
+export type RemoteSourceProvenance = {
+    /**
+     * Config
+     */
+    config?: string | null;
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * File Path
+     */
+    file_path?: string | null;
+    /**
+     * Length
+     */
+    length?: number | null;
+    /**
+     * Offset
+     */
+    offset?: number | null;
+    /**
+     * Provider
+     */
+    provider: 'hugging_face' | 'kaggle';
+    /**
+     * Revision
+     */
+    revision: string;
+    /**
+     * Split
+     */
+    split?: string | null;
+};
+
+/**
+ * SharedTurnSummary
+ *
+ * Cohorts containing different conversations that share an exact assistant turn and context.
+ */
+export type SharedTurnSummary = {
+    /**
+     * Groups
+     */
+    groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * SourceInspection
+ */
+export type SourceInspection = {
+    /**
+     * Columns
+     */
+    columns: Array<string>;
+    /**
+     * Container
+     */
+    container: 'jsonl' | 'json_array' | 'csv' | 'tsv';
+};
+
+/**
  * SourceRow
  */
 export type SourceRow = {
@@ -479,7 +729,7 @@ export type SplitDerivation = {
     /**
      * Splitter Version
      */
-    splitter_version: 1;
+    splitter_version: 1 | 2;
 };
 
 /**
@@ -565,6 +815,12 @@ export type SplitPreview = {
      */
     failures: Array<SplitFailure>;
     /**
+     * Held Out Eligible Rows
+     *
+     * Scoreable rows in singleton cohorts, before assignment.
+     */
+    held_out_eligible_rows: number;
+    /**
      * Not Scoreable Rows
      */
     not_scoreable_rows: number;
@@ -581,6 +837,7 @@ export type SplitPreview = {
      * Seed
      */
     seed: number;
+    shared_turns: SharedTurnSummary;
     /**
      * Splits
      */
@@ -592,7 +849,7 @@ export type SplitPreview = {
     /**
      * Splitter Version
      */
-    splitter_version: 1;
+    splitter_version: 2;
     /**
      * Total Rows
      */
@@ -721,6 +978,17 @@ export type ToolResult = {
 };
 
 /**
+ * ValidateRemoteSource
+ */
+export type ValidateRemoteSource = {
+    /**
+     * Format Hint
+     */
+    format_hint?: 'auto' | 'messages_jsonl' | 'alpaca_jsonl';
+    mapping?: ColumnMapping | null;
+};
+
+/**
  * ValidationIssue
  */
 export type ValidationIssue = {
@@ -826,6 +1094,239 @@ export type StartDatasetImportResponses = {
 };
 
 export type StartDatasetImportResponse = StartDatasetImportResponses[keyof StartDatasetImportResponses];
+
+export type PrepareHuggingFaceImportData = {
+    /**
+     * Request
+     */
+    body: ({
+        mode: 'sample';
+    } & HuggingFaceSampleRequest) | ({
+        mode: 'file';
+    } & HuggingFaceFileRequest);
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/hugging-face';
+};
+
+export type PrepareHuggingFaceImportErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PrepareHuggingFaceImportError = PrepareHuggingFaceImportErrors[keyof PrepareHuggingFaceImportErrors];
+
+export type PrepareHuggingFaceImportResponses = {
+    /**
+     * Successful Response
+     */
+    201: PreparedRemoteSource;
+};
+
+export type PrepareHuggingFaceImportResponse = PrepareHuggingFaceImportResponses[keyof PrepareHuggingFaceImportResponses];
+
+export type GetHuggingFaceDatasetData = {
+    body: HuggingFaceDatasetRequest;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/hugging-face/info';
+};
+
+export type GetHuggingFaceDatasetErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+};
+
+export type GetHuggingFaceDatasetError = GetHuggingFaceDatasetErrors[keyof GetHuggingFaceDatasetErrors];
+
+export type GetHuggingFaceDatasetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HuggingFaceDataset;
+};
+
+export type GetHuggingFaceDatasetResponse = GetHuggingFaceDatasetResponses[keyof GetHuggingFaceDatasetResponses];
+
+export type InspectDatasetFileData = {
+    body: BodyInspectDatasetFile;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/inspect';
+};
+
+export type InspectDatasetFileErrors = {
+    /**
+     * Bad Request
+     */
+    400: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+};
+
+export type InspectDatasetFileError = InspectDatasetFileErrors[keyof InspectDatasetFileErrors];
+
+export type InspectDatasetFileResponses = {
+    /**
+     * Successful Response
+     */
+    200: SourceInspection;
+};
+
+export type InspectDatasetFileResponse = InspectDatasetFileResponses[keyof InspectDatasetFileResponses];
+
+export type PrepareKaggleDatasetSourceData = {
+    body: KaggleSourceRequest;
+    path?: never;
+    query?: never;
+    url: '/api/datasets/imports/kaggle';
+};
+
+export type PrepareKaggleDatasetSourceErrors = {
+    /**
+     * Forbidden
+     */
+    403: ImportApiError;
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Request Entity Too Large
+     */
+    413: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Too Many Requests
+     */
+    429: ImportApiError;
+    /**
+     * Bad Gateway
+     */
+    502: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type PrepareKaggleDatasetSourceError = PrepareKaggleDatasetSourceErrors[keyof PrepareKaggleDatasetSourceErrors];
+
+export type PrepareKaggleDatasetSourceResponses = {
+    /**
+     * Successful Response
+     */
+    201: PreparedRemoteSource;
+};
+
+export type PrepareKaggleDatasetSourceResponse = PrepareKaggleDatasetSourceResponses[keyof PrepareKaggleDatasetSourceResponses];
+
+export type ValidateRemoteDatasetSourceData = {
+    body: ValidateRemoteSource;
+    path: {
+        /**
+         * Source Id
+         */
+        source_id: string;
+    };
+    query?: never;
+    url: '/api/datasets/imports/remote/{source_id}/validate';
+};
+
+export type ValidateRemoteDatasetSourceErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Gone
+     */
+    410: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type ValidateRemoteDatasetSourceError = ValidateRemoteDatasetSourceErrors[keyof ValidateRemoteDatasetSourceErrors];
+
+export type ValidateRemoteDatasetSourceResponses = {
+    /**
+     * Successful Response
+     */
+    202: ImportPending;
+};
+
+export type ValidateRemoteDatasetSourceResponse = ValidateRemoteDatasetSourceResponses[keyof ValidateRemoteDatasetSourceResponses];
 
 export type GetDatasetImportData = {
     body?: never;
@@ -1282,3 +1783,59 @@ export type PreviewDatasetSplitsResponses = {
 };
 
 export type PreviewDatasetSplitsResponse = PreviewDatasetSplitsResponses[keyof PreviewDatasetSplitsResponses];
+
+export type RecoverDatasetSplitsData = {
+    body?: never;
+    headers: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key': string;
+    };
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+        /**
+         * Plan Sha256
+         */
+        plan_sha256: string;
+    };
+    query?: never;
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/splits/saved/{plan_sha256}';
+};
+
+export type RecoverDatasetSplitsErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Conflict
+     */
+    409: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type RecoverDatasetSplitsError = RecoverDatasetSplitsErrors[keyof RecoverDatasetSplitsErrors];
+
+export type RecoverDatasetSplitsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SplitPublication;
+};
+
+export type RecoverDatasetSplitsResponse = RecoverDatasetSplitsResponses[keyof RecoverDatasetSplitsResponses];

@@ -1744,7 +1744,8 @@ def _expanded_group_summary(rows, base: EvalReport, adapter: EvalReport, compari
         for row in subset:
             bid, aid = base_by[row.row_id], adapter_by[row.row_id]
             change = changes[row.row_id]
-            paired[change] += 1
+            if change != "not_paired":
+                paired[change] += 1
             detail.append({
                 "row_id": row.row_id, "change": change,
                 "base": {"correct": bid.correct, "finish": bid.finish,
@@ -1761,8 +1762,10 @@ def _expanded_group_summary(rows, base: EvalReport, adapter: EvalReport, compari
                     item = {"row_id": row.row_id, "output_tokens": result.output_tokens}
                     group_truncation[target].append(item)
                     truncation.append({"target": target, **item})
+        paired_total = sum(paired.values())
         groups.append({
             "group": name, "rows": detail,
+            "paired_total": paired_total, "not_paired": len(detail) - paired_total,
             "base": base_counts.model_dump(mode="json"),
             "adapter": adapter_counts.model_dump(mode="json"),
             "delta_correct": adapter_counts.correct - base_counts.correct,

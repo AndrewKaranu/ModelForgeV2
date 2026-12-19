@@ -17,13 +17,14 @@ from tempfile import TemporaryFile
 from unittest.mock import patch
 
 from local_client import TestClient
-from sft_controller import setup
+from sft_controller import RECIPE, setup
 from run_controls import cancel
 from test_sft_jobs import TrainingTestCase
 
 from modelforge import ssh_worker
 from modelforge.api import build_local_app
 from modelforge.cli import main
+from modelforge.job_ledger import JobError
 from modelforge.sft_jobs import queued_remote_spec
 from modelforge.ssh_grants import worker_authorizer
 from modelforge.local_attempt_host import LocalAttemptHost
@@ -144,6 +145,49 @@ class PreviewTestCase(TrainingTestCase):
 
 
 class SshLaunchPreviewApiTests(PreviewTestCase):
+    def test_local_recipe_evidence_is_not_used_for_ssh_training(self):
+        app, client = self.app()
+        training = app.state.training
+        local = RECIPE.model_copy(update={
+            "recipe_id": "local-hf-" + "a" * 24, "status": "verified", "local_worker_sha256": "1" * 64,
+        })
+        recipes = {local.recipe_id: local}
+        training.recipe_catalog = lambda: (recipes, ("one invalid local recipe was skipped",))
+        options = client.get("/api/training/options").json()
+        self.assertTrue(options["available"])
+        self.assertEqual(options.get("workers", []), [])
+        self.assertEqual(options["recipe_warnings"], ["one invalid local recipe was skipped"])
+        self.assertTrue(options["local_recipe_intake_available"])
+
+        recipes[RECIPE.recipe_id] = RECIPE
+        self.assertEqual(client.get("/api/training/options").json()["workers"], [{"worker_id": WORKER}])
+        sft = self.body()["sft"] | {"recipe": local.ref.model_dump()}
+        denied = self.post(client, "not-portable", sft=sft, worker_id=WORKER)
+        self.assertEqual((denied.status_code, denied.json()["code"]), (422, "config_invalid"))
+        self.assertIn("choose a built-in recipe for SSH", denied.text)
+        self.assertEqual(len(training.ledger.list(0, 100).runs), 0)
+        self.assertEqual(self.operations, [])
+        self.assertEqual(self.post(client, "tested-locally", sft=sft).status_code, 201)
+
+    def test_persisted_controller_local_recipe_cannot_be_granted_or_sent_to_ssh(self):
+        app, client = self.app()
+        training = app.state.training
+        run = self.post(client, "remote", worker_id=WORKER).json()
+        args = run["run_id"], run["attempt_id"], WORKER
+        attempt, config, start = training.ledger.queued_training_inputs(*args)
+        local = config.recipe.model_copy(update={
+            "recipe_id": "local-hf-" + "b" * 24, "local_worker_sha256": "2" * 64, "status": "verified",
+        })
+        with patch.object(training.ledger, "queued_training_inputs", return_value=(
+            attempt, config.model_copy(update={"recipe": local}), start,
+        )):
+            with self.assertRaises(JobError) as refused:
+                queued_remote_spec(training.ledger, *args)
+            self.assertEqual(refused.exception.code, "config_invalid")
+            training.tick()
+        self.assertEqual(self.operations, [])
+        self.assertEqual(training.ledger.get(run["run_id"]).state, "failed")
+
     def test_a_posted_targeted_run_waits_for_its_grant_then_runs_only_on_the_remote_adapter_flow(self):
         app, client = self.app()
         training = app.state.training

@@ -5,13 +5,16 @@ import { createClient as createRunClient } from './api/generated/runs/client';
 import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
+import { BlindReview } from './evaluation/blind-review';
 import { ComparisonPage } from './evaluation/comparison-page';
+import { PromptPlayground, playgroundPath } from './evaluation/prompt-playground';
 import { evaluatePath, parseEvaluationRoute } from './evaluation/evaluation-data';
 import { experimentsPath, newExperimentPath, parseExperimentRoute } from './experiments/experiment-data';
 import { ExperimentPage } from './experiments/experiment-page';
 import { ExperimentNotFound, Experiments } from './experiments/experiments';
 import { StartExperiment } from './experiments/start-experiment';
 import { StartEvaluation } from './evaluation/start-evaluation';
+import { FirstRun, firstRunPath } from './onboarding/first-run';
 import { ComputePage } from './settings/compute-page';
 import { computePath, parseSettingsRoute } from './settings/compute-data';
 import { RunPage } from './runs/run-page';
@@ -43,6 +46,7 @@ function App() {
     return () => window.removeEventListener('hashchange', navigate);
   }, []);
 
+  const playground = route === playgroundPath || route.startsWith(`${playgroundPath}?`);
   const runRoute = parseRunRoute(route);
   const evaluationRoute = parseEvaluationRoute(route);
   const experimentRoute = parseExperimentRoute(route);
@@ -83,6 +87,7 @@ function App() {
 
   const version = parseVersionPath(route);
   const importing = route === importPath;
+  const firstRun = route === firstRunPath;
   return (
     <div className="workbench">
       <header className="topbar">
@@ -94,13 +99,15 @@ function App() {
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="Workbench">
+            <a href={firstRunPath} aria-current={firstRun ? 'page' : undefined}>First run</a>
             <p className="nav-group">Data</p>
-            <a href={dataPath} aria-current={!importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+            <a href={dataPath} aria-current={!firstRun && !importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute && !playground ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
             <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
             <p className="nav-group">Models</p>
             <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
             <a href={startPath} aria-current={runRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start a run</a>
             <a href={evaluatePath} aria-current={evaluationRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an evaluation</a>
+            <a href={playgroundPath} aria-current={playground ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Compare a prompt</a>
             <p className="nav-group">Experiments</p>
             <a href={experimentsPath} aria-current={experimentRoute && experimentRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Experiments</a>
             <a href={newExperimentPath} aria-current={experimentRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an experiment</a>
@@ -109,11 +116,14 @@ function App() {
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          {runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} datasetClient={client} runId={runRoute.runId} tab={runRoute.tab} />
+          {firstRun ? <FirstRun controller={status} />
+            : runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} datasetClient={client} runId={runRoute.runId} tab={runRoute.tab} />
             : runRoute?.page === 'list' ? <Runs client={runClient} />
             : runRoute?.page === 'start' ? <StartRun client={client} runClient={runClient} />
             : runRoute ? <RunNotFound message="This page doesn’t exist." />
             : evaluationRoute?.page === 'start' ? <StartEvaluation key={route} client={client} runClient={runClient} adapter={evaluationRoute.adapter} route={route} />
+            : playground ? <PromptPlayground key={route} client={runClient} route={route} />
+            : evaluationRoute?.page === 'blind' ? <BlindReview key={route} client={client} runClient={runClient} base={evaluationRoute.base} tuned={evaluationRoute.tuned} />
             : evaluationRoute?.page === 'compare' ? <ComparisonPage key={route} client={client} runClient={runClient} base={evaluationRoute.base} tuned={evaluationRoute.tuned} />
             : evaluationRoute ? <RunNotFound message="This evaluation page doesn’t exist." />
             : experimentRoute?.page === 'list' ? <Experiments client={runClient} />

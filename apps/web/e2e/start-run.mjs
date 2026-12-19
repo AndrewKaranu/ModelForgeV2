@@ -138,6 +138,29 @@ test('Start Run sends the reviewed SSH worker ID and no connection settings', { 
   assert.deepEqual(Object.keys(sent[0].body).sort(), ['kind', 'sft', 'worker_id']);
 });
 
+test('a recipe verified on this controller cannot be reviewed for an SSH worker', { timeout: 120000 }, async t => {
+  const { api, open } = await start(t);
+  await publish(api, 'Training');
+  const page = await open('#/runs');
+  const options = await api('/training/options');
+  const local = { ...options.recipes[0], recipe_id: 'local-hf-' + 'a'.repeat(24), local_worker_sha256: '1'.repeat(64) };
+  await page.route('**/api/training/options', route => route.fulfill({ json: {
+    ...options, recipes: [options.recipes[0], local], workers: [{ worker_id: 'wsl-test' }],
+  } }));
+  await page.getByRole('link', { name: '+ Start a run' }).click();
+  const sent = watchSubmissions(page);
+  await field(page, 'train').selectOption({ label: 'Training' });
+  await field(page, 'recipe').selectOption(local.recipe_id);
+  await page.getByLabel('Training worker').selectOption('wsl-test');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await page.getByText('This recipe was tested on this machine. Use the local worker or choose a built-in recipe for SSH.').waitFor();
+  assert.equal(await page.locator('.start-review').count(), 0);
+  assert.deepEqual(sent, []);
+  await page.getByLabel('Training worker').selectOption('');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await page.locator('.start-review').waitFor();
+});
+
 test('a run can be started from the browser alone, with only the changed settings', { timeout: 120000 }, async t => {
   const { origin, api, open, errors } = await start(t);
   const train = await publish(api, 'Training');
@@ -468,5 +491,29 @@ test('a reply never changes the address after the user has gone somewhere else',
   await until(async () => (await api('/runs')).runs.length === 1, 'the run to be saved');
   await delay(1500);
   assert.equal(page.url(), `${origin}/#/data`);
+  assert.deepEqual(errors, []);
+});
+
+test('a public Hugging Face ID can be pinned without credentials and the page shows the smoke command', { timeout: 30000 }, async t => {
+  const { open, errors } = await start(t);
+  const page = await open();
+  const modelId = 'example/model';
+  const recipeId = 'local-hf-' + 'a'.repeat(24);
+  let calls = 0;
+  await page.route('**/api/local-recipes', async route => {
+    calls += 1;
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { model_id: modelId });
+    await route.fulfill({ status: 201, json: {
+      recipe_id: recipeId, model_id: modelId, revision: 'b'.repeat(40), status: 'untested',
+    } });
+  });
+  await page.getByText('Add a Hugging Face model', { exact: true }).click();
+  await page.getByLabel('Hugging Face model ID').fill(modelId);
+  await page.getByRole('button', { name: 'Add local recipe' }).click();
+  await page.getByRole('status').filter({ hasText: 'Saved as untested' }).waitFor();
+  await page.getByText(`modelforge recipe verify ${recipeId}`, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Refresh recipes after verification' }).click();
+  assert.equal(calls, 1);
   assert.deepEqual(errors, []);
 });

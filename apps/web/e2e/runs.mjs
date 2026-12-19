@@ -24,7 +24,7 @@ async function until(condition, what, seconds = 20) {
 }
 
 /** A real controller and browser. `training` adds the real supervisor, with stand-in stages. */
-async function start(t, { training = false } = {}) {
+async function start(t, { training = false, workbench = false } = {}) {
   const python = controllerPython();
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -38,7 +38,7 @@ async function start(t, { training = false } = {}) {
   const app = training ? ['--app-dir', join(root, 'tests'), 'sft_controller:create'] : undefined;
   let worker;
   const server = {
-    start: async () => { worker = await controller(python, data, port, origin, { app, env }); },
+    start: async () => { worker = await controller(python, data, port, origin, { app, env, workbench }); },
     stop: signal => stop(worker, signal),
   };
   const api = async (path, options) => {
@@ -170,13 +170,17 @@ async function serveSaved(page, label, change = saved => saved) {
   const requests = [];
   await page.route(url => url.pathname.startsWith('/api/runs'), route => {
     const url = new URL(route.request().url());
-    requests.push(url.pathname + url.search);
+    requests.push([route.request().method(), url.pathname + url.search]);
     const [, , , runId, part, attemptId, report] = url.pathname.split('/');
     if (!runId) return route.fulfill({ json: { runs: [run], next_offset: null } });
     if (runId !== run.run_id) return route.fulfill({ status: 404, json: { code: 'run_not_found', message: 'Not found.', issues: [], total_issues: 0 } });
     if (!part) return route.fulfill({ json: run });
     if (report === 'preflight') return route.fulfill({ json: saved[`preflight-${numbers.get(attemptId)}`] });
     if (part === 'artifact') return route.fulfill({ json: saved.model });
+    if (part === 'deployment-exports' && !attemptId && route.request().method() === 'GET') {
+      const idle = { state: 'idle' };
+      return route.fulfill({ json: { merged: idle, gguf: idle, ollama: idle } });
+    }
     if (part === 'attempts' || part === 'checkpoints') {
       const items = part === 'attempts' ? saved.attempts.toSorted((a, b) => b.number - a.number) : saved.checkpoints;
       return route.fulfill({ json: { [part]: items, next_offset: null } });
@@ -312,7 +316,7 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   assert.equal(await page.locator('.chart-resume').count(), 0);
   await page.getByRole('button', { name: 'Show the current attempt' }).click();
 
-  // Changing tabs keeps the page where it is, and loads nothing again.
+  // Changing tabs keeps the scroll position and reuses the loaded run details.
   await page.evaluate(() => window.scrollTo(0, 200));
   const before = requests.length;
   const tabs = page.getByRole('navigation', { name: 'Run details' });
@@ -332,12 +336,17 @@ test('a saved GPU run shows the steps that led to each attempt, and every tab', 
   assert.equal(await removed.count(), 1);
   assert.match(await removed.textContent(), /^Step 10Attempt 1 · Saved .*Attempt 3 started here/);
 
+  assert.deepEqual(requests.slice(before), []);
+
   await tabs.getByRole('link', { name: 'Model' }).click();
   await page.getByText('This shows the files work, not how good the model is.', { exact: false }).waitFor();
   const files = page.locator('.detail-panel tbody tr');
   assert.deepEqual(await files.locator('td:first-child').allTextContents(), saved.model.files.map(file => file.path));
   assert.deepEqual(await files.locator('td:last-child').allTextContents(), saved.model.files.map(file => file.artifact.sha256));
-  assert.equal(requests.length, before);
+  // Only the new Model tab's deployment statuses load; no run details are fetched again.
+  await page.getByRole('region', { name: 'Deployment exports' })
+    .getByRole('button', { name: 'Build GGUF', exact: true }).waitFor();
+  assert.deepEqual(requests.slice(before), [['GET', `/api/runs/${runId}/deployment-exports`]]);
 
   // A refresh opens the same tab.
   await page.reload();
@@ -651,6 +660,38 @@ test('training that continues without its controller is shown correctly', { time
   assert.equal(download.suggestedFilename(), `modelforge-${runId}.zip`);
   assert.deepEqual(await readFile(await download.path()), bytes);
 
+  // Exercise the actual Model tab’s deploy controls with a deterministic local Ollama stand-in.
+  const deploymentPath = `/api/runs/${runId}/deployment-exports`;
+  const deployment = page.getByRole('region', { name: 'Deployment exports' });
+  const deploymentPosts = [];
+  let ollamaRemoved = false;
+  const idle = { state: 'idle' };
+  const name = 'modelforge-v2-0123456789abcdef01234567';
+  await page.route(url => url.pathname === deploymentPath, async route => {
+    if (route.request().method() === 'POST') {
+      deploymentPosts.push(route.request().postDataJSON());
+      ollamaRemoved = false;
+      return route.fulfill({ status: 202, json: { state: 'running' } });
+    }
+    return route.fulfill({ json: {
+      merged: idle, gguf: deploymentPosts.length ? { state: 'ready', download: true } : idle,
+      ollama: ollamaRemoved ? { state: 'failed', message: 'This model is no longer registered in local Ollama. Import it again.' }
+        : deploymentPosts.length ? { state: 'ready', ollama_model: name } : idle,
+    } });
+  });
+  await page.reload();
+  await deployment.getByRole('button', { name: 'Import into local Ollama' }).click();
+  await deployment.getByText(`ollama run ${name}`, { exact: true }).waitFor();
+  assert.deepEqual(deploymentPosts, [{ target: 'ollama' }]);
+  ollamaRemoved = true;
+  await deployment.getByRole('button', { name: 'Recheck Ollama' }).click();
+  await deployment.getByRole('alert').getByText('This model is no longer registered', { exact: false }).waitFor();
+  assert.equal(await deployment.getByText(`ollama run ${name}`, { exact: true }).count(), 0);
+  await deployment.getByRole('button', { name: 'Import into local Ollama' }).click();
+  await deployment.getByText(`ollama run ${name}`, { exact: true }).waitFor();
+  assert.deepEqual(deploymentPosts, [{ target: 'ollama' }, { target: 'ollama' }]);
+  assert.match(await deployment.getByRole('link', { name: 'Download GGUF' }).getAttribute('href'), /deployment-exports\/gguf$/);
+
   // The worker did write this output, but nothing on these pages requests or saves it.
   assert((await api(`/runs/${runId}/attempts/${attemptId}/output`)).text.includes(privateText));
   const requests = [];
@@ -902,33 +943,91 @@ test('a click never confirms something different from what the panel said when i
 });
 
 test('closing the panel during a cancel doesn’t lose the keyboard’s place', { timeout: 60000 }, async t => {
-  const { api, open, errors } = await start(t);
-  const { run_id: runId } = await submit(api, 'cpu', { kind: 'cpu_test', steps: 200 });
-  const page = await open(`#/runs/${runId}`, { width: 375, height: 800 });
+  const { origin, open, errors } = await start(t);
+  const page = await open('', { width: 375, height: 800 });
+  // The real-controller test above covers cancellation. Control the response order here so a
+  // fast CPU run can't finish on its own while this test checks focus and a live Activity update.
+  const run = { ...fixture.runs.runs.find(run => run.run_id === 'run_cpu_active') };
+  const { run_id, attempt_id, created_at } = run;
+  const attempt = { run_id, attempt_id, created_at, number: 1, launched_at: null, released_at: null,
+    start_checkpoint_id: null, worker: null, runtime: null, resolved_config: null };
+  const events = [];
+  const append = payload => {
+    events.push({ schema_version: 1, run_id, attempt_id, sequence: events.length + 1, at: run.updated_at, payload });
+    run.last_sequence = events.length;
+  };
+  append({ type: 'state_changed', from_state: null, to_state: 'queued', error: null });
+  append({ type: 'state_changed', from_state: 'queued', to_state: 'validating', error: null });
+  append({ type: 'state_changed', from_state: 'validating', to_state: 'running', error: null });
+  const expectedEvent = events.at(-1);
   const held = Promise.withResolvers();
-  await page.route('**/cancel', async route => {
-    await held.promise;
-    await route.continue();
+  const posts = [];
+  await page.route(url => url.pathname === `/api/runs/${run_id}` || url.pathname.startsWith(`/api/runs/${run_id}/`), async route => {
+    const url = new URL(route.request().url());
+    switch (url.pathname.split('/')[4]) {
+      case undefined: return route.fulfill({ json: run });
+      case 'attempts': return route.fulfill({ json: { attempts: [attempt], next_offset: null } });
+      case 'checkpoints': return route.fulfill({ json: { checkpoints: [], next_offset: null } });
+      case 'events': {
+        const after = Number(url.searchParams.get('after'));
+        return route.fulfill({ json: { events: events.slice(after), next_after: run.last_sequence, has_more: false } });
+      }
+      case 'cancel': {
+        posts.push(route.request().postDataJSON());
+        await held.promise;
+        const error = { code: 'cancelled_by_user', message: 'The run was cancelled.', retryable: false };
+        append({ type: 'state_changed', from_state: 'running', to_state: 'cancelled', error });
+        Object.assign(run, { state: 'cancelled', error });
+        return route.fulfill({ json: run });
+      }
+      default: return route.fallback();
+    }
   });
-  await controlsReady(page);
-  await page.getByRole('button', { name: 'Cancel run', exact: true }).press('Enter');
-  await page.getByRole('button', { name: 'Yes, cancel run' }).press('Enter');
-  await page.getByText('Cancelling the run…').waitFor();
-  await page.locator('.control-panel').getByRole('button', { name: 'Close', exact: true }).press('Enter');
-  const focused = () => page.evaluate(() => document.activeElement.textContent);
-  assert.equal(await focused(), 'Cancel run');
-  // Another panel can't be opened until it finishes, and page updates don't move the focus.
-  await page.keyboard.press('Enter');
-  await page.getByText(/CPU test step \d+ of 200/).first().waitFor();
-  const steps = await page.locator('.activity > li').count();
-  await until(async () => await page.locator('.activity > li').count() > steps, 'the page to update');
-  assert.equal(await page.getByRole('heading', { name: 'Cancel this run?' }).count(), 0);
-  assert.equal(await focused(), 'Cancel run');
-  held.resolve();
-  await state(page).getByText('Cancelled', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Cancel run', exact: true }).waitFor({ state: 'detached' });
-  assert.equal(await focused(), 'CPU test run');
-  assert.deepEqual(errors, []);
+  await page.goto(`${origin}/#/runs/${run_id}`);
+  const controls = page.getByRole('region', { name: 'Run controls' });
+  const opener = controls.getByRole('button', { name: 'Cancel run', exact: true });
+  const panel = controls.getByRole('region', { name: 'Cancel this run?' });
+  const focused = locator => until(() => locator.evaluate(element => element === document.activeElement), 'keyboard focus');
+  try {
+    await state(page).getByText('Running', { exact: true }).waitFor();
+    await controlsReady(page);
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await focused(panel.getByRole('heading', { name: 'Cancel this run?' }));
+    await page.keyboard.press('Tab');
+    const confirm = panel.getByRole('button', { name: 'Yes, cancel run' });
+    await focused(confirm);
+    await page.keyboard.press('Enter');
+    await until(() => posts.length, 'the cancel request to be held');
+    assert.deepEqual(posts, [{ expected_attempt_id: attempt_id, expected_event: expectedEvent }]);
+    await controls.getByRole('status').getByText('Cancelling the run…', { exact: true }).waitFor();
+    assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Tab');
+    await focused(panel.getByRole('button', { name: 'Close', exact: true }));
+    await page.keyboard.press('Enter');
+    await panel.waitFor({ state: 'detached' });
+    await focused(opener);
+    // A second Enter cannot open a new panel while the request is pending. A new Activity
+    // event must actually render while it is held, without moving focus.
+    assert.equal(await opener.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Enter');
+    append({ type: 'log', stream: 'system', text: 'CPU test step 1 of 20' });
+    // Reconnecting wakes the same run watcher without depending on its polling interval.
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByRole('list', { name: 'Activity, newest first' }).getByText('CPU test step 1 of 20', { exact: true }).waitFor();
+    assert.equal(await panel.count(), 0);
+    assert(await opener.evaluate(element => element === document.activeElement));
+    assert.equal(await state(page).textContent(), 'Running');
+    held.resolve();
+    await state(page).getByText('Cancelled', { exact: true }).waitFor();
+    await opener.waitFor({ state: 'detached' });
+    await focused(page.getByRole('heading', { level: 1, name: 'CPU test run' }));
+    assert.equal(await page.getByRole('status').filter({ hasText: /^\s*Cancelled\.\s*$/u }).count(), 1);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    held.resolve();
+  }
 });
 
 test('a press only confirms what the button said and allowed when the press started', { timeout: 60000 }, async t => {
@@ -1358,5 +1457,94 @@ test('a training run retries from the exact checkpoint chosen, and its output st
     [attempts[0].attempt_id, firstId, attempts[1].attempt_id]);
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   assert(!page.url().includes(privateText) && page.url().startsWith(origin));
+  assert.deepEqual(errors, []);
+});
+
+test('first-run guide supports keyboard use and recovery in the CPU-only workbench without starting work', { timeout: 60000 }, async t => {
+  // start() explicitly clears MODELFORGE_SFT_RUNTIME. Don't inherit training configuration.
+  const { open, api, errors } = await start(t, { workbench: true });
+  assert.equal((await api('/training/options')).available, false);
+  const page = await open('', { width: 375, height: 800 });
+  const status = page.getByRole('banner').getByRole('status');
+  await status.getByText('Local controller connected', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), new URL(request.url()).pathname]));
+  let online = true;
+  await page.route('**/api/health', route => online ? route.continue() : route.fulfill({ status: 503 }));
+  const isFocused = locator => locator.evaluate(element => element === document.activeElement);
+  const tabTo = async locator => {
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.press('Tab');
+      if (await isFocused(locator)) return;
+    }
+    assert.fail('Keyboard focus did not reach the expected control.');
+  };
+  const navigation = page.getByRole('navigation', { name: 'Workbench' });
+  const firstRun = navigation.getByRole('link', { name: 'First run', exact: true });
+  await tabTo(firstRun);
+  await page.keyboard.press('Enter');
+  const main = page.getByRole('main');
+  const heading = main.getByRole('heading', { name: 'First run', exact: true });
+  await until(() => isFocused(heading), 'focus on the first-run heading');
+  assert.equal(await firstRun.getAttribute('aria-current'), 'page');
+  assert.equal(await navigation.getByRole('link', { name: 'Datasets', exact: true }).getAttribute('aria-current'), null);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  const setup = main.locator('summary').filter({ hasText: 'Start the local controller' });
+  const command = main.getByText(/modelforge check/);
+  await command.waitFor({ state: 'hidden' });
+
+  // The offline default opens the disclosure, but an explicit keyboard choice survives reconnection.
+  online = false;
+  await status.getByText('Local controller offline', { exact: true }).waitFor();
+  await main.getByText(/The local controller isn’t responding/).waitFor();
+  await command.waitFor();
+  await tabTo(setup);
+  await page.keyboard.press('Space');
+  await command.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Enter');
+  await command.waitFor();
+  online = true;
+  await status.getByText('Local controller connected', { exact: true }).waitFor();
+  await main.getByText(/The local controller isn’t responding/).waitFor({ state: 'detached' });
+  assert(await command.isVisible(), 'the setup remained open after reconnecting');
+  assert(await isFocused(setup), 'reconnecting did not move focus');
+  for (const [name, file] of [['full setup guide', 'development.md'], ['SSH worker guide', 'ssh-workers.md']]) {
+    const doc = main.getByRole('link', { name: new RegExp(`${name}.*GitHub.*new tab`, 'i') });
+    const url = new URL(await doc.getAttribute('href'));
+    assert.equal(url.origin, 'https://github.com');
+    assert.match(url.pathname, /^\/AndrewKaranu\/ModelForgeV2\/blob\/(?:[a-f0-9]{40}|main)\/docs\//u);
+    assert.equal(url.pathname.split('/').at(-1), file);
+    assert.equal(await doc.getAttribute('target'), '_blank');
+    assert.equal(await doc.getAttribute('rel'), 'noopener noreferrer');
+    if (url.pathname.includes('/blob/main/')) assert.match(await doc.textContent(), /latest online/i);
+  }
+  await page.keyboard.press('Space');
+  await command.waitFor({ state: 'hidden' });
+  online = false;
+  await status.getByText('Local controller offline', { exact: true }).waitFor();
+  assert(!(await command.isVisible()), 'the setup remained closed after disconnecting again');
+  online = true;
+
+  const example = main.locator('summary').filter({ hasText: 'See a Messages JSONL example' });
+  const exampleCode = main.getByText(/When does the library open\?/);
+  await exampleCode.waitFor({ state: 'hidden' });
+  await tabTo(example);
+  await page.keyboard.press('Enter');
+  await exampleCode.waitFor();
+  await page.keyboard.press('Space');
+  await exampleCode.waitFor({ state: 'hidden' });
+  await main.getByText(/A connected controller, a detected GPU/).waitFor();
+  assert(requests.length && requests.every(([method, path]) => method === 'GET' && path === '/api/health'));
+  await tabTo(main.getByRole('link', { name: 'Open dataset import' }));
+  await page.keyboard.press('Enter');
+  await main.getByRole('heading', { name: 'Import dataset', exact: true }).waitFor();
+  await tabTo(firstRun);
+  await page.keyboard.press('Enter');
+  await until(() => isFocused(heading), 'focus after returning to the first-run guide');
+  await tabTo(main.getByRole('link', { name: 'Open Start a run' }));
+  await page.keyboard.press('Enter');
+  await main.getByRole('heading', { name: 'Training isn’t available', exact: true }).waitFor();
+  assert(requests.every(([method]) => method === 'GET'));
   assert.deepEqual(errors, []);
 });
