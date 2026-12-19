@@ -1,10 +1,12 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -31,9 +33,14 @@ from .local_requests import LocalRequestMiddleware
 from .local_recipe_api import BrowserLocalRecipes, local_recipe_router
 from .local_recipes import load_recipe_catalog
 from .playground_api import PromptPlayground, playground_router
+from .runtime_launch import read_runtime_config
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
 from .ssh_recheck import ssh_recheck_router
+
+
+if TYPE_CHECKING:
+    from .runtime_apply_api import RuntimeApplyService
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -50,6 +57,7 @@ def create_app(
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
     ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
     local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
+    runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -67,6 +75,13 @@ def create_app(
         app.include_router(ssh_worker_router)
         app.include_router(ssh_recheck_router)
         app.include_router(ssh_enrollment_router)
+
+    # Browser Apply is opt-in. Do not import the Linux-only payload modules on the disabled path.
+    if runtime_apply is not None:
+        from .runtime_apply_api import runtime_apply_router
+
+        app.state.runtime_apply = runtime_apply
+        app.include_router(runtime_apply_router)
 
     app.state.local_recipes = local_recipes
     app.include_router(local_recipe_router)
@@ -100,15 +115,20 @@ def create_app(
 
 
 def local_app() -> FastAPI:
-    """Training is available only when MODELFORGE_SFT_RUNTIME names an installed training runtime."""
+    """ASGI factory equivalent of the normal launcher, with an explicitly configured pinned managed release."""
     runtime = os.environ.get("MODELFORGE_SFT_RUNTIME")
     data_dir = Path(os.environ.get("MODELFORGE_DATA_DIR") or Path.home() / ".modelforge").expanduser()
-    setup = load_training_setup(Path(runtime).expanduser(), data_dir=data_dir) if runtime else None
-    return build_local_app(setup, data_dir=data_dir)
+    installer = read_runtime_config(os.environ, data_dir)
+    active = installer.active_runtime() if installer and not runtime else None
+    selected = Path(runtime).expanduser() if runtime else active.path if active else None
+    setup = load_training_setup(selected, data_dir=data_dir) if selected is not None else None
+    runtime_apply = installer.service(active, use_managed=not runtime) if installer is not None else None
+    return build_local_app(setup, data_dir=data_dir, runtime_apply=runtime_apply)
 
 
 def build_local_app(
     setup: TrainingSetup | None, *, data_dir: Path | None = None, web_dist: Path | None = None,
+    runtime_apply: RuntimeApplyService | None = None,
 ) -> FastAPI:
     """Paths that aren't passed come from MODELFORGE_DATA_DIR and MODELFORGE_WEB_DIST."""
     if web_dist is None and (configured := os.environ.get("MODELFORGE_WEB_DIST")):
@@ -149,6 +169,8 @@ def build_local_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         with coordinator_lock(dataset_store.artifacts.root):
+            if runtime_apply is not None:
+                await run_in_threadpool(runtime_apply.startup)
             # Upgrade run metadata under the lock this controller keeps until it stops.
             await run_in_threadpool(ledger.migrate)
             # The lock guarantees that no other controller is staging artifacts here.
@@ -169,12 +191,18 @@ def build_local_app(
                     await asyncio.gather(advancer, runner, trainer)
                     await run_in_threadpool(ledger.interrupt_active)
                 finally:
-                    await service.finish_pending()
-                    await run_in_threadpool(deployment_exports.close)
+                    try:
+                        await service.finish_pending()
+                    finally:
+                        try:
+                            await run_in_threadpool(deployment_exports.close)
+                        finally:
+                            if runtime_apply is not None:
+                                await run_in_threadpool(runtime_apply.shutdown)
 
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
-                      prompt_playground=prompt_playground,
+                      prompt_playground=prompt_playground, runtime_apply=runtime_apply,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None else None))
