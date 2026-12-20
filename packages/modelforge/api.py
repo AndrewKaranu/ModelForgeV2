@@ -105,6 +105,8 @@ def create_app(
             app.state.deployment_exports = deployment_exports
             app.include_router(deployment_export_router)
         app.include_router(training_router)
+        from .benchmark_api import router as benchmark_router
+        app.include_router(benchmark_router)
         app.include_router(evaluation_router)
         if experiments is not None:
             app.state.experiments = experiments

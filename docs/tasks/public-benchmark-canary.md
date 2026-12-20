@@ -41,3 +41,16 @@ CANARY_PYTHON=/path/to/canary-venv/bin/python
 - Local CPU tests cover reproducible selection, checksum refusal, exact request types, the pinned commit gate, no-truncation refusal, matching legs and failed-case accounting. The fixture backend is not an inference or score validation.
 - On one Linux/WSL2 NVIDIA RTX 3070 Ti worker, a separate environment with the locked training dependencies and pinned harness completed two paired runs of the frozen subset. Both runs scored all 32 ARC cases and all 32 IFEval prompts (49 instructions) in each leg, with no failures or unattempted cases. The repeated baseline matched per case. An already-held GPU lock prevented the model runtime from importing, and an interrupted run left no report and released the lock.
 - Running the pinned upstream harness separately at the exact frozen source positions, with the same local base and adapter, tokenizer, and raw zero-shot prompts, matched every ARC choice log-likelihood exactly, along with all four IFEval metrics and every per-instruction outcome. Peak PyTorch allocation was approximately 1.1 GiB per leg on this worker. These checks cover the frozen subset and tested runtime only. Full splits, chat-formatted prompts, other models or hardware, and leaderboard equivalence are not verified. Keep the canary experimental.
+
+## Public benchmark setup (workbench)
+
+On the GPU machine, prepare the isolated environment, pinned inputs, base snapshot and NLTK resources described above. Install this version of ModelForge there as well as in the controller: the worker entry point is `python -I -m modelforge.benchmark_jobs`. The web app never installs Python packages, downloads models, or accepts arbitrary file paths, custom task definitions or remote execution. Start the normal launcher with these **operator-only**, absolute environment paths:
+
+```sh
+export MODELFORGE_BENCHMARK_PYTHON=/absolute/path/to/canary-venv/bin/python
+export MODELFORGE_BENCHMARK_ARC=/absolute/path/to/test-00000-of-00001.parquet
+export MODELFORGE_BENCHMARK_IFEVAL=/absolute/path/to/ifeval_input_data.jsonl
+export MODELFORGE_BENCHMARK_LOCK=/absolute/path/to/runtimes/unsloth/uv.lock
+```
+
+In a successful training run, open the adapter artifact panel, expand **Public benchmarks: compare base and adapter**, select ARC-Challenge, IFEval, or both, and choose the frozen diagnostic subset or full pinned split. The full split is a separate protocol, not a validated leaderboard run. Even for single-task runs both pinned inputs must currently be staged. An unsupported recipe is refused before launch. The independent process uses the same per-user GPU lock as training; a busy GPU is a visible refusal, not a silent fallback. Watch scored counts across both legs, pause at the next case boundary, and reopen after a browser/controller restart. Resume checks the full measured protocol fingerprint before reusing scored cases; no cross-job baseline reuse. Download the complete report to inspect exact per-case scores, hashes and execution provenance. Infrastructure failures are not counted as wrong answers. Each distinct comparison retains a private local adapter copy, journal, and report under the data directory. Previously published accelerated-hardware results cover the two frozen 32-row subsets only. Full splits, pause/resume and new UI path require a fresh real GPU comparison.

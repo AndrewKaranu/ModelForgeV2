@@ -2580,6 +2580,24 @@ export type SshWorkerSummary = {
 };
 
 /**
+ * Start
+ */
+export type Start = {
+    /**
+     * Request Id
+     */
+    request_id: string;
+    /**
+     * Scope
+     */
+    scope?: 'diagnostic' | 'full';
+    /**
+     * Task
+     */
+    task?: 'both' | 'arc_challenge' | 'ifeval';
+};
+
+/**
  * StartExport
  */
 export type StartExport = {
@@ -3829,6 +3847,148 @@ export type GetRunAttemptPreflightResponses = {
 };
 
 export type GetRunAttemptPreflightResponse = GetRunAttemptPreflightResponses[keyof GetRunAttemptPreflightResponses];
+
+export type GetPublicBenchmarksData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/benchmarks';
+};
+
+export type GetPublicBenchmarksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetPublicBenchmarksError = GetPublicBenchmarksErrors[keyof GetPublicBenchmarksErrors];
+
+export type GetPublicBenchmarksResponses = {
+    /**
+     * Response Getpublicbenchmarks
+     *
+     * Successful Response
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type GetPublicBenchmarksResponse = GetPublicBenchmarksResponses[keyof GetPublicBenchmarksResponses];
+
+export type StartPublicBenchmarkData = {
+    body: Start;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/benchmarks';
+};
+
+export type StartPublicBenchmarkErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartPublicBenchmarkError = StartPublicBenchmarkErrors[keyof StartPublicBenchmarkErrors];
+
+export type StartPublicBenchmarkResponses = {
+    /**
+     * Response Startpublicbenchmark
+     *
+     * Successful Response
+     */
+    202: {
+        [key: string]: unknown;
+    };
+};
+
+export type StartPublicBenchmarkResponse = StartPublicBenchmarkResponses[keyof StartPublicBenchmarkResponses];
+
+export type DownloadPublicBenchmarkData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+        /**
+         * Job Id
+         */
+        job_id: string;
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/benchmarks/{job_id}/report';
+};
+
+export type DownloadPublicBenchmarkErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DownloadPublicBenchmarkError = DownloadPublicBenchmarkErrors[keyof DownloadPublicBenchmarkErrors];
+
+export type DownloadPublicBenchmarkResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ControlPublicBenchmarkData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+        /**
+         * Job Id
+         */
+        job_id: string;
+        /**
+         * Action
+         */
+        action: 'pause' | 'resume';
+    };
+    query?: never;
+    url: '/api/runs/{run_id}/benchmarks/{job_id}/{action}';
+};
+
+export type ControlPublicBenchmarkErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ControlPublicBenchmarkError = ControlPublicBenchmarkErrors[keyof ControlPublicBenchmarkErrors];
+
+export type ControlPublicBenchmarkResponses = {
+    /**
+     * Response Controlpublicbenchmark
+     *
+     * Successful Response
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type ControlPublicBenchmarkResponse = ControlPublicBenchmarkResponses[keyof ControlPublicBenchmarkResponses];
 
 export type CancelRunData = {
     body: CancelRunRequest;

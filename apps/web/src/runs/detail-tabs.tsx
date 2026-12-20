@@ -9,6 +9,7 @@ import { checkpointRows, checkStatus, fieldPath, fileSize, issues, memory, reaso
 import { formatValue } from './loss-chart';
 import type { RunSnapshot } from './run-data';
 import { Time } from './status';
+import { PublicBenchmarks } from '../evaluation/public-benchmarks';
 import { AdapterDownload } from './adapter-download';
 import { DeploymentExports } from './deployment-exports';
 
@@ -299,6 +300,7 @@ export function ModelTab({ client, run, snapshot }: { client: Client; run: JobRu
             <AdapterDownload key={run.artifact?.sha256} client={client} runId={run.run_id} />
           </div>
         )}
+        {run.state === 'succeeded' && run.kind === 'sft' && run.artifact && <PublicBenchmarks key={run.run_id} runId={run.run_id} />}
         {run.state === 'succeeded' && run.artifact && <DeploymentExports key={run.artifact?.sha256} client={client} runId={run.run_id} />}
         <h3 className="detail-subheading">Reload check</h3>
         <p className="detail-note">
