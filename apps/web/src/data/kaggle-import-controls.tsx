@@ -48,7 +48,7 @@ export function KaggleSource({ client, disabled, onFetch, onPrepared }: {
 
   return (
     <div className="hosted-source">
-      <p className="support-text">Choose one public CSV, TSV, JSON, JSONL or NDJSON file up to 16 MiB. Use the exact filename and version shown on Kaggle.</p>
+      <p className="support-text">Choose one public file: JSONL/NDJSON up to 512 MiB (1 MiB per line), CSV/TSV up to 16 MiB, or JSON arrays up to 8 MiB. Use the exact filename and version shown on Kaggle.</p>
       <form onSubmit={event => void prepare(event)}>
         <fieldset className="hosted-fields" disabled={disabled || busy}>
           <label className="field">Kaggle dataset URL or ID

@@ -9,13 +9,17 @@ private output. Never put row text, paths, or exception text in a message.
 ML libraries are imported only where they're needed. Import Unsloth before transformers and peft.
 """
 
+import hashlib
 import io
 import json
 import math
 import os
 import shutil
+import struct
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,7 +36,7 @@ from modelforge.chat_rendering import (
     render_chat,
     template_arguments,
 )
-from modelforge.dataset_contracts import ArtifactRef, ConversationRow
+from modelforge.dataset_contracts import ConversationRow
 from modelforge.sft_preflight import pinned_candidate_encoder, prepare_split
 from modelforge.training_contracts import (
     SETTING_FIELDS,
@@ -92,6 +96,8 @@ _UNUSED_FILES = ("README.md", "training_args.bin")
 PROMPT_CHECK = f"{OUTBOX}/prompt-check.json"
 _PAD_MULTIPLE = 8
 _VERIFY_TOKENS = 16
+# Keep the pre-existing tiny/smoke Trainer path; large splits use private indexed files.
+_IN_MEMORY_SPLIT_BYTES = 2**20
 # Fixed examples with no user data, so their tokens are safe to show. Neither is trained on.
 _PLAIN_EXAMPLE = {
     "messages": [
@@ -127,22 +133,78 @@ class StageError(Exception):
 # ==================== Inputs ====================
 
 
-def read_rows(folder: Path, files: Sequence[ArtifactFile]) -> list[ConversationRow]:
-    """Read this attempt's copy of a dataset, after checking every byte."""
-    rows = []
+def read_rows(folder: Path, files: Sequence[ArtifactFile]) -> Iterator[ConversationRow]:
+    """Verify a private snapshot before exposing any row, without buffering an entire source."""
     for file in files:
-        try:
-            with open_worker_file(folder, file.path) as stream:
-                content = stream.read()
-        except UnsafeFileError:
-            content = b""
-        if ArtifactRef.from_bytes(content) != file.artifact:
-            raise StageError(
-                "dataset_checksum_mismatch", retryable=True,
-                message="The worker's copy of a dataset is missing or damaged. Retry the run to make a new copy.",
-            )
-        rows.extend(ConversationRow.model_validate_json(line) for line in io.BytesIO(content))
-    return rows
+        with (io.BytesIO() if file.artifact.size_bytes <= _IN_MEMORY_SPLIT_BYTES else tempfile.TemporaryFile(dir=folder)) as snapshot:
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with open_worker_file(folder, file.path) as stream:
+                    while block := stream.read(256 * 1024):
+                        size += len(block)
+                        if size > file.artifact.size_bytes:
+                            break
+                        digest.update(block)
+                        snapshot.write(block)
+            except (UnsafeFileError, FileNotFoundError):
+                size = -1
+            if size != file.artifact.size_bytes or digest.hexdigest() != file.artifact.sha256:
+                raise StageError(
+                    "dataset_checksum_mismatch", retryable=True,
+                    message="The worker's copy of a dataset is missing or damaged. Retry the run to make a new copy.",
+                )
+            snapshot.seek(0)
+            for line in snapshot:
+                yield ConversationRow.model_validate_json(line)
+
+
+class DiskRows(Sequence):
+    """Random-access examples and fixed-width offsets in private, automatically unlinked files."""
+
+    def __init__(self, folder: Path, stack: ExitStack):
+        self.data = stack.enter_context(tempfile.TemporaryFile(dir=folder))
+        self.index = stack.enter_context(tempfile.TemporaryFile(dir=folder))
+        self.count = 0
+
+    def append(self, row: EncodedRow) -> None:
+        self.index.write(struct.pack("<Q", self.data.tell()))
+        self.data.write(json.dumps([row.row_id, row.input_ids, row.labels], separators=(",", ":")).encode() + b"\n")
+        self.count += 1
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(self.count))]
+        if index < 0:
+            index += self.count
+        if not 0 <= index < self.count:
+            raise IndexError(index)
+        self.index.seek(index * 8)
+        self.data.seek(struct.unpack("<Q", self.index.read(8))[0])
+        row_id, ids, labels = json.loads(self.data.readline())
+        return EncodedRow(row_id=row_id, input_ids=tuple(ids), labels=tuple(labels))
+
+
+def trainer_features(row):
+    return {"input_ids": list(row.input_ids), "attention_mask": [1] * len(row.input_ids), "labels": list(row.labels)}
+
+
+class TrainerRows(Sequence):
+    """Map-style, not iterable-style: Trainer still owns ordering, seed, batch size and resume."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [trainer_features(row) for row in self.rows[index]]
+        return trainer_features(self.rows[index])
 
 
 def _splits(spec: AttemptSpec) -> tuple[tuple[DatasetSplit, tuple[ArtifactFile, ...]], ...]:
@@ -151,16 +213,19 @@ def _splits(spec: AttemptSpec) -> tuple[tuple[DatasetSplit, tuple[ArtifactFile, 
 
 
 def encode_datasets(
-    folder: Path, spec: AttemptSpec, tokenizer: Any,
-) -> tuple[dict[DatasetSplit, tuple[EncodedRow, ...]], tuple[ConfigIssue, ...]]:
+    folder: Path, spec: AttemptSpec, tokenizer: Any, *, discard: bool = False, stack: ExitStack | None = None,
+) -> tuple[dict[DatasetSplit, Sequence[EncodedRow]], tuple[ConfigIssue, ...]]:
     """Check and encode every row. Preflight and training both use this, so they can't disagree."""
-    encoded: dict[DatasetSplit, tuple[EncodedRow, ...]] = {}
+    encoded: dict[DatasetSplit, Sequence[EncodedRow]] = {}
     issues: list[ConfigIssue] = []
     for split, files in _splits(spec):
+        use_disk = stack is not None and sum(f.artifact.size_bytes for f in files) > _IN_MEMORY_SPLIT_BYTES
+        disk = DiskRows(folder, stack) if use_disk else None
         prepared = prepare_split(
             tokenizer, spec.config.recipe, spec.config.settings.max_seq_length, split, read_rows(folder, files),
+            on_encoded=(lambda _: None) if discard else (disk.append if disk is not None else None),
         )
-        encoded[split] = prepared.rows
+        encoded[split] = disk if disk is not None else prepared.rows
         issues.extend(prepared.issues)
     return encoded, tuple(issues)
 
@@ -267,7 +332,7 @@ def preflight(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
             return
         snapshot = find_base_snapshot(recipe) if recipe.recipe_id.startswith("local-hf-") else download_base_snapshot(recipe)
         tokenizer = load_tokenizer(snapshot, recipe)
-        _, dataset_issues = encode_datasets(folder, spec, tokenizer)
+        _, dataset_issues = encode_datasets(folder, spec, tokenizer, discard=True)
     except BaseModelUnavailableError:
         # If the worker has problems too, report those first. The download can be tried again later.
         if not worker_issues:
@@ -309,9 +374,9 @@ def build_trainer(
     )
 
     def dataset(split: DatasetSplit) -> Any:
-        return Dataset.from_list([{
-            "input_ids": list(row.input_ids), "attention_mask": [1] * len(row.input_ids), "labels": list(row.labels),
-        } for row in rows[split]])
+        if isinstance(rows[split], DiskRows):
+            return TrainerRows(rows[split])
+        return Dataset.from_list([trainer_features(row) for row in rows[split]])
 
     arguments = TrainingArguments(
         output_dir=str(output),
@@ -506,6 +571,11 @@ def save_checkpoint(source: Path, folder: Path, config: ResolvedSftConfig, step:
 
 
 def train(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
+    with ExitStack() as stack:
+        _train(folder, spec, channel, stack)
+
+
+def _train(folder: Path, spec: AttemptSpec, channel: StageChannel, stack: ExitStack) -> None:
     import unsloth  # noqa: F401  Import this before transformers and peft.
     import torch
 
@@ -517,7 +587,7 @@ def train(folder: Path, spec: AttemptSpec, channel: StageChannel) -> None:
     record = trained_prompt(tokenizer, config.recipe)
     write_new(folder / PROMPT_CHECK, json.dumps(record).encode("utf-8"))
     report_prompt(channel, "train", record)
-    rows, issues = encode_datasets(folder, spec.model_copy(update={"config": config}), tokenizer)
+    rows, issues = encode_datasets(folder, spec.model_copy(update={"config": config}), tokenizer, stack=stack)
     if issues:
         raise StageError(
             "dataset_incompatible", retryable=False,

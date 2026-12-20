@@ -335,6 +335,8 @@ class DatasetImportService(Protocol):
         self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
     ) -> PreparedRemoteSource: ...
 
+    async def prepare_remote_file(self, download) -> PreparedRemoteSource: ...
+
     async def validate_remote_source(
         self, source_id: str, request: ValidateRemoteSource,
     ) -> ImportPending: ...
@@ -467,7 +469,11 @@ async def hugging_face_info(request: HuggingFaceDatasetRequest) -> HuggingFaceDa
     operation_id="prepareHuggingFaceImport",
 )
 async def prepare_hugging_face_import(request: HuggingFaceImportRequest, service: Service) -> PreparedRemoteSource:
-    from .hugging_face_datasets import download_source
+    from .hugging_face_datasets import download_jsonl, download_source
+    from .hosted_jsonl import supported
+
+    if isinstance(request, HuggingFaceFileRequest) and supported(request.file_path):
+        return await service.prepare_remote_file(lambda target: download_jsonl(request, target))
 
     filename, payload, provenance = await run_in_threadpool(download_source, request)
     return await service.prepare_remote_source(filename, payload, provenance)
@@ -478,7 +484,11 @@ async def prepare_hugging_face_import(request: HuggingFaceImportRequest, service
     operation_id="prepareKaggleDatasetSource",
 )
 async def prepare_kaggle_import(request: KaggleSourceRequest, service: Service) -> PreparedRemoteSource:
-    from .kaggle_source import download_source
+    from .kaggle_source import download_jsonl, download_source
+    from .hosted_jsonl import supported
+
+    if supported(request.file_path):
+        return await service.prepare_remote_file(lambda target: download_jsonl(request.dataset_id, request.version, request.file_path, target))
 
     filename, payload, provenance = await run_in_threadpool(
         download_source, request.dataset_id, request.version, request.file_path,

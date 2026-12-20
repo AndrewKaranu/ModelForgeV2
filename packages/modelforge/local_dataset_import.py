@@ -147,13 +147,36 @@ class LocalDatasetImportService:
             _LOGGER.warning("Could not stage a hosted dataset (%s)", type(error).__name__)
             raise DatasetImportError("save_failed", "The hosted source could not be saved for review. Check local storage.") from None
 
+    async def prepare_remote_file(self, download) -> PreparedRemoteSource:
+        from .hosted_jsonl import DiskBudgetWriter, MAX_BYTES, SLOTS, check_lines
+
+        def stage():
+            if not SLOTS.acquire(blocking=False):
+                raise DatasetImportError("provider_rate_limited", "Other large dataset imports are running. Try again shortly.")
+            try:
+                with TemporaryFile(dir=self.store.artifacts.staging) as stream:
+                    filename, provenance = download(DiskBudgetWriter(stream, self.store.artifacts.staging))
+                    check_lines(stream)
+                    return self._stage_seekable(filename, stream, provenance, MAX_BYTES)
+            finally:
+                SLOTS.release()
+
+        try:
+            return await run_in_threadpool(stage)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not stage a hosted dataset (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "Check free space on the ModelForge host and retry.") from None
+
     def _prepare_remote_source(
         self, filename: str, payload: bytes, provenance: RemoteSourceProvenance,
     ) -> PreparedRemoteSource:
         with BytesIO(payload) as stream:
-            inspection = inspect_source(stream, self.max_upload_bytes, filename)
-            stream.seek(0)
-            source = self.store.artifacts.put(stream)
+            return self._stage_seekable(filename, stream, provenance, self.max_upload_bytes)
+
+    def _stage_seekable(self, filename, stream, provenance, limit):
+        inspection = inspect_source(stream, limit, filename)
+        stream.seek(0)
+        source = self.store.artifacts.put(stream)
         source_id = uuid4().hex
         expiry = (self.clock() + self.ttl).astimezone(UTC)
         with self.store.connection() as connection, connection:
