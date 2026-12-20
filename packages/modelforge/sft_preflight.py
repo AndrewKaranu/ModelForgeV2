@@ -95,6 +95,7 @@ def pinned_candidate_encoder(recipe: ModelRecipe) -> RowEncoder | None:
 
 def prepare_split(
     tokenizer: Any, recipe: ModelRecipe, max_seq_length: int, split: DatasetSplit, rows: Iterable[ConversationRow],
+    *, on_encoded: Callable[[EncodedRow], None] | None = None,
 ) -> PreparedSplit:
     """Check and encode every row. Preflight and training both use this, so they can't disagree."""
     encoded: list[EncodedRow] = []
@@ -115,6 +116,10 @@ def prepare_split(
                 if found:
                     found = tuple(_issue(split, row.row_id, reason, message) for reason, message in found)
                 else:
-                    encoded.extend(prepared)
+                    if on_encoded is None:
+                        encoded.extend(prepared)
+                    else:
+                        for example in prepared:
+                            on_encoded(example)
         issues.extend(found)
     return PreparedSplit(rows=tuple(encoded), issues=tuple(issues))

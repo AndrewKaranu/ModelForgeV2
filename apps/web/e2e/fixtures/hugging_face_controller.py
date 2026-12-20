@@ -42,5 +42,11 @@ def fixture_response(url, _hosts, _limit, _deadline):
 
 
 def app():
-    hugging_face_datasets._get = fixture_response
+    def copy_fixture(url, hosts, limit, deadline, target):
+        payload, revision = fixture_response(url, hosts, limit, deadline)
+        assert len(payload) <= limit
+        target.write(payload)
+        return revision
+
+    hugging_face_datasets._copy = copy_fixture
     return local_app()

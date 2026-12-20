@@ -172,7 +172,7 @@ export function HuggingFaceSource({ client, disabled, onFetch, onPrepared }: {
           <p className="support-text">
             {mode === 'sample'
               ? 'Fetches up to 100 rows, not the whole split. The viewer must match the selected commit.'
-              : 'Original CSV, TSV, JSON or JSONL up to 16 MiB (JSON arrays up to 8 MiB). Parquet files require a viewer sample.'}
+              : 'Original JSONL/NDJSON up to 512 MiB (1 MiB per line), CSV/TSV up to 16 MiB, or JSON arrays up to 8 MiB. Parquet files require a viewer sample.'}
             {mode === 'file' && info.files_truncated && ' Showing the first 200 supported paths. You can also enter an exact path from this commit.'}
           </p>
         </form>

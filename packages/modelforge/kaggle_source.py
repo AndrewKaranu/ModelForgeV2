@@ -118,7 +118,7 @@ def download_kaggle_file(
     request = Request(_DOWNLOAD, data=json.dumps({
         "ownerSlug": owner, "datasetSlug": slug, "datasetVersionNumber": source.version, "fileName": source.file_path,
     }).encode(), headers={"Content-Type": "application/json", "User-Agent": "ModelForge/0.1", "Accept-Encoding": "identity"})
-    deadline = monotonic() + 30
+    deadline = monotonic() + (600 if max_bytes > _FILE_LIMIT else 30)
     try:
         try:
             response = open_url(request, timeout=8)
@@ -207,5 +207,28 @@ def download_source(dataset_id: str, version: int, file_path: str):
         code = "provider_unavailable" if error.code == "source_unavailable" else error.code
         raise DatasetImportError(code, str(error)) from None
     return source.filename, payload, RemoteSourceProvenance(
+        provider="kaggle", dataset_id=source.dataset_id, revision=str(source.version), file_path=source.file_path,
+    )
+
+
+def download_jsonl(dataset_id: str, version: int, file_path: str, target: BinaryIO):
+    from .dataset_contracts import RemoteSourceProvenance
+    from .dataset_import_api import DatasetImportError
+    from .hosted_jsonl import MAX_BYTES, supported
+
+    try:
+        source = KaggleSource(dataset_id, version, file_path)
+        if not supported(source.filename):
+            raise DatasetImportError("invalid_request", "Choose a supported JSONL file.")
+        if not _SLOTS.acquire(blocking=False):
+            raise DatasetImportError("provider_rate_limited", "Other Kaggle downloads are running. Try again shortly.")
+        try:
+            download_kaggle_file(source, target, max_bytes=MAX_BYTES)
+        finally:
+            _SLOTS.release()
+    except KaggleSourceError as error:
+        code = "provider_unavailable" if error.code == "source_unavailable" else error.code
+        raise DatasetImportError(code, str(error)) from None
+    return source.filename, RemoteSourceProvenance(
         provider="kaggle", dataset_id=source.dataset_id, revision=str(source.version), file_path=source.file_path,
     )

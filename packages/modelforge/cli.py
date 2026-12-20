@@ -93,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="modelforge", description="Check and start the local ModelForge workbench or enroll an SSH worker.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker,recipe}")
+    commands = parser.add_subparsers(dest="command", required=True)
     summaries = {
         "check": "Report what is missing and how to fix it. Changes nothing.",
         "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
@@ -112,6 +112,8 @@ def _parser() -> argparse.ArgumentParser:
             help="A training runtime folder, such as runtimes/unsloth. Default: MODELFORGE_SFT_RUNTIME. "
                  "Without one, use a verified active managed release if enabled, or CPU test runs only.",
         )
+    from .host_dataset import add_dataset_commands
+    add_dataset_commands(commands)
     worker = commands.add_parser("worker", help="Manage SSH worker enrollment and exact run permissions.")
     worker_commands = worker.add_subparsers(dest="worker_command", required=True)
     enroll = worker_commands.add_parser("enroll", help="Verify and save a pre-pinned SSH worker.", allow_abbrev=False)
@@ -512,6 +514,9 @@ def main(
         return run_worker_grant_command(options, _data_directory(getattr(options, "data_dir", None), environ), out, err)
     if options.command == "recipe":
         return _recipe_command(options, environ, out, sys.stderr if stderr is None else stderr)
+    if options.command == "dataset":
+        from .host_dataset import run_dataset_command
+        return run_dataset_command(options, _data_directory(options.data_dir, environ), out, sys.stderr if stderr is None else stderr)
     settings = _settings(options, environ)
     is_start = options.command == "start"
     use_managed = settings.runtime is None

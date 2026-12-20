@@ -32,7 +32,8 @@ export function ImportDataset({ client }: { client: Client }) {
   const publishing = useRef<AbortController | null>(null);
   const attempt = useRef<PublishAttempt | null>(null);
   const [recovery, setRecovery] = useState(pendingPublish);
-  const [input, setInput] = useState<'file' | 'hugging_face' | 'kaggle'>('file');
+  const [input, setInput] = useState<'file' | 'hugging_face' | 'kaggle' | 'host'>('file');
+  const [hostId, setHostId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [remote, setRemote] = useState<PreparedRemoteSource | null>(null);
   const [format, setFormat] = useState<FormatHint | 'mapped'>('auto');
@@ -119,9 +120,9 @@ export function ImportDataset({ client }: { client: Client }) {
     }
   }
 
-  async function validate() {
-    if ((!file && !remote) || !inspection || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping)))) return;
-    const resumeId = pendingImportId;
+  async function validate(hostReview?: string) {
+    if (!hostReview && ((!file && !remote) || !inspection || inspecting || (format === 'mapped' && (!mapping || mappingError(mapping))))) return;
+    const resumeId = hostReview ?? pendingImportId;
     if (resumeId) setFileError('');
     else if (resetReview()) return;
     setValidating(true);
@@ -161,6 +162,7 @@ export function ImportDataset({ client }: { client: Client }) {
         if (status.data.state === 'ready') {
           setPendingImportId(null);
           setReview(status.data);
+          if (hostReview) setName(status.data.source.filename.replace(/\.(ndjson|jsonl)$/i, '').slice(0, 200));
           return;
         }
       }
@@ -273,7 +275,7 @@ export function ImportDataset({ client }: { client: Client }) {
 
       <section className="panel source-panel" aria-labelledby="source-heading">
         <div className="section-heading">
-          <div><h2 id="source-heading">{{ file: 'Source file', hugging_face: 'Hugging Face', kaggle: 'Kaggle' }[input]}</h2>
+          <div><h2 id="source-heading">{{ file: 'Source file', hugging_face: 'Hugging Face', kaggle: 'Kaggle', host: 'On the training machine' }[input]}</h2>
             {input === 'file' && <p>UTF-8 CSV, TSV or JSONL up to 64 MiB, or a JSON array up to 8 MiB.</p>}
           </div>
           <label className="field">Source type
@@ -282,6 +284,7 @@ export function ImportDataset({ client }: { client: Client }) {
               setInput(event.target.value as typeof input);
             }}>
               <option value="file">Local file</option>
+              <option value="host">On the training machine (large JSONL)</option>
               <option value="hugging_face">Hugging Face</option>
               <option value="kaggle">Kaggle</option>
             </select>
@@ -295,6 +298,15 @@ export function ImportDataset({ client }: { client: Client }) {
             }} />
           </label>}
         </div>
+        {input === 'host' && <div>
+          <p>For a JSONL already on the machine running ModelForge, stage it there once. No browser upload is needed.</p>
+          <p><code>modelforge dataset stage /path/to/data.jsonl</code></p>
+          <p>Use the app’s <code>--data-dir</code> if customized. For mapped columns, add <code>--prompt problem --response solution</code>.</p>
+          <label className="field">Review ID<input value={hostId} disabled={saving || validating}
+            onChange={event => { resetReview(); setHostId(event.target.value.trim()); }} /></label>
+          <button className="button button-primary" disabled={saving || validating || !/^[0-9a-f]{32}$/.test(hostId)}
+            onClick={() => void validate(hostId)}>Open staged review</button>
+        </div>}
         {input === 'hugging_face' && <HuggingFaceSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
         {input === 'kaggle' && <KaggleSource client={client} disabled={saving} onFetch={resetSource} onPrepared={usePreparedSource} />}
         {(file || remote) && (

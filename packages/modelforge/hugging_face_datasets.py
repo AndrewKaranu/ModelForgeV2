@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+from typing import BinaryIO
+
 import http.client
 import json
 import re
@@ -109,6 +112,12 @@ def _open(opener, url: str, hosts: frozenset[str], deadline: float):
 
 
 def _get(url: str, hosts: frozenset[str], limit: int, deadline: float) -> tuple[bytes, str | None]:
+    with BytesIO() as target:
+        revision = _copy(url, hosts, limit, deadline, target)
+        return target.getvalue(), revision
+
+
+def _copy(url: str, hosts: frozenset[str], limit: int, deadline: float, target: BinaryIO) -> str | None:
     opener = build_opener(_NoAutomaticRedirect())
     try:
         with _open(opener, url, hosts, deadline) as response:
@@ -117,21 +126,22 @@ def _get(url: str, hosts: frozenset[str], limit: int, deadline: float) -> tuple[
             declared = response.headers.get("Content-Length")
             if declared is not None and (not re.fullmatch(r"[0-9]{1,20}", declared) or int(declared) > limit):
                 raise DatasetImportError("payload_too_large", f"The Hugging Face response exceeds {limit // 1048576} MiB.")
-            body = bytearray()
+            total = 0
             while True:
                 if monotonic() >= deadline:
                     raise _provider_error("Hugging Face took too long to respond. Try again.")
-                chunk = response.read1(min(64 * 1024, limit + 1 - len(body)))
+                chunk = response.read1(min(64 * 1024, limit + 1 - total))
                 if monotonic() >= deadline:
                     raise _provider_error("Hugging Face took too long to respond. Try again.")
                 if not chunk:
                     break
-                body.extend(chunk)
-                if len(body) > limit:
+                total += len(chunk)
+                if total > limit:
                     raise DatasetImportError("payload_too_large", f"The Hugging Face response exceeds {limit // 1048576} MiB.")
-            if declared is not None and len(body) != int(declared):
+                target.write(chunk)
+            if declared is not None and total != int(declared):
                 raise _provider_error("The Hugging Face response was incomplete. Retry the download.")
-            return bytes(body), response.headers.get("X-Revision")
+            return response.headers.get("X-Revision")
     except HTTPError as error:
         status = error.code
         if status in (401, 403):
@@ -288,3 +298,19 @@ def download_source(request: HuggingFaceImportRequest) -> tuple[str, bytes, Remo
         return request.file_path.rsplit("/", 1)[-1], payload, RemoteSourceProvenance(
             provider="hugging_face", dataset_id=dataset_id, revision=revision, file_path=request.file_path,
         )
+
+
+def download_jsonl(request: HuggingFaceFileRequest, target: BinaryIO) -> tuple[str, RemoteSourceProvenance]:
+    from .hosted_jsonl import MAX_BYTES, supported
+    if not supported(request.file_path) or not _file_ok(request.file_path):
+        raise DatasetImportError("invalid_request", "Choose a supported JSONL file.")
+    with _transfer_slot():
+        dataset_id, revision, files = _hub_info(request, monotonic() + _TOTAL_TIMEOUT)
+        if request.file_path not in files:
+            raise DatasetImportError("provider_not_found", "That file was not found at this Hugging Face commit.")
+        path = quote(request.file_path, safe="/")
+        url = f"https://{_HUB}/datasets/{quote(dataset_id, safe='/')}/resolve/{revision}/{path}"
+        _copy(url, _FILE_HOSTS, MAX_BYTES, monotonic() + 600, target)
+    return request.file_path.rsplit("/", 1)[-1], RemoteSourceProvenance(
+        provider="hugging_face", dataset_id=dataset_id, revision=revision, file_path=request.file_path,
+    )
