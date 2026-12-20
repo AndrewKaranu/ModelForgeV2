@@ -107,7 +107,7 @@ class Case:
 
 
 def _freeze(task: Literal["arc_challenge", "ifeval"], rows: Sequence[dict], count: int,
-            expected: Sequence[tuple[int, str]]) -> tuple[Case, ...]:
+            expected: Sequence[tuple[int, str]], *, full: bool = False) -> tuple[Case, ...]:
     if len(rows) != count:
         raise CanaryRefused("The pinned benchmark row count changed.")
     keys = [_source_id(task, row) for row in rows]
@@ -116,19 +116,19 @@ def _freeze(task: Literal["arc_challenge", "ifeval"], rows: Sequence[dict], coun
     indices = sorted(sorted(range(count), key=lambda i: _rank(task, keys[i]))[:SAMPLE_SIZE])
     if [(i, keys[i]) for i in indices] != list(expected):
         raise CanaryRefused("The benchmark source IDs or frozen order do not match the diagnostic protocol.")
-    return tuple(Case(task, i, keys[i], rows[i]) for i in indices)
+    return tuple(Case(task, i, keys[i], rows[i]) for i in (range(count) if full else indices))
 
 
 def load_cases(arc_path: Path, ifeval_path: Path, *,
-               arc_reader: Callable[[bytes], list[dict]] = _arc_rows) -> tuple[Case, ...]:
+               arc_reader: Callable[[bytes], list[dict]] = _arc_rows, tasks=TASKS, full=False) -> tuple[Case, ...]:
     arc_raw, ifeval_raw = pinned_bytes(arc_path, ARC), pinned_bytes(ifeval_path, IFEVAL)
-    arc = _freeze("arc_challenge", arc_reader(arc_raw), ARC.rows, FROZEN_CASES["arc_challenge"])
-    ifeval = _freeze("ifeval", [json.loads(line) for line in ifeval_raw.splitlines()], IFEVAL.rows, FROZEN_CASES["ifeval"])
+    arc = _freeze("arc_challenge", arc_reader(arc_raw), ARC.rows, FROZEN_CASES["arc_challenge"], full=full)
+    ifeval = _freeze("ifeval", [json.loads(line) for line in ifeval_raw.splitlines()], IFEVAL.rows, FROZEN_CASES["ifeval"], full=full)
     for case in arc:
         arc_request(case)
     for case in ifeval:
         ifeval_request(case)
-    return arc + ifeval
+    return tuple(c for c in arc + ifeval if c.task in tasks)
 
 
 def arc_request(case: Case) -> tuple[str, tuple[str, ...], int]:
@@ -179,13 +179,23 @@ class Leg(_Contract):
 def protocol_facts(cases: Sequence[Case]) -> dict:
     from dataclasses import asdict
 
-    expected = [(task, position, key) for task in TASKS for position, key in FROZEN_CASES[task]]
-    if [(case.task, case.position, case.id) for case in cases] != expected:
-        raise CanaryRefused("The report does not cover the frozen diagnostic IDs in their original order.")
-
+    selected = tuple(task for task in TASKS if any(c.task == task for c in cases))
+    expected = [(t, i, k) for t in selected for i, k in FROZEN_CASES[t]]
+    actual = [(c.task, c.position, c.id) for c in cases]
+    full = actual != expected
+    if not selected or (full and [(c.task, c.position) for c in cases] != [
+        (t, i) for t in selected for i in range((ARC if t == "arc_challenge" else IFEVAL).rows)
+    ]):
+        raise CanaryRefused("The report does not cover the pinned benchmark rows in source order.")
+    if full:
+        for t in selected:
+            rows = [c for c in cases if c.task == t]
+            if any(rows[i].id != k for i, k in FROZEN_CASES[t]):
+                raise CanaryRefused("Full split does not contain the expected diagnostic IDs.")
     return {
-        "protocol": PROTOCOL,
-        "label": "Diagnostic subset",
+        "protocol": (PROTOCOL if not full and selected == TASKS else
+                     f"modelforge-public-{'full' if full else 'diagnostic'}-v2:{','.join(selected)}"),
+        "label": "Full pinned split" if full else "Diagnostic subset",
         "harness": {"version": HARNESS_VERSION, "revision": HARNESS_COMMIT},
         "tracking": "public_canary_only",
         "fewshot": 0, "chat_template": False, "batch_size": 1, "seed": 0,
@@ -228,6 +238,8 @@ def _summary(leg: Leg, cases: Sequence[Case]) -> dict:
     answer = {}
     for task in TASKS:
         rows = [(case, output) for case, output in zip(cases, leg.cases, strict=True) if case.task == task]
+        if not rows:
+            continue
         counts = {state: sum(x.state == state for _, x in rows) for state in ("scored", "failed", "not_attempted")}
         complete = bool(rows) and counts["scored"] == len(rows)
         scores = None
@@ -267,11 +279,29 @@ def paired_report(protocol: dict, cases: Sequence[Case], base: Leg, adapter: Leg
     _verify_leg(adapter, cases)
     summaries = {"base": _summary(base, cases), "adapter": _summary(adapter, cases)}
     deltas = {}
-    for task in TASKS:
+    for task in summaries["base"]:
         a, b = (summaries[key][task]["scores"] for key in ("base", "adapter"))
         deltas[task] = None if a is None or b is None else {metric: b[metric] - score for metric, score in a.items()}
+    changes = []
+    for case, first, second in zip(cases, base.cases, adapter.cases, strict=True):
+        if first.state != "scored" or second.state != "scored":
+            continue
+        if case.task == "arc_challenge":
+            _, choices, gold = arc_request(case)
+            def outcomes(e):
+                values = e.likelihoods
+                return {"acc": max(range(len(choices)), key=lambda i: values[i]) == gold,
+                        "acc_norm": max(range(len(choices)), key=lambda i: values[i]/len(choices[i])) == gold}
+        else:
+            def outcomes(e):
+                return {"prompt_strict":all(e.strict),"prompt_loose":all(e.loose),
+                        "instructions_strict":list(e.strict),"instructions_loose":list(e.loose)}
+        before, after = outcomes(first), outcomes(second)
+        if before != after:
+            changes.append({"id":case.key, "position":case.position,"base":before,"adapter":after})
     return {
-        "schema_version": 1, "label": "Diagnostic subset", "protocol": protocol, "protocol_sha256": expected,
+        "changed_cases":changes,
+        "schema_version": 1, "label": protocol["benchmark"]["label"], "protocol": protocol, "protocol_sha256": expected,
         "leaderboard_score": False, "summaries": summaries, "adapter_minus_base": deltas,
         "legs": [base.model_dump(mode="json"), adapter.model_dump(mode="json")],
     }

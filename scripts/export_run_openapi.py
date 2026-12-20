@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from modelforge.benchmark_api import router as benchmark_router
 from modelforge.compute_install_plan import install_plan_router
 from modelforge.compute_inventory import compute_router
 from modelforge.compute_workers import ssh_worker_router
@@ -23,6 +24,7 @@ PATH = Path(__file__).resolve().parents[1] / "contracts" / "runs.openapi.json"
 def build_schema() -> str:
     app = FastAPI(title="ModelForge Run API", version="1.0.0")
     app.include_router(job_router)
+    app.include_router(benchmark_router)
     app.include_router(deployment_export_router)
     app.include_router(training_router)
     app.include_router(local_recipe_router)

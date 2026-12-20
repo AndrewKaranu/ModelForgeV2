@@ -179,13 +179,18 @@ def _instances(backend, cases: Sequence[Case], instance):
     return tuple(made)
 
 
-def score_cases(cases: Sequence[Case], backend, instance, ifeval_scorer) -> tuple[CaseEvidence, ...]:
+def score_cases(cases: Sequence[Case], backend, instance, ifeval_scorer, *, checkpoint=None) -> tuple[CaseEvidence, ...]:
     # Confirm the exact backend's fit and request construction for all cases before attempting inference.
     requests = _instances(backend, cases, instance)
     result: list[CaseEvidence] = []
     failed = False
     for case, query in zip(cases, requests, strict=True):
         facts = {"key": case.key, "input_sha256": case.input_sha256}
+        if checkpoint is not None:
+            restored = checkpoint(case, None)
+            if restored is not None:
+                result.append(restored)
+                continue
         if failed:
             result.append(CaseEvidence(**facts, state="not_attempted", reason="previous_case_failed"))
             continue
@@ -212,6 +217,8 @@ def score_cases(cases: Sequence[Case], backend, instance, ifeval_scorer) -> tupl
             # Preserve coverage, then stop the leg. An OOM/invalid response is not a wrong answer.
             failed = True
             result.append(CaseEvidence(**facts, state="failed", reason="backend_failure"))
+        if checkpoint is not None and result[-1].state == "scored":
+            checkpoint(case, result[-1])
     return tuple(result)
 
 
@@ -223,7 +230,7 @@ def _implementation_hashes() -> dict[str, str]:
     return {name: sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in names}
 
 
-def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run: bool) -> dict:
+def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run: bool, journal=None) -> dict:
     with _offline(), TemporaryDirectory(prefix="modelforge-public-canary-") as directory:
         adapter = Path(directory) / "adapter"
         # Check and unpack the same archive descriptor; don't verify one path and open another.
@@ -289,7 +296,8 @@ def worker(cases: Sequence[Case], adapter_zip: Path, runtime_lock: Path, *, run:
                 backend = HFLM(pretrained=model, tokenizer=load_tokenizer(snapshot, recipe), backend="causal", batch_size=1,
                                max_length=recipe.max_seq_length_limit, trust_remote_code=False, truncation=False,
                                logits_cache=False, parallelize=False)
-                evidence = score_cases(cases, backend, Instance, score)
+                checkpoint = None if journal is None else journal.bind(protocol_sha, leg)
+                evidence = score_cases(cases, backend, Instance, score, checkpoint=checkpoint)
                 torch.cuda.synchronize()
                 legs.append(Leg(target=leg, protocol_sha256=protocol_sha, execution_sha256=execution, cases=evidence,
                                 elapsed_seconds=monotonic() - started,
