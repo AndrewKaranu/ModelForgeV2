@@ -795,3 +795,28 @@ test('Test connection: the controller allows one check at a time and refuses any
   assert.ok([404, 405].includes((await context.request.get(url('scratch-b'))).status()));
   assert.equal(await rechecks(), 1);
 });
+
+test('dashboard sharing shows read-only and full-control paths without changing network settings', async t => {
+  const { open, context, origin, errors } = await start(t);
+  const page = await open();
+  const panel = page.getByRole('region', { name: 'Access ModelForge over your tailnet' });
+  const writes = [];
+  page.on('request', request => { if (request.method() !== 'GET') writes.push(request.url()); });
+  await panel.getByText('Watch progress from a phone or laptop (private HTTPS)').click();
+  await panel.getByLabel('Controller port').fill('65536');
+  await panel.getByRole('alert').filter({ hasText: 'between 1 and 65535' }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Copy command' }).count(), 0);
+  await panel.getByLabel('Controller port').fill('8000');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const watch = panel.locator('details').first();
+  await watch.getByRole('button', { name: 'Copy command' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'modelforge share --port 8000');
+  await panel.getByText('Use the full dashboard from another computer (SSH tunnel)').click();
+  const ssh = panel.locator('details').last();
+  await ssh.getByLabel('SSH destination').fill('-v');
+  assert.equal(await ssh.getByRole('button').count(), 0);
+  await ssh.getByLabel('SSH destination').fill('owner@gpu-machine');
+  await ssh.getByRole('button').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8000 owner@gpu-machine');
+  assert.deepEqual(writes, []); assert.deepEqual(errors, []);
+});

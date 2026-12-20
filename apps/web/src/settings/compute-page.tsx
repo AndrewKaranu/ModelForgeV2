@@ -4,6 +4,7 @@ import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
 import { SshEnrollmentForm } from './ssh-enrollment-form';
 import { RuntimeApplyPanel } from './runtime-apply-panel';
+import { SharePanel } from './share-panel';
 import type { SavedWorkers, WorkerCheck } from './compute-data';
 import {
   RecheckLimited, checkingMessage, testConnectionNote, testSavedWorker, workerCheckBadge, capabilityLabel, checkBadge, evidenceLabel, formatBytes, formatDownload, formatDuration, formatVram, gpuTestBadge,
@@ -308,6 +309,7 @@ export function ComputePage({ client }: { client: Client }) {
           </section>
           <InstallPlanPanel plan={plan} error={planError} />
           <RuntimeApplyPanel />
+          <SharePanel />
           <SavedWorkersPanel client={client} />
           <section className="panel compute-checks" aria-labelledby="compute-checks">
             <h2 id="compute-checks">Training checks</h2>

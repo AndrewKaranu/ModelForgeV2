@@ -309,3 +309,13 @@ and local recipes whose pinned template emits recognized Qwen JSON blocks.
 
 See the [isolated recipe acceptance runbook](tasks/local-recipe-acceptance.md) for
 checking a cold download and evaluating a saved adapter across two reviewed locks.
+
+### Use the dashboard from another device
+
+Open **Compute & Storage → Access ModelForge over your tailnet**. For full control, use an SSH local forward over your existing trusted connection to the training host; the remote operator controls the same dashboard under a loopback browser origin. Leave ModelForge bound to loopback. This works on a private network without changing a Tailscale Serve configuration and doesn't require enrolling a worker.
+
+For a phone-friendly, read-only HTTPS view, run `modelforge share --port 8000` from a second terminal on the training host (substitute its actual controller port). This intentionally separate viewer exposes only the eight recent run IDs (shortened), type, state and recent sampled optimizer step. No log, dataset, model, credentials, admin API, or artifacts are proxied. The page refreshes every ten seconds. Serve supplies identity; only the signed-in user who owns the untagged node can view it. Other users of the tailnet aren't automatically authorized. Your normal tailnet policy remains in effect. Same-host processes are already part of the local trust boundary.
+
+The CLI checks Tailscale login, a working ModelForge runs API and an empty Serve configuration before opening a **foreground** private HTTPS Serve session on port 8443; do not edit Serve configuration concurrently. Stop it with Ctrl+C. It will not reset other shares, use Funnel, elevate, or change ACLs. If Serve requests approval for HTTPS, review it yourself; the app cannot approve it. On WSL with a Windows-only Tailscale daemon, run the helper on the Windows side with ModelForge installed and confirm the local controller is reachable there, or use the SSH path. Do not blindly proxy port 8000 with Serve: the base controller's Host/Origin protections are designed for loopback and it has no user login.
+
+References: [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), [identity headers](https://tailscale.com/docs/features/tailscale-serve).

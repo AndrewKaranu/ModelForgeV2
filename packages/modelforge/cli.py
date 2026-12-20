@@ -93,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="modelforge", description="Check and start the local ModelForge workbench or enroll an SSH worker.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker,recipe}")
+    commands = parser.add_subparsers(dest="command", required=True)
     summaries = {
         "check": "Report what is missing and how to fix it. Changes nothing.",
         "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
@@ -141,6 +141,8 @@ def _parser() -> argparse.ArgumentParser:
                                  help="Seconds allowed for the GPU smoke attempt (default: 1200).")
         command.add_argument("--data-dir", help="Private catalog root. Defaults to MODELFORGE_DATA_DIR or ~/.modelforge.")
         command.add_argument("--runtime", help="Installed runtime directory. Defaults to MODELFORGE_SFT_RUNTIME.")
+    share = commands.add_parser("share", help="Start a private, read-only progress viewer over Tailscale in the foreground.")
+    share.add_argument("--port", type=_port, default=DEFAULT_PORT, help="Local controller port (default 8000).")
     return parser
 
 
@@ -505,6 +507,9 @@ def main(
     options = _parser().parse_args(argv)
     environ = os.environ if environ is None else environ
     out = sys.stdout if stdout is None else stdout
+    if options.command == "share":
+        from .tailnet_progress import run
+        return run(options.port, out, sys.stderr if stderr is None else stderr)
     if options.command == "worker":
         err = sys.stderr if stderr is None else stderr
         if options.worker_command == "enroll":
