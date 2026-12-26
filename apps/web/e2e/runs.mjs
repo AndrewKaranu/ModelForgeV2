@@ -196,11 +196,12 @@ test('every example run shows its training state and worker separately, at every
   const { origin, open, errors } = await start(t);
   const page = await open();
   await serveExamples(page);
-  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Runs' }).click();
+  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Experiments' }).click();
+  await page.getByRole('link', { name: 'All runs', exact: true }).click();
   const items = page.getByRole('list', { name: 'Runs' }).getByRole('listitem');
   await items.first().waitFor();
   assert.equal(await items.count(), 13);
-  assert.equal(await page.getByRole('link', { name: 'Runs', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await page.getByRole('link', { name: 'All runs', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await page.getByRole('link', { name: 'Datasets', exact: true }).getAttribute('aria-current'), null);
   // The list shows worker problems, but not normal worker status.
   assert.deepEqual(await page.locator('.run-list .run-worker').allTextContents(), [
@@ -1467,7 +1468,7 @@ test('first-run guide supports keyboard use and recovery in the CPU-only workben
   const page = await open('', { width: 375, height: 800 });
   const status = page.getByRole('banner').getByRole('status');
   await status.getByText('Local controller connected', { exact: true }).waitFor();
-  await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
+  await page.getByRole('heading', { name: 'ModelForge Studio' }).waitFor();
   const requests = [];
   page.on('request', request => requests.push([request.method(), new URL(request.url()).pathname]));
   let online = true;
@@ -1481,13 +1482,13 @@ test('first-run guide supports keyboard use and recovery in the CPU-only workben
     assert.fail('Keyboard focus did not reach the expected control.');
   };
   const navigation = page.getByRole('navigation', { name: 'Workbench' });
-  const firstRun = navigation.getByRole('link', { name: 'First run', exact: true });
+  const firstRun = page.getByRole('link', { name: 'First-run checklist', exact: true });
   await tabTo(firstRun);
   await page.keyboard.press('Enter');
   const main = page.getByRole('main');
   const heading = main.getByRole('heading', { name: 'First run', exact: true });
   await until(() => isFocused(heading), 'focus on the first-run heading');
-  assert.equal(await firstRun.getAttribute('aria-current'), 'page');
+  assert.equal(await navigation.getByRole('link', { name: 'Studio', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await navigation.getByRole('link', { name: 'Datasets', exact: true }).getAttribute('aria-current'), null);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   const setup = main.locator('summary').filter({ hasText: 'Start the local controller' });
@@ -1539,8 +1540,7 @@ test('first-run guide supports keyboard use and recovery in the CPU-only workben
   await tabTo(main.getByRole('link', { name: 'Open dataset import' }));
   await page.keyboard.press('Enter');
   await main.getByRole('heading', { name: 'Import dataset', exact: true }).waitFor();
-  await tabTo(firstRun);
-  await page.keyboard.press('Enter');
+  await page.goBack();
   await until(() => isFocused(heading), 'focus after returning to the first-run guide');
   await tabTo(main.getByRole('link', { name: 'Open Start a run' }));
   await page.keyboard.press('Enter');

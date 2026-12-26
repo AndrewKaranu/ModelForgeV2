@@ -10,6 +10,7 @@ import { problemFrom, request } from '../runs/run-data';
 import { advancedSettings, chooseRecipe, newKey, withDatasets } from '../runs/start-run';
 import type { Built, StartForm } from '../runs/start-run';
 import { Labelled, TrainingControls } from '../runs/start-run-page';
+import { TokenMaskVisualizer } from '../runs/token-mask-visualizer';
 import {
   buildExperiment, emptyExperiment, emptyPick, experimentFieldFor, experimentPath, experimentSubmission, experimentsPath,
   formFrom, maxSuites, modeName, modes, sendOutcome,
@@ -335,6 +336,13 @@ export function StartExperiment({ client, runClient, revise, route }: { client: 
               {review.changed.map(item => <li key={item.name}>{item.label}: <strong>{item.value}</strong> <span className="muted">(recipe default {item.recipeDefault})</span></li>)}
             </ul>
           ) : <p className="detail-note">None. Every setting uses the recipe’s default.</p>}
+          <TokenMaskVisualizer
+            runClient={runClient}
+            datasetId={review.inputs.training.train_dataset.dataset_id}
+            versionId={review.inputs.training.train_dataset.version_id}
+            recipeId={review.inputs.training.recipe.recipe_id}
+            maxSeqLength={review.inputs.training.settings?.max_seq_length ?? recipe?.defaults.max_seq_length ?? 2048}
+          />
           <div className="form-actions">
             <button className="button button-primary" disabled={busy || pending !== null} onClick={() => void start()}>
               {busy ? 'Starting…' : revise ? 'Start revision' : 'Start experiment'}

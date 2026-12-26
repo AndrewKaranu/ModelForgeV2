@@ -321,6 +321,7 @@ test('evaluate an exact base and adapter, recover a lost submission, and compare
       tuned: { text: 'Synthetic tuned answer', finish: 'length' },
     } });
   });
+  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Models' }).click();
   await page.getByRole('link', { name: 'Compare a prompt' }).click();
   await page.getByLabel('Saved training run').selectOption(trained.run_id);
   await page.getByLabel('Prompt', { exact: true }).fill('One private example, please.');

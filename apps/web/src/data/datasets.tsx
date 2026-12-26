@@ -8,7 +8,9 @@ import {
 import type { DatasetListItem, DatasetManifest } from '../api/generated/dataset-import';
 import type { Client } from '../api/generated/dataset-import/client';
 import { errorMessage, requestError } from '../requests';
+import { AuditDrawer } from '../components/audit-drawer';
 import { describeMapping } from './column-mapping';
+import { DataDoctor } from './data-doctor';
 import { dataPath, downloadFile, formatLabels, importPath, versionPath } from './dataset-ui';
 import type { VersionPath } from './dataset-ui';
 import { PagedRows, RowCounts } from './row-preview';
@@ -125,7 +127,8 @@ export function SavedVersion({ client, path }: { client: Client; path: VersionPa
             <span className="version-tag">Version {version.version_number}</span>
           </div>
           <RowCounts counts={version.validation} saved />
-          <div className="review-layout">
+          <DataDoctor client={client} version={version} />
+          <div className="review-layout" style={{ marginTop: 17 }}>
             <section className="panel preview-panel" aria-labelledby="saved-rows-heading">
               <div className="section-heading">
                 <div><h2 id="saved-rows-heading">Saved rows</h2><p>Accepted conversations in source order</p></div>
@@ -142,9 +145,15 @@ export function SavedVersion({ client, path }: { client: Client; path: VersionPa
                 {version.sources.map(source => (
                   <div key={source.source_id}><dt>{formatLabels[source.format]}</dt><dd>{source.filename}{source.mapping && <p>{describeMapping(source.mapping)}</p>}{source.provenance && <RemoteSourceDetails source={source.provenance} />}</dd></div>
                 ))}
-                <div><dt>Version ID</dt><dd><code>{version.version_id}</code></dd></div>
                 {version.derivation && <SplitLineage derivation={version.derivation} />}
               </dl>
+              <AuditDrawer title="Audit & provenance" summary={version.version_id.slice(0, 10)}>
+                <dl>
+                  <div><dt>Dataset ID</dt><dd><code>{version.dataset_id}</code></dd></div>
+                  <div><dt>Version ID</dt><dd><code>{version.version_id}</code></dd></div>
+                  <div><dt>Schema</dt><dd>Version {version.schema_version}</dd></div>
+                </dl>
+              </AuditDrawer>
             </section>
           </div>
           {!version.derivation && <SplitPanel key={versionPath(version)} client={client} version={version} />}

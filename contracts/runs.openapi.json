@@ -203,6 +203,59 @@
         "title": "AttemptPinned",
         "type": "object"
       },
+      "AuditCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "id": {
+            "enum": [
+              "zero_leakage",
+              "protocol_integrity",
+              "preflight_and_truncation",
+              "artifact_reload",
+              "held_out_gain"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "veto",
+              "pending"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "summary"
+        ],
+        "title": "AuditCheck",
+        "type": "object"
+      },
       "BaseModelRef": {
         "additionalProperties": false,
         "description": "A model repository pinned to an immutable commit, never a branch or tag.",
@@ -1682,9 +1735,111 @@
         "title": "ExperimentApiError",
         "type": "object"
       },
+      "ExperimentAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/AuditCheck"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "improved_cases": {
+            "minimum": 0.0,
+            "title": "Improved Cases",
+            "type": "integer"
+          },
+          "net_delta_correct": {
+            "title": "Net Delta Correct",
+            "type": "integer"
+          },
+          "net_delta_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Delta Rate"
+          },
+          "overlap_cases": {
+            "minimum": 0.0,
+            "title": "Overlap Cases",
+            "type": "integer"
+          },
+          "regressed_cases": {
+            "minimum": 0.0,
+            "title": "Regressed Cases",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "total_base_correct": {
+            "minimum": 0.0,
+            "title": "Total Base Correct",
+            "type": "integer"
+          },
+          "total_paired_cases": {
+            "minimum": 0.0,
+            "title": "Total Paired Cases",
+            "type": "integer"
+          },
+          "total_tuned_correct": {
+            "minimum": 0.0,
+            "title": "Total Tuned Correct",
+            "type": "integer"
+          },
+          "verdict": {
+            "enum": [
+              "promote_adapter",
+              "retain_baseline",
+              "inconclusive",
+              "blocked",
+              "pending"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "headline",
+          "summary",
+          "total_paired_cases",
+          "total_base_correct",
+          "total_tuned_correct",
+          "net_delta_correct",
+          "net_delta_rate",
+          "improved_cases",
+          "regressed_cases",
+          "overlap_cases",
+          "checks"
+        ],
+        "title": "ExperimentAudit",
+        "type": "object"
+      },
       "ExperimentComparisons": {
         "additionalProperties": false,
         "properties": {
+          "audit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentAudit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision_id": {
             "title": "Revision Id",
             "type": "string"
@@ -1780,6 +1935,222 @@
           "next_offset"
         ],
         "title": "ExperimentPage",
+        "type": "object"
+      },
+      "ExperimentRevisionComparisonItem": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_from_previous": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RevisionSettingChange"
+            },
+            "title": "Changed From Previous",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "final_train_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Train Loss"
+          },
+          "mode": {
+            "enum": [
+              "automatic",
+              "pause_after_baseline",
+              "manual"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "net_delta_correct": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Delta Correct"
+          },
+          "net_delta_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Delta Rate"
+          },
+          "number": {
+            "exclusiveMinimum": 0.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "peak_vram_mib": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mib"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "baseline",
+                  "training",
+                  "tuned"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "awaiting_approval",
+                  "needs_attention",
+                  "cancelling",
+                  "cancelled",
+                  "compare",
+                  "export",
+                  "complete"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Phase"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "suite_count": {
+            "exclusiveMinimum": 0.0,
+            "title": "Suite Count",
+            "type": "integer"
+          },
+          "superseded": {
+            "title": "Superseded",
+            "type": "boolean"
+          },
+          "supervised_tokens": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supervised Tokens"
+          },
+          "total_base_correct": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Base Correct",
+            "type": "integer"
+          },
+          "total_paired_cases": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Paired Cases",
+            "type": "integer"
+          },
+          "total_tuned_correct": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tuned Correct",
+            "type": "integer"
+          },
+          "train_dataset_version_id": {
+            "title": "Train Dataset Version Id",
+            "type": "string"
+          },
+          "validation_dataset_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Dataset Version Id"
+          },
+          "verdict": {
+            "enum": [
+              "promote_adapter",
+              "retain_baseline",
+              "inconclusive",
+              "blocked",
+              "pending"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id",
+          "number",
+          "created_at",
+          "mode",
+          "phase",
+          "superseded",
+          "recipe_id",
+          "train_dataset_version_id",
+          "suite_count",
+          "verdict"
+        ],
+        "title": "ExperimentRevisionComparisonItem",
+        "type": "object"
+      },
+      "ExperimentRevisionsComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "current_revision_id": {
+            "title": "Current Revision Id",
+            "type": "string"
+          },
+          "experiment_id": {
+            "title": "Experiment Id",
+            "type": "string"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentRevisionComparisonItem"
+            },
+            "title": "Revisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "experiment_id",
+          "current_revision_id",
+          "revisions"
+        ],
+        "title": "ExperimentRevisionsComparison",
         "type": "object"
       },
       "ExperimentStepError": {
@@ -3677,6 +4048,88 @@
         "title": "RetryRunRequest",
         "type": "object"
       },
+      "RevisionSettingChange": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "title": "Current",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "previous": {
+            "title": "Previous",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "previous",
+          "current"
+        ],
+        "title": "RevisionSettingChange",
+        "type": "object"
+      },
+      "RowTokenMaskPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "masked_tokens": {
+            "minimum": 0.0,
+            "title": "Masked Tokens",
+            "type": "integer"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/TokenSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "supervised_ratio": {
+            "minimum": 0.0,
+            "title": "Supervised Ratio",
+            "type": "number"
+          },
+          "supervised_tokens": {
+            "minimum": 0.0,
+            "title": "Supervised Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "truncated_supervised_tokens": {
+            "minimum": 0.0,
+            "title": "Truncated Supervised Tokens",
+            "type": "integer"
+          },
+          "truncated_tokens": {
+            "minimum": 0.0,
+            "title": "Truncated Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_id",
+          "total_tokens",
+          "supervised_tokens",
+          "masked_tokens",
+          "truncated_tokens",
+          "truncated_supervised_tokens",
+          "supervised_ratio",
+          "spans"
+        ],
+        "title": "RowTokenMaskPreview",
+        "type": "object"
+      },
       "RunApiError": {
         "additionalProperties": false,
         "properties": {
@@ -5036,6 +5489,185 @@
         "title": "SuiteComparison",
         "type": "object"
       },
+      "TokenMaskPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "loss_target": {
+            "const": "assistant_only",
+            "title": "Loss Target",
+            "type": "string"
+          },
+          "max_seq_length": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Seq Length",
+            "type": "integer"
+          },
+          "recipe_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe Id"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RowTokenMaskPreview"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "sample_count": {
+            "minimum": 0.0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "supervised_ratio": {
+            "minimum": 0.0,
+            "title": "Supervised Ratio",
+            "type": "number"
+          },
+          "supervised_tokens": {
+            "minimum": 0.0,
+            "title": "Supervised Tokens",
+            "type": "integer"
+          },
+          "tokenizer_mode": {
+            "enum": [
+              "tokenizer",
+              "template_approx"
+            ],
+            "title": "Tokenizer Mode",
+            "type": "string"
+          },
+          "total_tokens": {
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "truncated_supervised_tokens": {
+            "minimum": 0.0,
+            "title": "Truncated Supervised Tokens",
+            "type": "integer"
+          },
+          "truncated_tokens": {
+            "minimum": 0.0,
+            "title": "Truncated Tokens",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokenizer_mode",
+          "loss_target",
+          "max_seq_length",
+          "sample_count",
+          "total_tokens",
+          "supervised_tokens",
+          "truncated_tokens",
+          "truncated_supervised_tokens",
+          "supervised_ratio",
+          "warnings",
+          "rows"
+        ],
+        "title": "TokenMaskPreview",
+        "type": "object"
+      },
+      "TokenMaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "limit": {
+            "default": 3,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_seq_length": {
+            "default": 2048,
+            "maximum": 131072.0,
+            "minimum": 64.0,
+            "title": "Max Seq Length",
+            "type": "integer"
+          },
+          "recipe_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe Id"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "version_id"
+        ],
+        "title": "TokenMaskRequest",
+        "type": "object"
+      },
+      "TokenSpan": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "template",
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "supervised": {
+            "title": "Supervised",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "index",
+          "text",
+          "role",
+          "supervised",
+          "truncated"
+        ],
+        "title": "TokenSpan",
+        "type": "object"
+      },
       "TrainingMetrics": {
         "additionalProperties": false,
         "properties": {
@@ -6117,7 +6749,7 @@
     },
     "/api/experiments/{revision_id}/comparisons": {
       "get": {
-        "description": "Each suite's base and tuned reports, compared only when their evaluation settings match.",
+        "description": "Each suite's base and tuned reports, compared only when their evaluation settings match, plus audit verdict.",
         "operationId": "compareExperiment",
         "parameters": [
           {
@@ -6370,6 +7002,69 @@
           }
         },
         "summary": "Revise Experiment",
+        "tags": [
+          "experiments"
+        ]
+      }
+    },
+    "/api/experiments/{revision_id}/revisions": {
+      "get": {
+        "description": "Compare all revisions of this experiment side by side.",
+        "operationId": "compareExperimentRevisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRevisionsComparison"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Compare Experiment Revisions",
         "tags": [
           "experiments"
         ]
@@ -7805,6 +8500,68 @@
           }
         },
         "summary": "Training Options",
+        "tags": [
+          "training"
+        ]
+      }
+    },
+    "/api/training/preview-tokens": {
+      "post": {
+        "description": "Preview role-tagged supervised vs. masked tokens and truncation for sample dataset rows.",
+        "operationId": "previewTokenMasks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenMaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenMaskPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview Training Tokens",
         "tags": [
           "training"
         ]

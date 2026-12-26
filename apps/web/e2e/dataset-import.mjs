@@ -10,7 +10,8 @@ const mixed = join(root, 'docs/tasks/fixtures/mf-001b-mixed-conversations.jsonl'
 const alpaca = join(root, 'docs/tasks/fixtures/mf-001b-legacy-alpaca.jsonl');
 
 async function selectFile(page, path) {
-  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Datasets' }).click();
+  await page.getByRole('link', { name: '+ Import dataset' }).click();
   await page.locator('input[type=file]').setInputFiles(path);
   await page.getByRole('button', { name: 'Validate file' }).click();
   await page.getByRole('heading', { name: 'Row preview' }).waitFor();
@@ -38,7 +39,7 @@ test('browser imports, inspects, saves, and reopens real datasets across a contr
   page.setDefaultTimeout(6500);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(origin);
+  await page.goto(`${origin}/#/data`);
   await page.getByRole('heading', { name: 'No datasets yet' }).waitFor();
   await selectFile(page, mixed);
   assert.deepEqual(await counts(page), ['5', '2', '3']);
@@ -203,7 +204,8 @@ test('keep failed inspection actionable, then map an extensionless CSV and save 
   await page.getByRole('heading', { name: 'Saved rows' }).waitFor();
   await page.reload();
   await page.getByText('CSV · ask → User prompt · response → Assistant response').waitFor();
-  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Datasets' }).click();
+  await page.getByRole('link', { name: '+ Import dataset' }).click();
   await picker.setInputFiles({ name: 'dolly.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify([{instruction: 'Summarize', context: 'Text', response: 'Summary'}])) });
   await page.getByText('Map columns · JSON array').waitFor();
@@ -279,7 +281,8 @@ test('Hugging Face: explicit sample selection, mapping, save, restart, and pinne
   await page.getByText(/instruction → User prompt.*response → Assistant response/).waitFor();
 
   // Original files use the same review, but no synthetic sample/config provenance.
-  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await page.getByRole('navigation', { name: 'Workbench' }).getByRole('link', { name: 'Datasets' }).click();
+  await page.getByRole('link', { name: '+ Import dataset' }).click();
   await stop(worker);
   worker = await controller(python, data, port, origin, options);
   await findDataset();

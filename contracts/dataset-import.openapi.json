@@ -76,6 +76,39 @@
         "title": "AssistantMessage",
         "type": "object"
       },
+      "AssistantTokenStats": {
+        "additionalProperties": false,
+        "properties": {
+          "empty_assistant_rows": {
+            "minimum": 0.0,
+            "title": "Empty Assistant Rows",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "minimum": 0.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "p50_tokens": {
+            "minimum": 0.0,
+            "title": "P50 Tokens",
+            "type": "integer"
+          },
+          "p90_tokens": {
+            "minimum": 0.0,
+            "title": "P90 Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "p50_tokens",
+          "p90_tokens",
+          "max_tokens",
+          "empty_assistant_rows"
+        ],
+        "title": "AssistantTokenStats",
+        "type": "object"
+      },
       "Body_inspectDatasetFile": {
         "properties": {
           "file": {
@@ -422,6 +455,83 @@
         "title": "DatasetManifest",
         "type": "object"
       },
+      "DatasetProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "assistant_token_stats": {
+            "$ref": "#/components/schemas/AssistantTokenStats"
+          },
+          "duplicates": {
+            "$ref": "#/components/schemas/ProfileDuplicateSummary"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileKindCount"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "label_distribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelDistribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "not_scoreable_rows": {
+            "minimum": 0.0,
+            "title": "Not Scoreable Rows",
+            "type": "integer"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "scoreable_rows": {
+            "minimum": 0.0,
+            "title": "Scoreable Rows",
+            "type": "integer"
+          },
+          "shared_turns": {
+            "$ref": "#/components/schemas/ProfileSharedTurnSummary"
+          },
+          "token_stats": {
+            "$ref": "#/components/schemas/TokenLengthStats"
+          },
+          "total_rows": {
+            "minimum": 0.0,
+            "title": "Total Rows",
+            "type": "integer"
+          },
+          "turn_stats": {
+            "$ref": "#/components/schemas/TurnStats"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "parent",
+          "total_rows",
+          "scoreable_rows",
+          "not_scoreable_rows",
+          "kinds",
+          "duplicates",
+          "shared_turns",
+          "turn_stats",
+          "token_stats",
+          "assistant_token_stats",
+          "warnings"
+        ],
+        "title": "DatasetProfile",
+        "type": "object"
+      },
       "DatasetShard": {
         "additionalProperties": false,
         "properties": {
@@ -575,6 +685,45 @@
           "rows"
         ],
         "title": "DuplicateSummary",
+        "type": "object"
+      },
+      "HistogramBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "min_tokens": {
+            "minimum": 0.0,
+            "title": "Min Tokens",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "min_tokens",
+          "max_tokens",
+          "rows"
+        ],
+        "title": "HistogramBucket",
         "type": "object"
       },
       "HuggingFaceDataset": {
@@ -1002,6 +1151,72 @@
         "title": "KaggleSourceRequest",
         "type": "object"
       },
+      "LabelCount": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "share": {
+            "minimum": 0.0,
+            "title": "Share",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "rows",
+          "share"
+        ],
+        "title": "LabelCount",
+        "type": "object"
+      },
+      "LabelDistribution": {
+        "additionalProperties": false,
+        "properties": {
+          "distinct_labels": {
+            "minimum": 0.0,
+            "title": "Distinct Labels",
+            "type": "integer"
+          },
+          "evaluated_rows": {
+            "minimum": 0.0,
+            "title": "Evaluated Rows",
+            "type": "integer"
+          },
+          "imbalanced": {
+            "title": "Imbalanced",
+            "type": "boolean"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/LabelCount"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "majority_share": {
+            "minimum": 0.0,
+            "title": "Majority Share",
+            "type": "number"
+          }
+        },
+        "required": [
+          "evaluated_rows",
+          "distinct_labels",
+          "majority_share",
+          "imbalanced",
+          "labels"
+        ],
+        "title": "LabelDistribution",
+        "type": "object"
+      },
       "PreparedRemoteSource": {
         "additionalProperties": false,
         "properties": {
@@ -1033,6 +1248,124 @@
           "expires_at"
         ],
         "title": "PreparedRemoteSource",
+        "type": "object"
+      },
+      "ProfileDuplicateSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "rows"
+        ],
+        "title": "ProfileDuplicateSummary",
+        "type": "object"
+      },
+      "ProfileKindCount": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "json",
+                  "tool_call",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "not_scoreable",
+                "type": "string"
+              }
+            ],
+            "title": "Kind"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "rows"
+        ],
+        "title": "ProfileKindCount",
+        "type": "object"
+      },
+      "ProfileSharedTurnSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "rows"
+        ],
+        "title": "ProfileSharedTurnSummary",
+        "type": "object"
+      },
+      "ProfileWarning": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "truncation_risk",
+              "class_imbalance",
+              "duplicate_rows",
+              "shared_turns",
+              "small_dataset",
+              "non_scoreable_rows",
+              "empty_assistant_replies"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail"
+        ],
+        "title": "ProfileWarning",
         "type": "object"
       },
       "PublishImportRequest": {
@@ -1740,6 +2073,105 @@
         "title": "TextMessage",
         "type": "object"
       },
+      "TokenLengthStats": {
+        "additionalProperties": false,
+        "properties": {
+          "context_limit": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Limit"
+          },
+          "estimated_truncated_tokens": {
+            "minimum": 0.0,
+            "title": "Estimated Truncated Tokens",
+            "type": "integer"
+          },
+          "estimation_method": {
+            "enum": [
+              "tokenizer",
+              "char_estimate"
+            ],
+            "title": "Estimation Method",
+            "type": "string"
+          },
+          "histogram": {
+            "items": {
+              "$ref": "#/components/schemas/HistogramBucket"
+            },
+            "title": "Histogram",
+            "type": "array"
+          },
+          "max_tokens": {
+            "minimum": 0.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "mean_tokens": {
+            "minimum": 0.0,
+            "title": "Mean Tokens",
+            "type": "number"
+          },
+          "min_tokens": {
+            "minimum": 0.0,
+            "title": "Min Tokens",
+            "type": "integer"
+          },
+          "p50_tokens": {
+            "minimum": 0.0,
+            "title": "P50 Tokens",
+            "type": "integer"
+          },
+          "p90_tokens": {
+            "minimum": 0.0,
+            "title": "P90 Tokens",
+            "type": "integer"
+          },
+          "p95_tokens": {
+            "minimum": 0.0,
+            "title": "P95 Tokens",
+            "type": "integer"
+          },
+          "p99_tokens": {
+            "minimum": 0.0,
+            "title": "P99 Tokens",
+            "type": "integer"
+          },
+          "rows_over_limit": {
+            "minimum": 0.0,
+            "title": "Rows Over Limit",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "estimation_method",
+          "min_tokens",
+          "p50_tokens",
+          "p90_tokens",
+          "p95_tokens",
+          "p99_tokens",
+          "max_tokens",
+          "mean_tokens",
+          "total_tokens",
+          "context_limit",
+          "rows_over_limit",
+          "estimated_truncated_tokens",
+          "histogram"
+        ],
+        "title": "TokenLengthStats",
+        "type": "object"
+      },
       "ToolCall": {
         "additionalProperties": false,
         "properties": {
@@ -1823,6 +2255,51 @@
           "content"
         ],
         "title": "ToolResult",
+        "type": "object"
+      },
+      "TurnStats": {
+        "additionalProperties": false,
+        "properties": {
+          "max_turns": {
+            "minimum": 0.0,
+            "title": "Max Turns",
+            "type": "integer"
+          },
+          "median_turns": {
+            "minimum": 0.0,
+            "title": "Median Turns",
+            "type": "integer"
+          },
+          "min_turns": {
+            "minimum": 0.0,
+            "title": "Min Turns",
+            "type": "integer"
+          },
+          "multi_turn_rows": {
+            "minimum": 0.0,
+            "title": "Multi Turn Rows",
+            "type": "integer"
+          },
+          "system_prompt_rows": {
+            "minimum": 0.0,
+            "title": "System Prompt Rows",
+            "type": "integer"
+          },
+          "tool_rows": {
+            "minimum": 0.0,
+            "title": "Tool Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "min_turns",
+          "median_turns",
+          "max_turns",
+          "multi_turn_rows",
+          "system_prompt_rows",
+          "tool_rows"
+        ],
+        "title": "TurnStats",
         "type": "object"
       },
       "ValidateRemoteSource": {
@@ -2980,6 +3457,97 @@
           }
         },
         "summary": "Dataset Version",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/datasets/{dataset_id}/versions/{version_id}/profile": {
+      "get": {
+        "description": "Compute a deterministic Data Doctor profile for a saved dataset version.",
+        "operationId": "getDatasetVersionProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "context_limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 131072,
+                  "minimum": 128,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 2048,
+              "title": "Context Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetProfile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Dataset Version Profile",
         "tags": [
           "datasets"
         ]

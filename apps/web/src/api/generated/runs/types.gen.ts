@@ -131,6 +131,32 @@ export type AttemptPinned = {
 };
 
 /**
+ * AuditCheck
+ */
+export type AuditCheck = {
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Id
+     */
+    id: 'zero_leakage' | 'protocol_integrity' | 'preflight_and_truncation' | 'artifact_reload' | 'held_out_gain';
+    /**
+     * Status
+     */
+    status: 'pass' | 'warn' | 'veto' | 'pending';
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * BaseModelRef
  *
  * A model repository pinned to an immutable commit, never a branch or tag.
@@ -909,9 +935,64 @@ export type ExperimentApiError = {
 };
 
 /**
+ * ExperimentAudit
+ */
+export type ExperimentAudit = {
+    /**
+     * Checks
+     */
+    checks: Array<AuditCheck>;
+    /**
+     * Headline
+     */
+    headline: string;
+    /**
+     * Improved Cases
+     */
+    improved_cases: number;
+    /**
+     * Net Delta Correct
+     */
+    net_delta_correct: number;
+    /**
+     * Net Delta Rate
+     */
+    net_delta_rate: number | null;
+    /**
+     * Overlap Cases
+     */
+    overlap_cases: number;
+    /**
+     * Regressed Cases
+     */
+    regressed_cases: number;
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Total Base Correct
+     */
+    total_base_correct: number;
+    /**
+     * Total Paired Cases
+     */
+    total_paired_cases: number;
+    /**
+     * Total Tuned Correct
+     */
+    total_tuned_correct: number;
+    /**
+     * Verdict
+     */
+    verdict: 'promote_adapter' | 'retain_baseline' | 'inconclusive' | 'blocked' | 'pending';
+};
+
+/**
  * ExperimentComparisons
  */
 export type ExperimentComparisons = {
+    audit?: ExperimentAudit | null;
     /**
      * Revision Id
      */
@@ -963,6 +1044,110 @@ export type ExperimentPage = {
      * Next Offset
      */
     next_offset: number | null;
+};
+
+/**
+ * ExperimentRevisionComparisonItem
+ */
+export type ExperimentRevisionComparisonItem = {
+    /**
+     * Changed From Previous
+     */
+    changed_from_previous?: Array<RevisionSettingChange>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Final Train Loss
+     */
+    final_train_loss?: number | null;
+    /**
+     * Mode
+     */
+    mode: 'automatic' | 'pause_after_baseline' | 'manual';
+    /**
+     * Net Delta Correct
+     */
+    net_delta_correct?: number | null;
+    /**
+     * Net Delta Rate
+     */
+    net_delta_rate?: number | null;
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Peak Vram Mib
+     */
+    peak_vram_mib?: number | null;
+    /**
+     * Phase
+     */
+    phase: 'baseline' | 'training' | 'tuned' | 'awaiting_approval' | 'needs_attention' | 'cancelling' | 'cancelled' | 'compare' | 'export' | 'complete';
+    /**
+     * Recipe Id
+     */
+    recipe_id: string;
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+    /**
+     * Suite Count
+     */
+    suite_count: number;
+    /**
+     * Superseded
+     */
+    superseded: boolean;
+    /**
+     * Supervised Tokens
+     */
+    supervised_tokens?: number | null;
+    /**
+     * Total Base Correct
+     */
+    total_base_correct?: number;
+    /**
+     * Total Paired Cases
+     */
+    total_paired_cases?: number;
+    /**
+     * Total Tuned Correct
+     */
+    total_tuned_correct?: number;
+    /**
+     * Train Dataset Version Id
+     */
+    train_dataset_version_id: string;
+    /**
+     * Validation Dataset Version Id
+     */
+    validation_dataset_version_id?: string | null;
+    /**
+     * Verdict
+     */
+    verdict: 'promote_adapter' | 'retain_baseline' | 'inconclusive' | 'blocked' | 'pending';
+};
+
+/**
+ * ExperimentRevisionsComparison
+ */
+export type ExperimentRevisionsComparison = {
+    /**
+     * Current Revision Id
+     */
+    current_revision_id: string;
+    /**
+     * Experiment Id
+     */
+    experiment_id: string;
+    /**
+     * Revisions
+     */
+    revisions: Array<ExperimentRevisionComparisonItem>;
 };
 
 /**
@@ -1995,6 +2180,62 @@ export type RetryRunRequest = {
 };
 
 /**
+ * RevisionSettingChange
+ */
+export type RevisionSettingChange = {
+    /**
+     * Current
+     */
+    current: string;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Previous
+     */
+    previous: string;
+};
+
+/**
+ * RowTokenMaskPreview
+ */
+export type RowTokenMaskPreview = {
+    /**
+     * Masked Tokens
+     */
+    masked_tokens: number;
+    /**
+     * Row Id
+     */
+    row_id: string;
+    /**
+     * Spans
+     */
+    spans: Array<TokenSpan>;
+    /**
+     * Supervised Ratio
+     */
+    supervised_ratio: number;
+    /**
+     * Supervised Tokens
+     */
+    supervised_tokens: number;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+    /**
+     * Truncated Supervised Tokens
+     */
+    truncated_supervised_tokens: number;
+    /**
+     * Truncated Tokens
+     */
+    truncated_tokens: number;
+};
+
+/**
  * RunApiError
  */
 export type RunApiError = {
@@ -2668,6 +2909,112 @@ export type SuiteComparison = {
      * Tuned Run Id
      */
     tuned_run_id: string | null;
+};
+
+/**
+ * TokenMaskPreview
+ */
+export type TokenMaskPreview = {
+    /**
+     * Loss Target
+     */
+    loss_target: 'assistant_only';
+    /**
+     * Max Seq Length
+     */
+    max_seq_length: number;
+    /**
+     * Recipe Id
+     */
+    recipe_id?: string | null;
+    /**
+     * Rows
+     */
+    rows: Array<RowTokenMaskPreview>;
+    /**
+     * Sample Count
+     */
+    sample_count: number;
+    /**
+     * Supervised Ratio
+     */
+    supervised_ratio: number;
+    /**
+     * Supervised Tokens
+     */
+    supervised_tokens: number;
+    /**
+     * Tokenizer Mode
+     */
+    tokenizer_mode: 'tokenizer' | 'template_approx';
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+    /**
+     * Truncated Supervised Tokens
+     */
+    truncated_supervised_tokens: number;
+    /**
+     * Truncated Tokens
+     */
+    truncated_tokens: number;
+    /**
+     * Warnings
+     */
+    warnings: Array<string>;
+};
+
+/**
+ * TokenMaskRequest
+ */
+export type TokenMaskRequest = {
+    /**
+     * Dataset Id
+     */
+    dataset_id: string;
+    /**
+     * Limit
+     */
+    limit?: number;
+    /**
+     * Max Seq Length
+     */
+    max_seq_length?: number;
+    /**
+     * Recipe Id
+     */
+    recipe_id?: string | null;
+    /**
+     * Version Id
+     */
+    version_id: string;
+};
+
+/**
+ * TokenSpan
+ */
+export type TokenSpan = {
+    /**
+     * Index
+     */
+    index: number;
+    /**
+     * Role
+     */
+    role: 'template' | 'system' | 'user' | 'assistant' | 'tool';
+    /**
+     * Supervised
+     */
+    supervised: boolean;
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
 };
 
 /**
@@ -3450,6 +3797,44 @@ export type ReviseExperimentResponses = {
 };
 
 export type ReviseExperimentResponse = ReviseExperimentResponses[keyof ReviseExperimentResponses];
+
+export type CompareExperimentRevisionsData = {
+    body?: never;
+    path: {
+        /**
+         * Revision Id
+         */
+        revision_id: string;
+    };
+    query?: never;
+    url: '/api/experiments/{revision_id}/revisions';
+};
+
+export type CompareExperimentRevisionsErrors = {
+    /**
+     * Not Found
+     */
+    404: ExperimentApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ExperimentApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ExperimentApiError;
+};
+
+export type CompareExperimentRevisionsError = CompareExperimentRevisionsErrors[keyof CompareExperimentRevisionsErrors];
+
+export type CompareExperimentRevisionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExperimentRevisionsComparison;
+};
+
+export type CompareExperimentRevisionsResponse = CompareExperimentRevisionsResponses[keyof CompareExperimentRevisionsResponses];
 
 export type AddLocalRecipeData = {
     body: AddLocalRecipe;
@@ -4245,3 +4630,36 @@ export type GetTrainingOptionsResponses = {
 };
 
 export type GetTrainingOptionsResponse = GetTrainingOptionsResponses[keyof GetTrainingOptionsResponses];
+
+export type PreviewTokenMasksData = {
+    body: TokenMaskRequest;
+    path?: never;
+    query?: never;
+    url: '/api/training/preview-tokens';
+};
+
+export type PreviewTokenMasksErrors = {
+    /**
+     * Not Found
+     */
+    404: RunApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: RunApiError;
+    /**
+     * Service Unavailable
+     */
+    503: RunApiError;
+};
+
+export type PreviewTokenMasksError = PreviewTokenMasksErrors[keyof PreviewTokenMasksErrors];
+
+export type PreviewTokenMasksResponses = {
+    /**
+     * Successful Response
+     */
+    200: TokenMaskPreview;
+};
+
+export type PreviewTokenMasksResponse = PreviewTokenMasksResponses[keyof PreviewTokenMasksResponses];

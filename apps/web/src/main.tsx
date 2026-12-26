@@ -14,6 +14,7 @@ import { ExperimentPage } from './experiments/experiment-page';
 import { ExperimentNotFound, Experiments } from './experiments/experiments';
 import { StartExperiment } from './experiments/start-experiment';
 import { StartEvaluation } from './evaluation/start-evaluation';
+import { ModelsPage, modelsPath } from './models/models-page';
 import { FirstRun, firstRunPath } from './onboarding/first-run';
 import { ComputePage } from './settings/compute-page';
 import { computePath, parseSettingsRoute } from './settings/compute-data';
@@ -21,11 +22,13 @@ import { RunPage } from './runs/run-page';
 import { parseRunRoute, runsPath, startPath } from './runs/run-ui';
 import { StartRun } from './runs/start-run-page';
 import { RunNotFound, Runs } from './runs/runs';
+import { StudioHome, studioPath } from './studio/studio-home';
 import './styles.css';
 import './runs/runs.css';
 import './evaluation/evaluation.css';
 import './experiments/experiments.css';
 import './settings/settings.css';
+import './styles/studio.css';
 
 const statusMessages = {
   checking: 'Checking local controller…',
@@ -38,14 +41,16 @@ const runClient = createRunClient({ baseUrl: window.location.origin, cache: 'no-
 
 function App() {
   const [status, setStatus] = useState<keyof typeof statusMessages>('checking');
-  const [route, setRoute] = useState(window.location.hash || dataPath);
+  const [route, setRoute] = useState(window.location.hash || studioPath);
 
   useEffect(() => {
-    const navigate = () => setRoute(window.location.hash || dataPath);
+    const navigate = () => setRoute(window.location.hash || studioPath);
     window.addEventListener('hashchange', navigate);
     return () => window.removeEventListener('hashchange', navigate);
   }, []);
 
+  const studio = route === studioPath || route === '#/';
+  const models = route === modelsPath;
   const playground = route === playgroundPath || route.startsWith(`${playgroundPath}?`);
   const runRoute = parseRunRoute(route);
   const evaluationRoute = parseEvaluationRoute(route);
@@ -88,35 +93,31 @@ function App() {
   const version = parseVersionPath(route);
   const importing = route === importPath;
   const firstRun = route === firstRunPath;
+  const inDatasets = importing || Boolean(version) || route === dataPath || route === `${dataPath}/`;
+  const inExperiments = Boolean(experimentRoute) || Boolean(runRoute);
+  const inModels = models || playground || Boolean(evaluationRoute);
   return (
     <div className="workbench">
       <header className="topbar">
-        <a className="brand" href={dataPath}><span className="brand-mark" aria-hidden="true">M</span>ModelForge</a>
+        <a className="brand" href={studioPath}><span className="brand-mark" aria-hidden="true">M</span>ModelForge</a>
         <span className="topbar-separator" aria-hidden="true" />
-        <span className="topbar-section">Workbench</span>
+        <span className="topbar-section">Studio</span>
         <span role="status" className={`controller controller-${status}`}><i aria-hidden="true" />{statusMessages[status]}</span>
       </header>
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="Workbench">
-            <a href={firstRunPath} aria-current={firstRun ? 'page' : undefined}>First run</a>
-            <p className="nav-group">Data</p>
-            <a href={dataPath} aria-current={!firstRun && !importing && !runRoute && !evaluationRoute && !experimentRoute && !settingsRoute && !playground ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
-            <a href={importPath} aria-current={importing ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Import dataset</a>
-            <p className="nav-group">Models</p>
-            <a href={runsPath} aria-current={runRoute && runRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Runs</a>
-            <a href={startPath} aria-current={runRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start a run</a>
-            <a href={evaluatePath} aria-current={evaluationRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an evaluation</a>
-            <a href={playgroundPath} aria-current={playground ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Compare a prompt</a>
-            <p className="nav-group">Experiments</p>
-            <a href={experimentsPath} aria-current={experimentRoute && experimentRoute.page !== 'start' ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Experiments</a>
-            <a href={newExperimentPath} aria-current={experimentRoute?.page === 'start' ? 'page' : undefined}><span className="nav-add" aria-hidden="true">+</span>Start an experiment</a>
-            <p className="nav-group">Settings</p>
-            <a href={computePath} aria-current={settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Compute &amp; Storage</a>
+            <a href={studioPath} aria-current={studio || firstRun ? 'page' : undefined}>Studio</a>
+            <a href={experimentsPath} aria-current={inExperiments ? 'page' : undefined}><span className="nav-runs" aria-hidden="true" />Experiments</a>
+            <a href={dataPath} aria-current={inDatasets ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Datasets</a>
+            <a href={modelsPath} aria-current={inModels ? 'page' : undefined}><span className="nav-add" aria-hidden="true">◆</span>Models</a>
+            <a href={computePath} aria-current={settingsRoute ? 'page' : undefined}><span className="nav-datasets" aria-hidden="true" />Compute &amp; Agents</a>
           </nav>
         </aside>
         <main id="main-content" className="workspace-content">
-          {firstRun ? <FirstRun controller={status} />
+          {studio ? <StudioHome client={client} runClient={runClient} controller={status} />
+            : models ? <ModelsPage client={runClient} />
+            : firstRun ? <FirstRun controller={status} />
             : runRoute?.page === 'run' ? <RunPage key={runRoute.runId} client={runClient} datasetClient={client} runId={runRoute.runId} tab={runRoute.tab} />
             : runRoute?.page === 'list' ? <Runs client={runClient} />
             : runRoute?.page === 'start' ? <StartRun client={client} runClient={runClient} />

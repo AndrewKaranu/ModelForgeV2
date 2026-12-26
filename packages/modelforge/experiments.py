@@ -27,6 +27,7 @@ from .artifact_store import ArtifactIntegrityError
 from .dataset_contracts import ConversationRow
 from .dataset_store import DatasetStore
 from .eval_scoring import compare_reports
+from .experiment_audit import audit_experiment
 from .evaluation_contracts import (
     EvalAdapterTarget,
     EvalBaseTarget,
@@ -36,7 +37,16 @@ from .evaluation_contracts import (
     IncomparableEval,
     ResolvedEvalConfig,
 )
-from .experiment_contracts import ExperimentInputs, ProtocolDifference, SavedDefinition, SuiteComparison
+from .experiment_contracts import (
+    ExperimentAudit,
+    ExperimentInputs,
+    ExperimentRevisionComparisonItem,
+    ExperimentRevisionsComparison,
+    ProtocolDifference,
+    RevisionSettingChange,
+    SavedDefinition,
+    SuiteComparison,
+)
 from .experiment_planner import (
     _IN_FLIGHT_RUN_STATES,
     ApproveStage,
@@ -57,6 +67,7 @@ from .training_contracts import (
     MAX_LISTED_ISSUES,
     ConfigIssue,
     DatasetVersionRef,
+    ModelArtifactManifest,
     ResolvedSftConfig,
     RunState,
     SftConfigError,
@@ -461,6 +472,101 @@ class ExperimentService:
             return result("incomparable", compared.reasons)
         return result("comparable", comparison=compared)
 
+    def audit(self, revision_id: str, suites: tuple[SuiteComparison, ...] | None = None) -> ExperimentAudit:
+        """Compute deterministic audit scorecard & promotion verdict for a revision."""
+        snapshot = self.snapshot(revision_id)
+        compared = suites if suites is not None else self.compare(revision_id)
+        training_step = next((step for step in snapshot.steps if step.stage == "training"), None)
+        preflight = None
+        reload_verified: bool | None = None
+        if training_step is not None and training_step.run_id is not None:
+            try:
+                run = self.ledger.get(training_step.run_id)
+                try:
+                    preflight = self.ledger.preflight(run.run_id, run.attempt_id)
+                except (JobError, ArtifactIntegrityError, OSError, ValidationError):
+                    preflight = None
+                if run.state == "succeeded":
+                    try:
+                        artifact = self.ledger.artifact(run.run_id)
+                        reload_verified = isinstance(artifact, ModelArtifactManifest) and bool(artifact.verification.passed)
+                    except (JobError, ArtifactIntegrityError, OSError, ValidationError):
+                        reload_verified = False
+                elif run.state in ("failed", "cancelled"):
+                    reload_verified = False
+            except (JobError, ArtifactIntegrityError, OSError, ValidationError):
+                pass
+        return audit_experiment(
+            phase=snapshot.plan.phase,
+            training_state=training_step.state if training_step is not None else None,
+            suites=compared,
+            preflight=preflight,
+            reload_verified=reload_verified,
+        )
+
+    def compare_revisions(self, revision_id: str) -> ExperimentRevisionsComparison:
+        """Compare every revision belonging to the same experiment in ascending revision order."""
+        current = self.snapshot(revision_id)
+        experiment_id = current.revision.experiment_id
+        with self.ledger.reading() as db:
+            rows = db.execute(
+                "SELECT revision_id FROM experiment_revisions WHERE experiment_id = ? ORDER BY number ASC",
+                (experiment_id,),
+            ).fetchall()
+        revision_ids = [row["revision_id"] for row in rows]
+        items: list[ExperimentRevisionComparisonItem] = []
+        previous_inputs: ExperimentInputs | None = None
+        for rev_id in revision_ids:
+            snap = self.snapshot(rev_id)
+            suites = self.compare(rev_id)
+            audit = self.audit(rev_id, suites=suites)
+            changes = _revision_changes(previous_inputs, snap.revision.inputs) if previous_inputs is not None else ()
+            previous_inputs = snap.revision.inputs
+            final_loss: float | None = None
+            peak_vram: int | None = None
+            sup_tokens: int | None = None
+            training_step = next((step for step in snap.steps if step.stage == "training"), None)
+            if training_step is not None and training_step.run_id is not None and training_step.state == "succeeded":
+                try:
+                    artifact = self.ledger.artifact(training_step.run_id)
+                    if isinstance(artifact, ModelArtifactManifest):
+                        final_loss = float(artifact.metrics.final_train_loss)
+                        peak_vram = artifact.metrics.peak_vram_mib
+                        sup_tokens = artifact.metrics.supervised_tokens
+                except (JobError, ArtifactIntegrityError, OSError, ValidationError):
+                    pass
+            items.append(ExperimentRevisionComparisonItem(
+                revision_id=snap.revision.revision_id,
+                number=snap.revision.number,
+                created_at=snap.revision.created_at,
+                mode=snap.revision.mode,
+                phase=snap.plan.phase,
+                superseded=snap.revision.superseded,
+                recipe_id=snap.revision.inputs.training.recipe.recipe_id,
+                train_dataset_version_id=snap.revision.inputs.training.train_dataset.version_id,
+                validation_dataset_version_id=(
+                    snap.revision.inputs.training.validation_dataset.version_id
+                    if snap.revision.inputs.training.validation_dataset is not None
+                    else None
+                ),
+                suite_count=len(snap.revision.inputs.suites),
+                changed_from_previous=changes,
+                verdict=audit.verdict,
+                total_paired_cases=audit.total_paired_cases,
+                total_base_correct=audit.total_base_correct,
+                total_tuned_correct=audit.total_tuned_correct,
+                net_delta_correct=audit.net_delta_correct if audit.total_paired_cases > 0 else None,
+                net_delta_rate=audit.net_delta_rate,
+                final_train_loss=final_loss,
+                peak_vram_mib=peak_vram,
+                supervised_tokens=sup_tokens,
+            ))
+        return ExperimentRevisionsComparison(
+            experiment_id=experiment_id,
+            current_revision_id=revision_id,
+            revisions=tuple(items),
+        )
+
     # ==================== Dispatch ====================
 
     def advance(self, revision_id: str) -> ExperimentSnapshot:
@@ -722,6 +828,48 @@ def _difference_reason(difference: ProtocolDifference, quantization: str) -> str
     if difference.setting == "quantization":
         return f"The baseline used {difference.base} quantization and the adapter {difference.tuned}."
     return f"The evaluation setting {difference.setting} differs between the baseline and the adapter."
+
+
+def _revision_changes(before: ExperimentInputs, after: ExperimentInputs) -> tuple[RevisionSettingChange, ...]:
+    """Summarize concrete input/hyperparameter differences between consecutive experiment revisions."""
+    changes: list[RevisionSettingChange] = []
+    if before.mode != after.mode:
+        changes.append(RevisionSettingChange(field="mode", previous=before.mode, current=after.mode))
+    if before.max_new_tokens != after.max_new_tokens:
+        changes.append(RevisionSettingChange(
+            field="max_new_tokens", previous=str(before.max_new_tokens), current=str(after.max_new_tokens),
+        ))
+    b_train, a_train = before.training, after.training
+    if b_train.recipe != a_train.recipe:
+        changes.append(RevisionSettingChange(
+            field="recipe",
+            previous=f"{b_train.recipe.recipe_id} v{b_train.recipe.recipe_version}",
+            current=f"{a_train.recipe.recipe_id} v{a_train.recipe.recipe_version}",
+        ))
+    if b_train.train_dataset.version_id != a_train.train_dataset.version_id:
+        changes.append(RevisionSettingChange(
+            field="train_dataset",
+            previous=b_train.train_dataset.version_id[:8],
+            current=a_train.train_dataset.version_id[:8],
+        ))
+    b_val = b_train.validation_dataset.version_id[:8] if b_train.validation_dataset else "none"
+    a_val = a_train.validation_dataset.version_id[:8] if a_train.validation_dataset else "none"
+    if b_val != a_val:
+        changes.append(RevisionSettingChange(field="validation_dataset", previous=b_val, current=a_val))
+    b_suites = ", ".join(s.version_id[:8] for s in before.suites)
+    a_suites = ", ".join(s.version_id[:8] for s in after.suites)
+    if b_suites != a_suites:
+        changes.append(RevisionSettingChange(field="suites", previous=b_suites, current=a_suites))
+    b_settings = b_train.settings.model_dump(mode="json")
+    a_settings = a_train.settings.model_dump(mode="json")
+    for key in sorted(set(b_settings) | set(a_settings)):
+        if b_settings.get(key) != a_settings.get(key):
+            changes.append(RevisionSettingChange(
+                field=key,
+                previous=_shown(b_settings.get(key)) if b_settings.get(key) is not None else "default",
+                current=_shown(a_settings.get(key)) if a_settings.get(key) is not None else "default",
+            ))
+    return tuple(changes)
 
 
 # ==================== Controller loop ====================

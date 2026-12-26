@@ -118,7 +118,7 @@ test('Settings shows what can be done next, and rechecking follows a changed mac
   const { open, host, folder, errors } = await start(t);
   const page = await open('#/data');
   // The sidebar leads to the page.
-  await page.getByRole('link', { name: 'Compute & Storage' }).click();
+  await page.getByRole('link', { name: 'Compute & Agents' }).click();
   await page.getByRole('heading', { name: 'Compute & Storage' }).waitFor();
   assert.equal(await page.locator('[data-testid=training]').getAttribute('data-state'), 'runtime_missing');
   assert.match(await page.locator('[data-testid=cpu]').innerText(), /Available/);
@@ -668,7 +668,7 @@ test('Saved SSH workers: a failed request shows an error with Retry, without hid
   await page.route('**/api/compute/ssh-workers', route => (fail
     ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'inventory_unavailable', message: 'The saved workers couldn’t be read. Try again.' }) })
     : route.continue()));
-  await page.getByRole('link', { name: 'Compute & Storage' }).click();
+  await page.getByRole('link', { name: 'Compute & Agents' }).click();
   const error = page.locator('[data-testid=saved-workers-error]');
   await error.waitFor();
   assert.match(await error.innerText(), /saved workers couldn’t be read/);

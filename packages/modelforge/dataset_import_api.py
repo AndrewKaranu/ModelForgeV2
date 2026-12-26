@@ -26,6 +26,7 @@ from .dataset_contracts import (
     SplitSeed,
     ValidationSummary,
 )
+from .dataset_profiler import DatasetProfile
 from .evaluation_contracts import CaseKind
 from .training_contracts import DatasetVersionRef
 
@@ -367,6 +368,10 @@ class DatasetImportService(Protocol):
         self, dataset_id: str, version_id: str,
     ) -> AsyncIterable[bytes] | Iterable[bytes]: ...
 
+    async def profile_version(
+        self, dataset_id: str, version_id: str, context_limit: int | None = 2048,
+    ) -> DatasetProfile: ...
+
     async def preview_split(self, dataset_id: str, version_id: str, settings: SplitSettings) -> SplitPreview: ...
 
     async def publish_split(
@@ -569,6 +574,20 @@ async def dataset_version_rows(
 )
 async def dataset_version_rejections(dataset_id: str, version_id: str, service: Service) -> StreamingResponse:
     return _report_response(await service.dataset_version_rejections(dataset_id, version_id))
+
+
+@dataset_import_router.get(
+    "/{dataset_id}/versions/{version_id}/profile", responses=_errors(404, 422, 503),
+    operation_id="getDatasetVersionProfile",
+)
+async def dataset_version_profile(
+    dataset_id: str,
+    version_id: str,
+    service: Service,
+    context_limit: Annotated[int | None, Query(ge=128, le=131072)] = 2048,
+) -> DatasetProfile:
+    """Compute a deterministic Data Doctor profile for a saved dataset version."""
+    return await service.profile_version(dataset_id, version_id, context_limit)
 
 
 @dataset_import_router.post(

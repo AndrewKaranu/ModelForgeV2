@@ -4,12 +4,15 @@ import type { ReactNode } from 'react';
 import type { DatasetListItem } from '../api/generated/dataset-import';
 import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
 import {
-  approveExperimentStage, cancelExperiment, compareExperiment, getExperiment, getRun, listExperiments, listRunAttempts,
+  approveExperimentStage, cancelExperiment, compareExperiment, compareExperimentRevisions, getExperiment, getRun, listExperiments, listRunAttempts,
   listRunCheckpoints, listRunEvents, retryExperimentRun,
 } from '../api/generated/runs';
-import type { DatasetVersionRef, ExperimentView, SuiteComparison } from '../api/generated/runs';
+import type { DatasetVersionRef, ExperimentAudit, ExperimentRevisionsComparison, ExperimentView, SuiteComparison } from '../api/generated/runs';
 import type { Client as RunClient } from '../api/generated/runs/client';
+import { AuditDrawer } from '../components/audit-drawer';
 import { comparePath, datasetsForEvaluation } from '../evaluation/evaluation-data';
+import { AuditScorecard } from './audit-scorecard';
+import { RevisionMatrix } from './revision-matrix';
 import { startPolling, wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { AdapterDownload } from '../runs/adapter-download';
@@ -26,7 +29,7 @@ import type { RetryPlan, Stage } from './experiment-data';
 
 type Snapshot = { view: ExperimentView | null; loadedAt: number | null; problem: Problem | null; missing: boolean };
 /** The comparisons load after the experiment, on their own. A failure here never hides a newer experiment view. */
-type Compared = { suites: SuiteComparison[] | null; problem: Problem | null };
+type Compared = { suites: SuiteComparison[] | null; audit: ExperimentAudit | null; problem: Problem | null };
 type Action = { busy: string | null; message: { tone: 'error' | 'notice'; text: string } | null };
 /** The retry that's open: loading the run's details, or ready to confirm exactly what was loaded. */
 type Retry = { runId: string; plan: RetryPlan | null };
@@ -42,7 +45,8 @@ const pageSize = 100;
 
 export function ExperimentPage({ client, runClient, revisionId }: { client: DatasetClient; runClient: RunClient; revisionId: string }) {
   const [snapshot, setSnapshot] = useState<Snapshot>({ view: null, loadedAt: null, problem: null, missing: false });
-  const [compared, setCompared] = useState<Compared>({ suites: null, problem: null });
+  const [compared, setCompared] = useState<Compared>({ suites: null, audit: null, problem: null });
+  const [revisions, setRevisions] = useState<ExperimentRevisionsComparison | null>(null);
   const [names, setNames] = useState<DatasetListItem[]>([]);
   const [latest, setLatest] = useState<string | null>(null);
   const [action, setAction] = useState<Action>({ busy: null, message: null });
@@ -82,20 +86,27 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
         setSnapshot(previous => ({ ...previous, problem: problemFrom(error, 'This experiment could not be loaded.'), missing }));
         return;
       }
-      // Reports exist only after an adapter evaluation succeeds, so there's nothing to compare before that.
-      if (view.steps.some(step => step.stage === 'tuned' && step.state === 'succeeded')) {
-        try {
-          const answer = await request(signal, 'The comparisons could not be loaded.',
-            signal => compareExperiment({ client: runClient, signal, path: { revision_id: revisionId } }));
-          if (answer.revision_id !== revisionId || !Array.isArray(answer.suites)) {
-            throw new RequestFailed({ offline: false, message: 'The comparisons could not be loaded.' });
-          }
-          if (current()) setCompared({ suites: answer.suites, problem: null });
-        } catch (error) {
-          if (current()) setCompared(previous => ({ ...previous, problem: problemFrom(error, 'The comparisons could not be loaded.') }));
+      const hasTunedSuccess = view.steps.some(step => step.stage === 'tuned' && step.state === 'succeeded');
+      try {
+        const answer = await request(signal, 'The comparisons could not be loaded.',
+          signal => compareExperiment({ client: runClient, signal, path: { revision_id: revisionId } }));
+        if (answer.revision_id !== revisionId || !Array.isArray(answer.suites)) {
+          throw new RequestFailed({ offline: false, message: 'The comparisons could not be loaded.' });
         }
-      } else if (current()) {
-        setCompared(previous => (previous.suites === null && previous.problem === null ? previous : { suites: null, problem: null }));
+        if (current()) setCompared({ suites: hasTunedSuccess ? answer.suites : null, audit: answer.audit ?? null, problem: null });
+      } catch (error) {
+        if (current() && hasTunedSuccess) {
+          setCompared(previous => ({ ...previous, problem: problemFrom(error, 'The comparisons could not be loaded.') }));
+        }
+      }
+      if (view.number > 1 || view.superseded) {
+        try {
+          const matrix = await request(signal, 'Experiment revisions could not be loaded.',
+            signal => compareExperimentRevisions({ client: runClient, signal, path: { revision_id: revisionId } }));
+          if (current()) setRevisions(matrix);
+        } catch {
+          // Non-fatal: the main experiment view stays available.
+        }
       }
       // An open retry confirmation is about one attempt and event. Check the run itself, not just the experiment.
       const open = retryRef.current;
@@ -299,6 +310,7 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
         <Badge {...phase} />
       </div>
       <div role="status">{problem && <OutdatedNotice problem={problem} loadedAt={loadedAt} />}</div>
+      {compared.audit && <AuditScorecard audit={compared.audit} />}
 
       <section className="panel detail-panel experiment-next" aria-labelledby="next-heading">
         <h2 id="next-heading">Next step</h2>
@@ -394,14 +406,20 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
         ) : comparisons.map(suite => <SuiteResult key={suiteKey(suite.suite)} suite={suite} name={datasetName(suite.suite)} />)}
       </section>
 
+      {revisions && <RevisionMatrix comparison={revisions} />}
+
       <section className="panel detail-panel" aria-labelledby="adapter-heading">
         <h2 id="adapter-heading">Adapter</h2>
         {download ? (
           <>
+            {compared.audit?.verdict === 'retain_baseline' && (
+              <p className="notice" role="note">
+                <strong>Baseline Retention Rule:</strong> This adapter did not beat the untuned base model on held-out
+                suites. Export only for diagnostics or revise the experiment first.
+              </p>
+            )}
             <p className="detail-note">
-              This downloads the trained adapter, exactly as the training run’s Model tab does. The ZIP includes dataset references,
-              settings, metrics, and verification hashes, but no dataset rows or generated text. ModelForge doesn’t yet save an
-              experiment-level export, receipt, or report, so keep this page’s comparison with it if you need one.
+              Downloads the verified adapter ZIP (settings, dataset references, metrics, and checksums; no raw rows).
             </p>
             <div className="pending-actions">
               <AdapterDownload client={runClient} runId={download} />
@@ -417,18 +435,17 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
         )}
       </section>
 
-      <details className="panel detail-panel">
-        <summary>Inputs</summary>
+      <AuditDrawer title="Audit & provenance" summary={`Revision ${view.number} · ${view.revision_id.slice(0, 10)}`}>
         <dl className="facts">
           <div><dt>Recipe</dt><dd><code>{view.inputs.training.recipe.recipe_id}</code>, version {view.inputs.training.recipe.recipe_version}</dd></div>
           <div><dt>Training data</dt><dd>{datasetName(view.inputs.training.train_dataset)} <code>{view.inputs.training.train_dataset.version_id}</code></dd></div>
           <div><dt>Validation data</dt><dd>{view.inputs.training.validation_dataset
             ? <>{datasetName(view.inputs.training.validation_dataset)} <code>{view.inputs.training.validation_dataset.version_id}</code></> : 'None'}</dd></div>
-          <div><dt>Base model quantization</dt><dd>{view.baseline_quantization}. Compute precision isn’t pinned, so check each comparison.</dd></div>
+          <div><dt>Base model quantization</dt><dd>{view.baseline_quantization}. Compute precision is verified in each comparison.</dd></div>
           <div><dt>Reply limit</dt><dd>{view.inputs.max_new_tokens ?? 256} tokens</dd></div>
           <div><dt>Revision ID</dt><dd><code>{view.revision_id}</code></dd></div>
         </dl>
-      </details>
+      </AuditDrawer>
     </>
   );
 }
