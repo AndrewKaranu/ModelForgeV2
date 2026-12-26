@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationRow } from '../api/generated/dataset-import';
 import type { Client as DatasetClient } from '../api/generated/dataset-import/client';
+import { listBlindVotes, saveBlindVote as persistBlindVote } from '../api/generated/runs';
 import type { EvalCaseResult, EvalReport } from '../api/generated/runs';
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { Conversation } from '../data/row-preview';
@@ -43,18 +44,38 @@ export function BlindReview({ client, runClient, base, tuned }: {
       {error ? <p className="panel inline-error" role="alert">{error}
         {' '}<button className="text-button" onClick={() => { setError(''); setRetry(current => current + 1); }}>Retry review</button>
       </p> : !reports ? <p role="status">Loading the saved evaluations…</p>
-        : <ReviewCases client={client} reports={reports} />}
+        : <ReviewCases client={client} runClient={runClient} reports={reports} />}
     </>
   );
 }
 
-function ReviewCases({ client, reports }: { client: DatasetClient; reports: Reports }) {
+function ReviewCases({ client, runClient, reports }: { client: DatasetClient; runClient: RunClient; reports: Reports }) {
   const input = useSuiteRows(client, reports.base);
   const [index, setIndex] = useState(0);
   const [votes, setVotes] = useState(() => new Map(reports.pairs.flatMap(pair => {
     const saved = readBlindVote(voteKey(reports.base, reports.tuned, pair));
     return saved ? [[pair.id, saved] as const] : [];
   })));
+  useEffect(() => {
+    const controller = new AbortController();
+    void listBlindVotes({
+      client: runClient,
+      signal: controller.signal,
+      query: { base_run_id: reports.base.run_id, tuned_run_id: reports.tuned.run_id },
+    }).then(res => {
+      if (controller.signal.aborted || !res.data?.votes?.length) return;
+      setVotes(current => {
+        const next = new Map(current);
+        for (const item of res.data!.votes) {
+          if (!next.has(item.row_id)) {
+            next.set(item.row_id, { choice: item.choice, aIsBase: item.a_is_base });
+          }
+        }
+        return next;
+      });
+    }, () => {});
+    return () => controller.abort();
+  }, [runClient, reports.base.run_id, reports.tuned.run_id]);
   useEffect(() => {
     const keys = new Map(reports.pairs.map(pair => [voteKey(reports.base, reports.tuned, pair), pair.id]));
     function sync(event: StorageEvent) {
@@ -79,6 +100,17 @@ function ReviewCases({ client, reports }: { client: DatasetClient; reports: Repo
   async function record(id: string, key: string, choice: BlindVote) {
     const result = await submitBlindVote(key, choice);
     setVotes(current => new Map(current).set(id, result.vote));
+    void persistBlindVote({
+      client: runClient,
+      body: {
+        base_run_id: reports.base.run_id,
+        tuned_run_id: reports.tuned.run_id,
+        protocol_sha256: reports.base.protocol_sha256,
+        row_id: id,
+        a_is_base: result.vote.aIsBase,
+        choice: result.vote.choice,
+      },
+    }).catch(() => {});
     return result;
   }
   function move(next: number) {

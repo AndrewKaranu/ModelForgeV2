@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CompareExperimentRevisionsData, CompareExperimentRevisionsErrors, CompareExperimentRevisionsResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, PreviewTokenMasksData, PreviewTokenMasksErrors, PreviewTokenMasksResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
+import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CompareExperimentRevisionsData, CompareExperimentRevisionsErrors, CompareExperimentRevisionsResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetApoRunData, GetApoRunErrors, GetApoRunResponses, GetCanaryStatusData, GetCanaryStatusResponses, GetComparisonMetricsData, GetComparisonMetricsErrors, GetComparisonMetricsResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ImportCanaryReportData, ImportCanaryReportErrors, ImportCanaryReportResponses, ListApoRunsData, ListApoRunsErrors, ListApoRunsResponses, ListBlindVotesData, ListBlindVotesErrors, ListBlindVotesResponses, ListCanaryRecordsData, ListCanaryRecordsErrors, ListCanaryRecordsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRubricJudgmentsData, ListRubricJudgmentsErrors, ListRubricJudgmentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, PreviewTokenMasksData, PreviewTokenMasksErrors, PreviewTokenMasksResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, RunApoOptimizationData, RunApoOptimizationErrors, RunApoOptimizationResponses, RunRubricJudgeData, RunRubricJudgeErrors, RunRubricJudgeResponses, SaveBlindVoteData, SaveBlindVoteErrors, SaveBlindVoteResponses, SetExperimentCanaryPreferenceData, SetExperimentCanaryPreferenceErrors, SetExperimentCanaryPreferenceResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,62 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * List Apo Runs
+ */
+export const listApoRuns = <ThrowOnError extends boolean = false>(options?: Options<ListApoRunsData, ThrowOnError>): RequestResult<ListApoRunsResponses, ListApoRunsErrors, ThrowOnError> => (options?.client ?? client).get<ListApoRunsResponses, ListApoRunsErrors, ThrowOnError>({ url: '/api/apo', ...options });
+
+/**
+ * Create Apo Run
+ */
+export const runApoOptimization = <ThrowOnError extends boolean = false>(options: Options<RunApoOptimizationData, ThrowOnError>): RequestResult<RunApoOptimizationResponses, RunApoOptimizationErrors, ThrowOnError> => (options.client ?? client).post<RunApoOptimizationResponses, RunApoOptimizationErrors, ThrowOnError>({
+    url: '/api/apo',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Apo Run
+ */
+export const getApoRun = <ThrowOnError extends boolean = false>(options: Options<GetApoRunData, ThrowOnError>): RequestResult<GetApoRunResponses, GetApoRunErrors, ThrowOnError> => (options.client ?? client).get<GetApoRunResponses, GetApoRunErrors, ThrowOnError>({ url: '/api/apo/{apo_id}', ...options });
+
+/**
+ * Import Canary Report
+ */
+export const importCanaryReport = <ThrowOnError extends boolean = false>(options: Options<ImportCanaryReportData, ThrowOnError>): RequestResult<ImportCanaryReportResponses, ImportCanaryReportErrors, ThrowOnError> => (options.client ?? client).post<ImportCanaryReportResponses, ImportCanaryReportErrors, ThrowOnError>({
+    url: '/api/canaries/import',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Set Canary Preference
+ */
+export const setExperimentCanaryPreference = <ThrowOnError extends boolean = false>(options: Options<SetExperimentCanaryPreferenceData, ThrowOnError>): RequestResult<SetExperimentCanaryPreferenceResponses, SetExperimentCanaryPreferenceErrors, ThrowOnError> => (options.client ?? client).post<SetExperimentCanaryPreferenceResponses, SetExperimentCanaryPreferenceErrors, ThrowOnError>({
+    url: '/api/canaries/preferences',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Canary Records
+ */
+export const listCanaryRecords = <ThrowOnError extends boolean = false>(options?: Options<ListCanaryRecordsData, ThrowOnError>): RequestResult<ListCanaryRecordsResponses, ListCanaryRecordsErrors, ThrowOnError> => (options?.client ?? client).get<ListCanaryRecordsResponses, ListCanaryRecordsErrors, ThrowOnError>({ url: '/api/canaries/records', ...options });
+
+/**
+ * Get Canary Status
+ */
+export const getCanaryStatus = <ThrowOnError extends boolean = false>(options?: Options<GetCanaryStatusData, ThrowOnError>): RequestResult<GetCanaryStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetCanaryStatusResponses, unknown, ThrowOnError>({ url: '/api/canaries/status', ...options });
 
 /**
  * Test Compute Gpu
@@ -93,11 +149,50 @@ export const enrollSshWorker = <ThrowOnError extends boolean = false>(options: O
 export const recheckSshWorker = <ThrowOnError extends boolean = false>(options: Options<RecheckSshWorkerData, ThrowOnError>): RequestResult<RecheckSshWorkerResponses, RecheckSshWorkerErrors, ThrowOnError> => (options.client ?? client).post<RecheckSshWorkerResponses, RecheckSshWorkerErrors, ThrowOnError>({ url: '/api/compute/ssh-workers/{worker_id}/recheck', ...options });
 
 /**
+ * List Blind Votes
+ */
+export const listBlindVotes = <ThrowOnError extends boolean = false>(options: Options<ListBlindVotesData, ThrowOnError>): RequestResult<ListBlindVotesResponses, ListBlindVotesErrors, ThrowOnError> => (options.client ?? client).get<ListBlindVotesResponses, ListBlindVotesErrors, ThrowOnError>({ url: '/api/evaluations/blind-votes', ...options });
+
+/**
+ * Save Blind Vote
+ */
+export const saveBlindVote = <ThrowOnError extends boolean = false>(options: Options<SaveBlindVoteData, ThrowOnError>): RequestResult<SaveBlindVoteResponses, SaveBlindVoteErrors, ThrowOnError> => (options.client ?? client).post<SaveBlindVoteResponses, SaveBlindVoteErrors, ThrowOnError>({
+    url: '/api/evaluations/blind-votes',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Compare Evaluations
  *
  * Compare the reports published by two completed evaluations.
  */
 export const compareEvaluations = <ThrowOnError extends boolean = false>(options: Options<CompareEvaluationsData, ThrowOnError>): RequestResult<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError> => (options.client ?? client).get<CompareEvaluationsResponses, CompareEvaluationsErrors, ThrowOnError>({ url: '/api/evaluations/compare', ...options });
+
+/**
+ * Get Comparison Metrics
+ */
+export const getComparisonMetrics = <ThrowOnError extends boolean = false>(options: Options<GetComparisonMetricsData, ThrowOnError>): RequestResult<GetComparisonMetricsResponses, GetComparisonMetricsErrors, ThrowOnError> => (options.client ?? client).get<GetComparisonMetricsResponses, GetComparisonMetricsErrors, ThrowOnError>({ url: '/api/evaluations/compare/{base_run_id}/{tuned_run_id}/metrics', ...options });
+
+/**
+ * Create Rubric Judgment
+ */
+export const runRubricJudge = <ThrowOnError extends boolean = false>(options: Options<RunRubricJudgeData, ThrowOnError>): RequestResult<RunRubricJudgeResponses, RunRubricJudgeErrors, ThrowOnError> => (options.client ?? client).post<RunRubricJudgeResponses, RunRubricJudgeErrors, ThrowOnError>({
+    url: '/api/evaluations/judge',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Rubric Judgments
+ */
+export const listRubricJudgments = <ThrowOnError extends boolean = false>(options: Options<ListRubricJudgmentsData, ThrowOnError>): RequestResult<ListRubricJudgmentsResponses, ListRubricJudgmentsErrors, ThrowOnError> => (options.client ?? client).get<ListRubricJudgmentsResponses, ListRubricJudgmentsErrors, ThrowOnError>({ url: '/api/evaluations/judge/{base_run_id}/{tuned_run_id}', ...options });
 
 /**
  * List Experiments

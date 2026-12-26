@@ -4,9 +4,11 @@ import type { Client as DatasetClient } from '../api/generated/dataset-import/cl
 import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../api/generated/runs';
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { runPath, runsPath } from '../runs/run-ui';
+import { AdvancedMetricsPanel } from './advanced-metrics-panel';
 import { blindReviewPath, comparison, kindNames, loadReport } from './evaluation-data';
 import { CaseDiff } from './case-diff';
 import { CaseInput, CaseInputStatus, CaseOutput, useSuiteRows } from './results';
+import { RubricJudgePanel } from './rubric-judge-panel';
 
 type ComparisonProps = { client: DatasetClient; runClient: RunClient; base: string; tuned: string };
 
@@ -55,6 +57,8 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
             </>
           )}
       </section>
+      {answer?.comparable && <AdvancedMetricsPanel runClient={runClient} baseRunId={base} tunedRunId={tuned} />}
+      {answer?.comparable && <RubricJudgePanel runClient={runClient} baseRunId={base} tunedRunId={tuned} />}
       {answer?.comparable && <CaseChanges client={client} runClient={runClient} base={base} tuned={tuned} changes={answer.rows} />}
     </>
   );

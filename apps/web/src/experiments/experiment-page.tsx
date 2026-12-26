@@ -11,7 +11,9 @@ import type { DatasetVersionRef, ExperimentAudit, ExperimentRevisionsComparison,
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { AuditDrawer } from '../components/audit-drawer';
 import { comparePath, datasetsForEvaluation } from '../evaluation/evaluation-data';
+import { ApoPanel } from './apo-panel';
 import { AuditScorecard } from './audit-scorecard';
+import { CanaryPanel } from './canary-panel';
 import { RevisionMatrix } from './revision-matrix';
 import { startPolling, wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
@@ -407,6 +409,8 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
       </section>
 
       {revisions && <RevisionMatrix comparison={revisions} />}
+      <ApoPanel runClient={runClient} view={view} />
+      <CanaryPanel runClient={runClient} revisionId={view.revision_id} adapterRunId={trainingRun} />
 
       <section className="panel detail-panel" aria-labelledby="adapter-heading">
         <h2 id="adapter-heading">Adapter</h2>

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
+from .blind_review_store import EvalIntelligenceStore
 from .compute_install_plan import install_plan_router
 from .compute_inventory import ComputeInventoryService, compute_router
 from .compute_workers import ssh_worker_router
@@ -23,6 +24,7 @@ from .dataset_import_api import DatasetImportService, dataset_import_router
 from .dataset_store import DatasetStore
 from .deployment_export_api import deployment_export_router
 from .deployment_exports import DeploymentExports, ExportConfig
+from .eval_intelligence_api import eval_intelligence_router
 from .experiment_api import experiment_router
 from .experiments import ExperimentRunner, ExperimentService
 from .job_api import evaluation_router, job_router, training_router
@@ -62,7 +64,7 @@ def create_app(
     lifespan: Lifespan[FastAPI] | None = None, compute: ComputeInventoryService | None = None,
     ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
     local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
-    runtime_apply: RuntimeApplyService | None = None,
+    runtime_apply: RuntimeApplyService | None = None, eval_intelligence: EvalIntelligenceStore | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -110,6 +112,9 @@ def create_app(
             app.state.experiments = experiments
             app.state.experiment_runner = experiment_runner
             app.include_router(experiment_router)
+        if eval_intelligence is not None:
+            app.state.eval_intelligence = eval_intelligence
+            app.include_router(eval_intelligence_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -232,5 +237,6 @@ def build_local_app(
                       experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
                       prompt_playground=prompt_playground, runtime_apply=runtime_apply,
+                      eval_intelligence=EvalIntelligenceStore(data_dir),
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

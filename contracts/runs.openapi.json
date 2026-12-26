@@ -46,6 +46,291 @@
         "title": "AddedLocalRecipe",
         "type": "object"
       },
+      "ApoListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ApoRunReport"
+            },
+            "title": "Runs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "title": "ApoListResponse",
+        "type": "object"
+      },
+      "ApoRoundResult": {
+        "additionalProperties": false,
+        "properties": {
+          "prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Prompt Sha256",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          },
+          "round_number": {
+            "minimum": 0.0,
+            "title": "Round Number",
+            "type": "integer"
+          },
+          "system_prompt": {
+            "title": "System Prompt",
+            "type": "string"
+          },
+          "val_accuracy": {
+            "minimum": 0.0,
+            "title": "Val Accuracy",
+            "type": "number"
+          },
+          "val_correct": {
+            "minimum": 0.0,
+            "title": "Val Correct",
+            "type": "integer"
+          },
+          "val_total": {
+            "minimum": 0.0,
+            "title": "Val Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "round_number",
+          "system_prompt",
+          "prompt_sha256",
+          "val_correct",
+          "val_total",
+          "val_accuracy",
+          "rationale"
+        ],
+        "title": "ApoRoundResult",
+        "type": "object"
+      },
+      "ApoRunReport": {
+        "additionalProperties": false,
+        "properties": {
+          "apo_id": {
+            "title": "Apo Id",
+            "type": "string"
+          },
+          "backend": {
+            "enum": [
+              "local_simulator",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "best_prompt_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Best Prompt Sha256",
+            "type": "string"
+          },
+          "best_round": {
+            "minimum": 0.0,
+            "title": "Best Round",
+            "type": "integer"
+          },
+          "best_system_prompt": {
+            "title": "Best System Prompt",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "recommendation": {
+            "enum": [
+              "use_apo_prompt",
+              "use_fine_tuned_adapter",
+              "retain_untuned_base"
+            ],
+            "title": "Recommendation",
+            "type": "string"
+          },
+          "recommendation_summary": {
+            "title": "Recommendation Summary",
+            "type": "string"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/ApoRoundResult"
+            },
+            "title": "Rounds",
+            "type": "array"
+          },
+          "target_model": {
+            "title": "Target Model",
+            "type": "string"
+          },
+          "test_apo_correct": {
+            "minimum": 0.0,
+            "title": "Test Apo Correct",
+            "type": "integer"
+          },
+          "test_base_correct": {
+            "minimum": 0.0,
+            "title": "Test Base Correct",
+            "type": "integer"
+          },
+          "test_delta_correct": {
+            "title": "Test Delta Correct",
+            "type": "integer"
+          },
+          "test_delta_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Delta Rate"
+          },
+          "test_suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "test_total": {
+            "minimum": 0.0,
+            "title": "Test Total",
+            "type": "integer"
+          },
+          "tuned_adapter_correct": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuned Adapter Correct"
+          },
+          "validation_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          }
+        },
+        "required": [
+          "apo_id",
+          "created_at",
+          "backend",
+          "target_model",
+          "validation_dataset",
+          "test_suite",
+          "best_round",
+          "best_system_prompt",
+          "best_prompt_sha256",
+          "rounds",
+          "test_total",
+          "test_base_correct",
+          "test_apo_correct",
+          "test_delta_correct",
+          "test_delta_rate",
+          "recommendation",
+          "recommendation_summary"
+        ],
+        "title": "ApoRunReport",
+        "type": "object"
+      },
+      "ApoRunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base Url"
+          },
+          "backend": {
+            "default": "local_simulator",
+            "enum": [
+              "local_simulator",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "confirm_external_send": {
+            "default": false,
+            "title": "Confirm External Send",
+            "type": "boolean"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "initial_system_prompt": {
+            "default": "You are a precise, concise assistant. Follow the user's requested output format strictly.",
+            "title": "Initial System Prompt",
+            "type": "string"
+          },
+          "max_rounds": {
+            "default": 3,
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Max Rounds",
+            "type": "integer"
+          },
+          "max_val_examples": {
+            "default": 20,
+            "maximum": 50.0,
+            "minimum": 2.0,
+            "title": "Max Val Examples",
+            "type": "integer"
+          },
+          "target_model": {
+            "default": "local-prompt-eval-sim",
+            "title": "Target Model",
+            "type": "string"
+          },
+          "test_suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "validation_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          }
+        },
+        "required": [
+          "validation_dataset",
+          "test_suite"
+        ],
+        "title": "ApoRunRequest",
+        "type": "object"
+      },
       "ApproveExperimentStage": {
         "additionalProperties": false,
         "properties": {
@@ -277,6 +562,401 @@
         "title": "BaseModelRef",
         "type": "object"
       },
+      "BlindVoteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "a_is_base": {
+            "title": "A Is Base",
+            "type": "boolean"
+          },
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "choice": {
+            "enum": [
+              "a",
+              "b",
+              "tie",
+              "neither"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "protocol_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Protocol Sha256",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_run_id",
+          "tuned_run_id",
+          "protocol_sha256",
+          "row_id",
+          "a_is_base",
+          "choice"
+        ],
+        "title": "BlindVoteRequest",
+        "type": "object"
+      },
+      "BlindVoteTally": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "minimum": 0.0,
+            "title": "Base",
+            "type": "integer"
+          },
+          "neither": {
+            "minimum": 0.0,
+            "title": "Neither",
+            "type": "integer"
+          },
+          "tie": {
+            "minimum": 0.0,
+            "title": "Tie",
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "tuned": {
+            "minimum": 0.0,
+            "title": "Tuned",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "base",
+          "tuned",
+          "tie",
+          "neither"
+        ],
+        "title": "BlindVoteTally",
+        "type": "object"
+      },
+      "BlindVotesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "tally": {
+            "$ref": "#/components/schemas/BlindVoteTally"
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          },
+          "votes": {
+            "items": {
+              "$ref": "#/components/schemas/SavedBlindVote"
+            },
+            "title": "Votes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_run_id",
+          "tuned_run_id",
+          "votes",
+          "tally"
+        ],
+        "title": "BlindVotesResponse",
+        "type": "object"
+      },
+      "CanaryDiagnosticRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter Run Id"
+          },
+          "any_regression": {
+            "title": "Any Regression",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "diagnostic_notice": {
+            "title": "Diagnostic Notice",
+            "type": "string"
+          },
+          "protocol": {
+            "title": "Protocol",
+            "type": "string"
+          },
+          "record_id": {
+            "title": "Record Id",
+            "type": "string"
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Id"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/CanaryTaskRegression"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "record_id",
+          "created_at",
+          "protocol",
+          "diagnostic_notice",
+          "any_regression",
+          "tasks"
+        ],
+        "title": "CanaryDiagnosticRecord",
+        "type": "object"
+      },
+      "CanaryImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter Run Id"
+          },
+          "report": {
+            "additionalProperties": true,
+            "title": "Report",
+            "type": "object"
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Id"
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "title": "CanaryImportRequest",
+        "type": "object"
+      },
+      "CanaryListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "preference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Enabled"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/CanaryDiagnosticRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "title": "CanaryListResponse",
+        "type": "object"
+      },
+      "CanaryPreferenceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id",
+          "enabled"
+        ],
+        "title": "CanaryPreferenceRequest",
+        "type": "object"
+      },
+      "CanaryPreferenceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id",
+          "enabled"
+        ],
+        "title": "CanaryPreferenceResponse",
+        "type": "object"
+      },
+      "CanaryStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "arc_configured": {
+            "title": "Arc Configured",
+            "type": "boolean"
+          },
+          "cli_command": {
+            "title": "Cli Command",
+            "type": "string"
+          },
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "harness_commit": {
+            "title": "Harness Commit",
+            "type": "string"
+          },
+          "harness_version": {
+            "title": "Harness Version",
+            "type": "string"
+          },
+          "ifeval_configured": {
+            "title": "Ifeval Configured",
+            "type": "boolean"
+          },
+          "notice": {
+            "title": "Notice",
+            "type": "string"
+          },
+          "protocol": {
+            "title": "Protocol",
+            "type": "string"
+          },
+          "python_configured": {
+            "title": "Python Configured",
+            "type": "boolean"
+          },
+          "sample_size": {
+            "minimum": 0.0,
+            "title": "Sample Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "protocol",
+          "sample_size",
+          "harness_version",
+          "harness_commit",
+          "configured",
+          "python_configured",
+          "arc_configured",
+          "ifeval_configured",
+          "cli_command",
+          "notice"
+        ],
+        "title": "CanaryStatus",
+        "type": "object"
+      },
+      "CanaryTaskRegression": {
+        "additionalProperties": false,
+        "properties": {
+          "base_score": {
+            "minimum": 0.0,
+            "title": "Base Score",
+            "type": "number"
+          },
+          "delta": {
+            "title": "Delta",
+            "type": "number"
+          },
+          "metric_name": {
+            "title": "Metric Name",
+            "type": "string"
+          },
+          "regressed": {
+            "title": "Regressed",
+            "type": "boolean"
+          },
+          "sample_size": {
+            "minimum": 0.0,
+            "title": "Sample Size",
+            "type": "integer"
+          },
+          "task": {
+            "enum": [
+              "arc_challenge",
+              "ifeval"
+            ],
+            "title": "Task",
+            "type": "string"
+          },
+          "tuned_score": {
+            "minimum": 0.0,
+            "title": "Tuned Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "task",
+          "metric_name",
+          "sample_size",
+          "base_score",
+          "tuned_score",
+          "delta",
+          "regressed"
+        ],
+        "title": "CanaryTaskRegression",
+        "type": "object"
+      },
       "CancelRunRequest": {
         "additionalProperties": false,
         "description": "Cancel the current attempt.\n\nNewer events are allowed if cancelling would still do the same thing: stop a queued\nattempt, stop active work, or give up an interrupted run. If the run has already ended,\nnothing changes.",
@@ -360,6 +1040,101 @@
         "title": "CheckpointSaved",
         "type": "object"
       },
+      "ClassMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "f1": {
+            "minimum": 0.0,
+            "title": "F1",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "precision": {
+            "minimum": 0.0,
+            "title": "Precision",
+            "type": "number"
+          },
+          "recall": {
+            "minimum": 0.0,
+            "title": "Recall",
+            "type": "number"
+          },
+          "support": {
+            "minimum": 0.0,
+            "title": "Support",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "precision",
+          "recall",
+          "f1",
+          "support"
+        ],
+        "title": "ClassMetric",
+        "type": "object"
+      },
+      "ClassificationMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy": {
+            "minimum": 0.0,
+            "title": "Accuracy",
+            "type": "number"
+          },
+          "confusion_matrix": {
+            "$ref": "#/components/schemas/ConfusionMatrix"
+          },
+          "evaluated_cases": {
+            "minimum": 0.0,
+            "title": "Evaluated Cases",
+            "type": "integer"
+          },
+          "macro_f1": {
+            "minimum": 0.0,
+            "title": "Macro F1",
+            "type": "number"
+          },
+          "micro_f1": {
+            "minimum": 0.0,
+            "title": "Micro F1",
+            "type": "number"
+          },
+          "per_class": {
+            "items": {
+              "$ref": "#/components/schemas/ClassMetric"
+            },
+            "title": "Per Class",
+            "type": "array"
+          },
+          "unmatched_predictions": {
+            "minimum": 0.0,
+            "title": "Unmatched Predictions",
+            "type": "integer"
+          },
+          "weighted_f1": {
+            "minimum": 0.0,
+            "title": "Weighted F1",
+            "type": "number"
+          }
+        },
+        "required": [
+          "evaluated_cases",
+          "accuracy",
+          "macro_f1",
+          "weighted_f1",
+          "micro_f1",
+          "unmatched_predictions",
+          "per_class",
+          "confusion_matrix"
+        ],
+        "title": "ClassificationMetrics",
+        "type": "object"
+      },
       "ComparableEval": {
         "additionalProperties": false,
         "properties": {
@@ -402,6 +1177,97 @@
           "rows"
         ],
         "title": "ComparableEval",
+        "type": "object"
+      },
+      "ComparisonAdvancedMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "base_classification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassificationMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "base_structured": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StructuredFieldMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "classification_applicable": {
+            "title": "Classification Applicable",
+            "type": "boolean"
+          },
+          "macro_f1_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macro F1 Delta"
+          },
+          "overall_field_accuracy_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Field Accuracy Delta"
+          },
+          "structured_applicable": {
+            "title": "Structured Applicable",
+            "type": "boolean"
+          },
+          "tuned_classification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassificationMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          },
+          "tuned_structured": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StructuredFieldMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "base_run_id",
+          "tuned_run_id",
+          "classification_applicable",
+          "structured_applicable"
+        ],
+        "title": "ComparisonAdvancedMetrics",
         "type": "object"
       },
       "ComputeApiError": {
@@ -597,6 +1463,43 @@
           "message"
         ],
         "title": "ConfigIssue",
+        "type": "object"
+      },
+      "ConfusionMatrix": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "items": {
+              "items": {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Counts",
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "predicted_labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Predicted Labels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "labels",
+          "predicted_labels",
+          "counts"
+        ],
+        "title": "ConfusionMatrix",
         "type": "object"
       },
       "CpuJobArtifact": {
@@ -2501,6 +3404,38 @@
         "title": "ExportStatus",
         "type": "object"
       },
+      "FieldAccuracy": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy": {
+            "minimum": 0.0,
+            "title": "Accuracy",
+            "type": "number"
+          },
+          "correct": {
+            "minimum": 0.0,
+            "title": "Correct",
+            "type": "integer"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "field",
+          "correct",
+          "total",
+          "accuracy"
+        ],
+        "title": "FieldAccuracy",
+        "type": "object"
+      },
       "GpuDetection": {
         "additionalProperties": false,
         "properties": {
@@ -3151,6 +4086,68 @@
             "type": "null"
           }
         ]
+      },
+      "JudgeCalibration": {
+        "additionalProperties": false,
+        "properties": {
+          "agreed_cases": {
+            "minimum": 0.0,
+            "title": "Agreed Cases",
+            "type": "integer"
+          },
+          "agreement_rate": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement Rate"
+          },
+          "cohen_kappa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cohen Kappa"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "overlap_cases": {
+            "minimum": 0.0,
+            "title": "Overlap Cases",
+            "type": "integer"
+          },
+          "tier": {
+            "enum": [
+              "strong",
+              "moderate",
+              "weak",
+              "uncalibrated"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier",
+          "overlap_cases",
+          "agreed_cases",
+          "agreement_rate",
+          "cohen_kappa",
+          "note"
+        ],
+        "title": "JudgeCalibration",
+        "type": "object"
       },
       "LaunchTarget": {
         "additionalProperties": false,
@@ -4130,6 +5127,340 @@
         "title": "RowTokenMaskPreview",
         "type": "object"
       },
+      "RubricCaseVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "agrees_with_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agrees With Human"
+          },
+          "consistent": {
+            "title": "Consistent",
+            "type": "boolean"
+          },
+          "forward_winner": {
+            "enum": [
+              "base",
+              "tuned",
+              "tie",
+              "neither",
+              "unparsed",
+              "error"
+            ],
+            "title": "Forward Winner",
+            "type": "string"
+          },
+          "human_preference": {
+            "anyOf": [
+              {
+                "enum": [
+                  "base",
+                  "tuned",
+                  "tie",
+                  "neither"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Preference"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "swapped_winner": {
+            "enum": [
+              "base",
+              "tuned",
+              "tie",
+              "neither",
+              "unparsed",
+              "error"
+            ],
+            "title": "Swapped Winner",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "base",
+              "tuned",
+              "tie",
+              "neither",
+              "inconclusive",
+              "error"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "forward_winner",
+          "swapped_winner",
+          "consistent",
+          "verdict"
+        ],
+        "title": "RubricCaseVerdict",
+        "type": "object"
+      },
+      "RubricJudgeListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/RubricJudgeReport"
+            },
+            "title": "Reports",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reports"
+        ],
+        "title": "RubricJudgeListResponse",
+        "type": "object"
+      },
+      "RubricJudgeReport": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "enum": [
+              "local_heuristic",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "base_wins": {
+            "minimum": 0.0,
+            "title": "Base Wins",
+            "type": "integer"
+          },
+          "calibration": {
+            "$ref": "#/components/schemas/JudgeCalibration"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/RubricCaseVerdict"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "consistent_cases": {
+            "minimum": 0.0,
+            "title": "Consistent Cases",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "errors": {
+            "minimum": 0.0,
+            "title": "Errors",
+            "type": "integer"
+          },
+          "inconclusive": {
+            "minimum": 0.0,
+            "title": "Inconclusive",
+            "type": "integer"
+          },
+          "judge_model": {
+            "title": "Judge Model",
+            "type": "string"
+          },
+          "judge_run_id": {
+            "title": "Judge Run Id",
+            "type": "string"
+          },
+          "neither": {
+            "minimum": 0.0,
+            "title": "Neither",
+            "type": "integer"
+          },
+          "position_consistency_rate": {
+            "minimum": 0.0,
+            "title": "Position Consistency Rate",
+            "type": "number"
+          },
+          "protocol_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Protocol Sha256",
+            "type": "string"
+          },
+          "rubric_id": {
+            "title": "Rubric Id",
+            "type": "string"
+          },
+          "rubric_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Rubric Sha256",
+            "type": "string"
+          },
+          "rubric_version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Rubric Version",
+            "type": "integer"
+          },
+          "ties": {
+            "minimum": 0.0,
+            "title": "Ties",
+            "type": "integer"
+          },
+          "total_cases": {
+            "minimum": 0.0,
+            "title": "Total Cases",
+            "type": "integer"
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          },
+          "tuned_win_rate": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuned Win Rate"
+          },
+          "tuned_wins": {
+            "minimum": 0.0,
+            "title": "Tuned Wins",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "judge_run_id",
+          "created_at",
+          "base_run_id",
+          "tuned_run_id",
+          "protocol_sha256",
+          "backend",
+          "judge_model",
+          "rubric_id",
+          "rubric_version",
+          "rubric_sha256",
+          "total_cases",
+          "consistent_cases",
+          "position_consistency_rate",
+          "tuned_wins",
+          "base_wins",
+          "ties",
+          "neither",
+          "inconclusive",
+          "errors",
+          "tuned_win_rate",
+          "calibration",
+          "cases"
+        ],
+        "title": "RubricJudgeReport",
+        "type": "object"
+      },
+      "RubricJudgeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base Url"
+          },
+          "backend": {
+            "default": "local_heuristic",
+            "enum": [
+              "local_heuristic",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "confirm_external_send": {
+            "default": false,
+            "title": "Confirm External Send",
+            "type": "boolean"
+          },
+          "judge_model": {
+            "default": "local-deterministic-rubric-v1",
+            "title": "Judge Model",
+            "type": "string"
+          },
+          "max_cases": {
+            "default": 50,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Max Cases",
+            "type": "integer"
+          },
+          "rubric_id": {
+            "default": "default-accuracy-format",
+            "title": "Rubric Id",
+            "type": "string"
+          },
+          "rubric_text": {
+            "default": "Compare Response A and Response B against the prompt and expected reference answer. Prefer factual accuracy, exact format/schema compliance, and conciseness over verbosity. Reply with JSON: {\"winner\": \"A\" | \"B\" | \"TIE\" | \"NEITHER\", \"reason\": \"brief justification\"}.",
+            "title": "Rubric Text",
+            "type": "string"
+          },
+          "rubric_version": {
+            "default": 1,
+            "exclusiveMinimum": 0.0,
+            "title": "Rubric Version",
+            "type": "integer"
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_run_id",
+          "tuned_run_id"
+        ],
+        "title": "RubricJudgeRequest",
+        "type": "object"
+      },
       "RunApiError": {
         "additionalProperties": false,
         "properties": {
@@ -4538,6 +5869,69 @@
           "packages"
         ],
         "title": "RuntimeFingerprint",
+        "type": "object"
+      },
+      "SavedBlindVote": {
+        "additionalProperties": false,
+        "properties": {
+          "a_is_base": {
+            "title": "A Is Base",
+            "type": "boolean"
+          },
+          "base_run_id": {
+            "title": "Base Run Id",
+            "type": "string"
+          },
+          "choice": {
+            "enum": [
+              "a",
+              "b",
+              "tie",
+              "neither"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "preference": {
+            "enum": [
+              "base",
+              "tuned",
+              "tie",
+              "neither"
+            ],
+            "title": "Preference",
+            "type": "string"
+          },
+          "protocol_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Protocol Sha256",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "tuned_run_id": {
+            "title": "Tuned Run Id",
+            "type": "string"
+          },
+          "voted_at": {
+            "format": "date-time",
+            "title": "Voted At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_run_id",
+          "tuned_run_id",
+          "protocol_sha256",
+          "row_id",
+          "a_is_base",
+          "choice",
+          "preference",
+          "voted_at"
+        ],
+        "title": "SavedBlindVote",
         "type": "object"
       },
       "SettingResolution": {
@@ -5413,6 +6807,53 @@
         "title": "StorageStatus",
         "type": "object"
       },
+      "StructuredFieldMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldAccuracy"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "macro_field_accuracy": {
+            "minimum": 0.0,
+            "title": "Macro Field Accuracy",
+            "type": "number"
+          },
+          "overall_field_accuracy": {
+            "minimum": 0.0,
+            "title": "Overall Field Accuracy",
+            "type": "number"
+          },
+          "parsed_json_cases": {
+            "minimum": 0.0,
+            "title": "Parsed Json Cases",
+            "type": "integer"
+          },
+          "schema_valid_rate": {
+            "minimum": 0.0,
+            "title": "Schema Valid Rate",
+            "type": "number"
+          },
+          "total_json_cases": {
+            "minimum": 0.0,
+            "title": "Total Json Cases",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_json_cases",
+          "parsed_json_cases",
+          "schema_valid_rate",
+          "overall_field_accuracy",
+          "macro_field_accuracy",
+          "fields"
+        ],
+        "title": "StructuredFieldMetrics",
+        "type": "object"
+      },
       "SuiteComparison": {
         "additionalProperties": false,
         "description": "Base model against the trained adapter on one suite, from their published reports.",
@@ -5914,6 +7355,304 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/apo": {
+      "get": {
+        "operationId": "listApoRuns",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "experiment_revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Experiment Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApoListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Apo Runs",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      },
+      "post": {
+        "operationId": "runApoOptimization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApoRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApoRunReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Apo Run",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/apo/{apo_id}": {
+      "get": {
+        "operationId": "getApoRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "apo_id",
+            "required": true,
+            "schema": {
+              "title": "Apo Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApoRunReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Apo Run",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/canaries/import": {
+      "post": {
+        "operationId": "importCanaryReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanaryImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDiagnosticRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Canary Report",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/canaries/preferences": {
+      "post": {
+        "operationId": "setExperimentCanaryPreference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanaryPreferenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryPreferenceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Canary Preference",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/canaries/records": {
+      "get": {
+        "operationId": "listCanaryRecords",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "adapter_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Adapter Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Canary Records",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/canaries/status": {
+      "get": {
+        "operationId": "getCanaryStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Canary Status",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
     "/api/compute/gpu-test": {
       "post": {
         "description": "Run a tiny CUDA computation in the configured runtime's Python, once the user asks.\n\nIt downloads no model and trains nothing. It takes the GPU lock that training uses, so it never preempts a\nrun: if the lock is held the result is `gpu_busy`. Failures are results (`200`), not errors, so the page can\nexplain them. Only a second test while one is running is refused with `409`.",
@@ -6289,6 +8028,98 @@
         ]
       }
     },
+    "/api/evaluations/blind-votes": {
+      "get": {
+        "operationId": "listBlindVotes",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "base_run_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Base Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tuned_run_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Tuned Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlindVotesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Blind Votes",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      },
+      "post": {
+        "operationId": "saveBlindVote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlindVoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedBlindVote"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Blind Vote",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
     "/api/evaluations/compare": {
       "get": {
         "description": "Compare the reports published by two completed evaluations.",
@@ -6375,6 +8206,149 @@
         "summary": "Compare Evaluations",
         "tags": [
           "evaluations"
+        ]
+      }
+    },
+    "/api/evaluations/compare/{base_run_id}/{tuned_run_id}/metrics": {
+      "get": {
+        "operationId": "getComparisonMetrics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "base_run_id",
+            "required": true,
+            "schema": {
+              "title": "Base Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tuned_run_id",
+            "required": true,
+            "schema": {
+              "title": "Tuned Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonAdvancedMetrics"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Comparison Metrics",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/evaluations/judge": {
+      "post": {
+        "operationId": "runRubricJudge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RubricJudgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RubricJudgeReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Rubric Judgment",
+        "tags": [
+          "evaluation-intelligence"
+        ]
+      }
+    },
+    "/api/evaluations/judge/{base_run_id}/{tuned_run_id}": {
+      "get": {
+        "operationId": "listRubricJudgments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "base_run_id",
+            "required": true,
+            "schema": {
+              "title": "Base Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tuned_run_id",
+            "required": true,
+            "schema": {
+              "title": "Tuned Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RubricJudgeListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Rubric Judgments",
+        "tags": [
+          "evaluation-intelligence"
         ]
       }
     },
