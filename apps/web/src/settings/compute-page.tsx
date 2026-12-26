@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/generated/runs';
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
+import { AgentsPanel } from './agents-panel';
 import { SshEnrollmentForm } from './ssh-enrollment-form';
 import { RuntimeApplyPanel } from './runtime-apply-panel';
 import type { SavedWorkers, WorkerCheck } from './compute-data';
@@ -370,6 +371,7 @@ export function ComputePage({ client }: { client: Client }) {
           </section>
         </div>
       )}
+      <AgentsPanel client={client} />
     </>
   );
 }

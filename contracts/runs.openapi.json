@@ -46,6 +46,470 @@
         "title": "AddedLocalRecipe",
         "type": "object"
       },
+      "AgentBackendInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "backend_id": {
+            "enum": [
+              "local_deterministic",
+              "codex_app_server",
+              "acp_stdio",
+              "openrouter",
+              "anthropic_api",
+              "openai_api",
+              "openai_compatible"
+            ],
+            "title": "Backend Id",
+            "type": "string"
+          },
+          "binary_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binary Path"
+          },
+          "category": {
+            "enum": [
+              "local_subscription",
+              "api_provider",
+              "offline"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "default_model": {
+            "title": "Default Model",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "policy_note": {
+            "title": "Policy Note",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "requires_key",
+              "not_installed",
+              "mcp_recommended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "supports_permissions": {
+            "title": "Supports Permissions",
+            "type": "boolean"
+          },
+          "supports_streaming": {
+            "title": "Supports Streaming",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "backend_id",
+          "display_name",
+          "category",
+          "status",
+          "supports_streaming",
+          "supports_permissions",
+          "default_model",
+          "policy_note"
+        ],
+        "title": "AgentBackendInfo",
+        "type": "object"
+      },
+      "AgentDiscoveryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "backends": {
+            "items": {
+              "$ref": "#/components/schemas/AgentBackendInfo"
+            },
+            "title": "Backends",
+            "type": "array"
+          },
+          "compliance_notice": {
+            "title": "Compliance Notice",
+            "type": "string"
+          },
+          "mcp_guides": {
+            "items": {
+              "$ref": "#/components/schemas/McpClientGuide"
+            },
+            "title": "Mcp Guides",
+            "type": "array"
+          },
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderSecretStatus"
+            },
+            "title": "Secrets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "backends",
+          "mcp_guides",
+          "secrets",
+          "compliance_notice"
+        ],
+        "title": "AgentDiscoveryResponse",
+        "type": "object"
+      },
+      "AgentPermissionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "permission_id": {
+            "title": "Permission Id",
+            "type": "string"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "script": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScriptArtifact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "edited",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "user_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Note"
+          }
+        },
+        "required": [
+          "permission_id",
+          "session_id",
+          "kind",
+          "title",
+          "summary",
+          "status",
+          "created_at"
+        ],
+        "title": "AgentPermissionRequest",
+        "type": "object"
+      },
+      "AgentSession": {
+        "additionalProperties": false,
+        "properties": {
+          "active_role": {
+            "enum": [
+              "researcher",
+              "coder",
+              "auditor"
+            ],
+            "title": "Active Role",
+            "type": "string"
+          },
+          "backend_id": {
+            "enum": [
+              "local_deterministic",
+              "codex_app_server",
+              "acp_stdio",
+              "openrouter",
+              "anthropic_api",
+              "openai_api",
+              "openai_compatible"
+            ],
+            "title": "Backend Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "permissions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentPermissionRequest"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "promotion_blocked": {
+            "default": false,
+            "title": "Promotion Blocked",
+            "type": "boolean"
+          },
+          "repair_iterations": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Repair Iterations",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "turns": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentTurn"
+            },
+            "title": "Turns",
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "verdicts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AuditVerdict"
+            },
+            "title": "Verdicts",
+            "type": "array"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "goal",
+          "backend_id",
+          "active_role",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AgentSession",
+        "type": "object"
+      },
+      "AgentSessionListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/AgentSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "AgentSessionListResponse",
+        "type": "object"
+      },
+      "AgentTurn": {
+        "additionalProperties": false,
+        "properties": {
+          "backend_id": {
+            "enum": [
+              "local_deterministic",
+              "codex_app_server",
+              "acp_stdio",
+              "openrouter",
+              "anthropic_api",
+              "openai_api",
+              "openai_compatible"
+            ],
+            "title": "Backend Id",
+            "type": "string"
+          },
+          "citations": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactCitation"
+            },
+            "title": "Citations",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "isolated_history": {
+            "default": false,
+            "title": "Isolated History",
+            "type": "boolean"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "response_text": {
+            "title": "Response Text",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "researcher",
+              "coder",
+              "auditor"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "script": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScriptArtifact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "user_prompt": {
+            "title": "User Prompt",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "turn_id",
+          "session_id",
+          "role",
+          "backend_id",
+          "model",
+          "created_at",
+          "user_prompt",
+          "response_text"
+        ],
+        "title": "AgentTurn",
+        "type": "object"
+      },
       "ApoListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -350,6 +814,35 @@
         "title": "ApproveExperimentStage",
         "type": "object"
       },
+      "ArtifactCitation": {
+        "additionalProperties": false,
+        "properties": {
+          "href": {
+            "title": "Href",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "ref_id": {
+            "title": "Ref Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "href",
+          "ref_id"
+        ],
+        "title": "ArtifactCitation",
+        "type": "object"
+      },
       "ArtifactFile": {
         "additionalProperties": false,
         "properties": {
@@ -539,6 +1032,119 @@
           "summary"
         ],
         "title": "AuditCheck",
+        "type": "object"
+      },
+      "AuditClaim": {
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "title": "Claim",
+            "type": "string"
+          },
+          "receipt_source": {
+            "title": "Receipt Source",
+            "type": "string"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "claim",
+          "receipt_source",
+          "verified"
+        ],
+        "title": "AuditClaim",
+        "type": "object"
+      },
+      "AuditVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "grounded_claims": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AuditClaim"
+            },
+            "title": "Grounded Claims",
+            "type": "array"
+          },
+          "isolated_session": {
+            "default": true,
+            "title": "Isolated Session",
+            "type": "boolean"
+          },
+          "issues": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "max_repair_iterations": {
+            "default": 2,
+            "minimum": 0.0,
+            "title": "Max Repair Iterations",
+            "type": "integer"
+          },
+          "promotion_blocked": {
+            "title": "Promotion Blocked",
+            "type": "boolean"
+          },
+          "recommendation": {
+            "title": "Recommendation",
+            "type": "string"
+          },
+          "repair_iteration": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Repair Iteration",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "verdict_id": {
+            "title": "Verdict Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict_id",
+          "created_at",
+          "session_id",
+          "status",
+          "recommendation",
+          "promotion_blocked",
+          "summary"
+        ],
+        "title": "AuditVerdict",
         "type": "object"
       },
       "BaseModelRef": {
@@ -1580,6 +2186,78 @@
           "detail"
         ],
         "title": "CpuStatus",
+        "type": "object"
+      },
+      "CreateAgentSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "backend_id": {
+            "default": "local_deterministic",
+            "enum": [
+              "local_deterministic",
+              "codex_app_server",
+              "acp_stdio",
+              "openrouter",
+              "anthropic_api",
+              "openai_api",
+              "openai_compatible"
+            ],
+            "title": "Backend Id",
+            "type": "string"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "title": "CreateAgentSessionRequest",
         "type": "object"
       },
       "DatasetVersionRef": {
@@ -2838,6 +3516,58 @@
           "next_offset"
         ],
         "title": "ExperimentPage",
+        "type": "object"
+      },
+      "ExperimentProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "default": false,
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "justification": {
+            "title": "Justification",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "primary_metric": {
+            "title": "Primary Metric",
+            "type": "string"
+          },
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "recommended_engine": {
+            "title": "Recommended Engine",
+            "type": "string"
+          },
+          "risks": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Risks",
+            "type": "array"
+          },
+          "split_plan": {
+            "title": "Split Plan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "recommended_engine",
+          "method",
+          "primary_metric",
+          "split_plan",
+          "justification"
+        ],
+        "title": "ExperimentProposal",
         "type": "object"
       },
       "ExperimentRevisionComparisonItem": {
@@ -4195,6 +4925,67 @@
         "title": "LogLine",
         "type": "object"
       },
+      "McpClientGuide": {
+        "properties": {
+          "binary_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binary Path"
+          },
+          "cli_command": {
+            "title": "Cli Command",
+            "type": "string"
+          },
+          "client": {
+            "enum": [
+              "claude",
+              "codex",
+              "gemini",
+              "cursor"
+            ],
+            "title": "Client",
+            "type": "string"
+          },
+          "config_path_hint": {
+            "title": "Config Path Hint",
+            "type": "string"
+          },
+          "config_snippet": {
+            "title": "Config Snippet",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "installed": {
+            "title": "Installed",
+            "type": "boolean"
+          },
+          "notes": {
+            "title": "Notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "display_name",
+          "installed",
+          "binary_path",
+          "cli_command",
+          "config_path_hint",
+          "config_snippet",
+          "notes"
+        ],
+        "title": "McpClientGuide",
+        "type": "object"
+      },
       "MetricPoint": {
         "additionalProperties": false,
         "properties": {
@@ -4779,6 +5570,57 @@
         "title": "ProtocolDifference",
         "type": "object"
       },
+      "ProviderSecretStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "env_var": {
+            "title": "Env Var",
+            "type": "string"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "provider": {
+            "enum": [
+              "openrouter",
+              "anthropic",
+              "openai",
+              "openai_compatible"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "environment",
+              "local_store",
+              "none"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "env_var",
+          "configured",
+          "source"
+        ],
+        "title": "ProviderSecretStatus",
+        "type": "object"
+      },
       "RecheckLimit": {
         "additionalProperties": false,
         "properties": {
@@ -4864,6 +5706,47 @@
           "output_sha256"
         ],
         "title": "ReloadVerification",
+        "type": "object"
+      },
+      "ResolvePermissionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "edit",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "edited_source_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited Source Code"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "ResolvePermissionRequest",
         "type": "object"
       },
       "ResolvedSftConfig": {
@@ -5461,6 +6344,78 @@
         "title": "RubricJudgeRequest",
         "type": "object"
       },
+      "RunAgentTurnRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "claimed_metrics": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed Metrics"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "job_type": {
+            "default": "scripted_train",
+            "title": "Job Type",
+            "type": "string"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "raw_receipts": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Receipts"
+          },
+          "role": {
+            "enum": [
+              "researcher",
+              "coder",
+              "auditor"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "RunAgentTurnRequest",
+        "type": "object"
+      },
       "RunApiError": {
         "additionalProperties": false,
         "properties": {
@@ -5932,6 +6887,105 @@
           "voted_at"
         ],
         "title": "SavedBlindVote",
+        "type": "object"
+      },
+      "ScriptArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_by_user": {
+            "default": false,
+            "title": "Approved By User",
+            "type": "boolean"
+          },
+          "diff_summary": {
+            "title": "Diff Summary",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "job_type": {
+            "title": "Job Type",
+            "type": "string"
+          },
+          "sandbox_permissions": {
+            "default": [
+              "No network (--unshare-net)",
+              "Read-only dataset mount (--ro-bind)",
+              "Output to outbox/ only"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Sandbox Permissions",
+            "type": "array"
+          },
+          "script_id": {
+            "title": "Script Id",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_code": {
+            "title": "Source Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "script_id",
+          "job_type",
+          "filename",
+          "source_code",
+          "sha256",
+          "diff_summary"
+        ],
+        "title": "ScriptArtifact",
+        "type": "object"
+      },
+      "SecretListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderSecretStatus"
+            },
+            "title": "Secrets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "secrets"
+        ],
+        "title": "SecretListResponse",
+        "type": "object"
+      },
+      "SetSecretRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "title": "Api Key",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "openrouter",
+              "anthropic",
+              "openai",
+              "openai_compatible"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "api_key"
+        ],
+        "title": "SetSecretRequest",
         "type": "object"
       },
       "SettingResolution": {
@@ -7355,6 +8409,390 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/agents/backends": {
+      "get": {
+        "operationId": "discoverAgentBackends",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDiscoveryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Agent Backends",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/secrets": {
+      "get": {
+        "operationId": "listAgentSecrets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Agent Secrets",
+        "tags": [
+          "agents"
+        ]
+      },
+      "put": {
+        "operationId": "setAgentSecret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSecretStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Agent Secret",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/secrets/{provider}": {
+      "delete": {
+        "operationId": "deleteAgentSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "enum": [
+                "openrouter",
+                "anthropic",
+                "openai",
+                "openai_compatible"
+              ],
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSecretStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Agent Secret",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/sessions": {
+      "get": {
+        "operationId": "listAgentSessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Agent Sessions",
+        "tags": [
+          "agents"
+        ]
+      },
+      "post": {
+        "operationId": "createAgentSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSession"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Agent Session",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/sessions/{session_id}": {
+      "get": {
+        "operationId": "getAgentSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSession"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Agent Session",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/sessions/{session_id}/events": {
+      "get": {
+        "operationId": "streamAgentSessionEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stream Agent Session Events",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/sessions/{session_id}/permissions/{permission_id}": {
+      "post": {
+        "operationId": "resolveAgentPermission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "permission_id",
+            "required": true,
+            "schema": {
+              "title": "Permission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvePermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPermissionRequest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Agent Permission",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/sessions/{session_id}/turns": {
+      "post": {
+        "operationId": "runAgentTurn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAgentTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTurn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Agent Turn",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/apo": {
       "get": {
         "operationId": "listApoRuns",

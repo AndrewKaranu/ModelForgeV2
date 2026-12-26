@@ -37,6 +37,239 @@ export type AddedLocalRecipe = {
 };
 
 /**
+ * AgentBackendInfo
+ */
+export type AgentBackendInfo = {
+    /**
+     * Backend Id
+     */
+    backend_id: 'local_deterministic' | 'codex_app_server' | 'acp_stdio' | 'openrouter' | 'anthropic_api' | 'openai_api' | 'openai_compatible';
+    /**
+     * Binary Path
+     */
+    binary_path?: string | null;
+    /**
+     * Category
+     */
+    category: 'local_subscription' | 'api_provider' | 'offline';
+    /**
+     * Default Model
+     */
+    default_model: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Policy Note
+     */
+    policy_note: string;
+    /**
+     * Status
+     */
+    status: 'available' | 'requires_key' | 'not_installed' | 'mcp_recommended';
+    /**
+     * Supports Permissions
+     */
+    supports_permissions: boolean;
+    /**
+     * Supports Streaming
+     */
+    supports_streaming: boolean;
+};
+
+/**
+ * AgentDiscoveryResponse
+ */
+export type AgentDiscoveryResponse = {
+    /**
+     * Backends
+     */
+    backends: Array<AgentBackendInfo>;
+    /**
+     * Compliance Notice
+     */
+    compliance_notice: string;
+    /**
+     * Mcp Guides
+     */
+    mcp_guides: Array<McpClientGuide>;
+    /**
+     * Secrets
+     */
+    secrets: Array<ProviderSecretStatus>;
+};
+
+/**
+ * AgentPermissionRequest
+ */
+export type AgentPermissionRequest = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Permission Id
+     */
+    permission_id: string;
+    proposal?: ExperimentProposal | null;
+    /**
+     * Resolved At
+     */
+    resolved_at?: string | null;
+    script?: ScriptArtifact | null;
+    /**
+     * Session Id
+     */
+    session_id: string;
+    /**
+     * Status
+     */
+    status: 'pending' | 'approved' | 'edited' | 'rejected';
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * User Note
+     */
+    user_note?: string | null;
+};
+
+/**
+ * AgentSession
+ */
+export type AgentSession = {
+    /**
+     * Active Role
+     */
+    active_role: 'researcher' | 'coder' | 'auditor';
+    /**
+     * Backend Id
+     */
+    backend_id: 'local_deterministic' | 'codex_app_server' | 'acp_stdio' | 'openrouter' | 'anthropic_api' | 'openai_api' | 'openai_compatible';
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Dataset Id
+     */
+    dataset_id?: string | null;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Goal
+     */
+    goal: string;
+    /**
+     * Permissions
+     */
+    permissions?: Array<AgentPermissionRequest>;
+    /**
+     * Promotion Blocked
+     */
+    promotion_blocked?: boolean;
+    /**
+     * Repair Iterations
+     */
+    repair_iterations?: number;
+    /**
+     * Session Id
+     */
+    session_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Turns
+     */
+    turns?: Array<AgentTurn>;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Verdicts
+     */
+    verdicts?: Array<AuditVerdict>;
+    /**
+     * Version Id
+     */
+    version_id?: string | null;
+};
+
+/**
+ * AgentSessionListResponse
+ */
+export type AgentSessionListResponse = {
+    /**
+     * Sessions
+     */
+    sessions: Array<AgentSession>;
+};
+
+/**
+ * AgentTurn
+ */
+export type AgentTurn = {
+    /**
+     * Backend Id
+     */
+    backend_id: 'local_deterministic' | 'codex_app_server' | 'acp_stdio' | 'openrouter' | 'anthropic_api' | 'openai_api' | 'openai_compatible';
+    /**
+     * Citations
+     */
+    citations?: Array<ArtifactCitation>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Isolated History
+     */
+    isolated_history?: boolean;
+    /**
+     * Model
+     */
+    model: string;
+    proposal?: ExperimentProposal | null;
+    /**
+     * Response Text
+     */
+    response_text: string;
+    /**
+     * Role
+     */
+    role: 'researcher' | 'coder' | 'auditor';
+    script?: ScriptArtifact | null;
+    /**
+     * Session Id
+     */
+    session_id: string;
+    /**
+     * Turn Id
+     */
+    turn_id: string;
+    /**
+     * User Prompt
+     */
+    user_prompt: string;
+    verdict?: AuditVerdict | null;
+};
+
+/**
  * ApoListResponse
  */
 export type ApoListResponse = {
@@ -207,6 +440,28 @@ export type ApproveExperimentStage = {
 };
 
 /**
+ * ArtifactCitation
+ */
+export type ArtifactCitation = {
+    /**
+     * Href
+     */
+    href: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Ref Id
+     */
+    ref_id: string;
+};
+
+/**
  * ArtifactFile
  */
 export type ArtifactFile = {
@@ -314,6 +569,82 @@ export type AuditCheck = {
      * Title
      */
     title: string;
+};
+
+/**
+ * AuditClaim
+ */
+export type AuditClaim = {
+    /**
+     * Claim
+     */
+    claim: string;
+    /**
+     * Receipt Source
+     */
+    receipt_source: string;
+    /**
+     * Verified
+     */
+    verified: boolean;
+};
+
+/**
+ * AuditVerdict
+ */
+export type AuditVerdict = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Grounded Claims
+     */
+    grounded_claims?: Array<AuditClaim>;
+    /**
+     * Isolated Session
+     */
+    isolated_session?: boolean;
+    /**
+     * Issues
+     */
+    issues?: Array<string>;
+    /**
+     * Max Repair Iterations
+     */
+    max_repair_iterations?: number;
+    /**
+     * Promotion Blocked
+     */
+    promotion_blocked: boolean;
+    /**
+     * Recommendation
+     */
+    recommendation: string;
+    /**
+     * Repair Iteration
+     */
+    repair_iteration?: number;
+    /**
+     * Session Id
+     */
+    session_id: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Verdict Id
+     */
+    verdict_id: string;
 };
 
 /**
@@ -928,6 +1259,36 @@ export type CpuStatus = {
      * Detail
      */
     detail: string;
+};
+
+/**
+ * CreateAgentSessionRequest
+ */
+export type CreateAgentSessionRequest = {
+    /**
+     * Backend Id
+     */
+    backend_id?: 'local_deterministic' | 'codex_app_server' | 'acp_stdio' | 'openrouter' | 'anthropic_api' | 'openai_api' | 'openai_compatible';
+    /**
+     * Dataset Id
+     */
+    dataset_id?: string | null;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Goal
+     */
+    goal: string;
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Version Id
+     */
+    version_id?: string | null;
 };
 
 /**
@@ -1572,6 +1933,44 @@ export type ExperimentPage = {
      * Next Offset
      */
     next_offset: number | null;
+};
+
+/**
+ * ExperimentProposal
+ */
+export type ExperimentProposal = {
+    /**
+     * Approved
+     */
+    approved?: boolean;
+    /**
+     * Justification
+     */
+    justification: string;
+    /**
+     * Method
+     */
+    method: string;
+    /**
+     * Primary Metric
+     */
+    primary_metric: string;
+    /**
+     * Proposal Id
+     */
+    proposal_id: string;
+    /**
+     * Recommended Engine
+     */
+    recommended_engine: string;
+    /**
+     * Risks
+     */
+    risks?: Array<string>;
+    /**
+     * Split Plan
+     */
+    split_plan: string;
 };
 
 /**
@@ -2257,6 +2656,44 @@ export type LogLine = {
 };
 
 /**
+ * McpClientGuide
+ */
+export type McpClientGuide = {
+    /**
+     * Binary Path
+     */
+    binary_path: string | null;
+    /**
+     * Cli Command
+     */
+    cli_command: string;
+    /**
+     * Client
+     */
+    client: 'claude' | 'codex' | 'gemini' | 'cursor';
+    /**
+     * Config Path Hint
+     */
+    config_path_hint: string;
+    /**
+     * Config Snippet
+     */
+    config_snippet: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Installed
+     */
+    installed: boolean;
+    /**
+     * Notes
+     */
+    notes: string;
+};
+
+/**
  * MetricPoint
  */
 export type MetricPoint = {
@@ -2588,6 +3025,32 @@ export type ProtocolDifference = {
 };
 
 /**
+ * ProviderSecretStatus
+ */
+export type ProviderSecretStatus = {
+    /**
+     * Configured
+     */
+    configured: boolean;
+    /**
+     * Env Var
+     */
+    env_var: string;
+    /**
+     * Hint
+     */
+    hint?: string | null;
+    /**
+     * Provider
+     */
+    provider: 'openrouter' | 'anthropic' | 'openai' | 'openai_compatible';
+    /**
+     * Source
+     */
+    source: 'environment' | 'local_store' | 'none';
+};
+
+/**
  * RecheckLimit
  */
 export type RecheckLimit = {
@@ -2647,6 +3110,24 @@ export type ReloadVerification = {
      * Verified At
      */
     verified_at: string;
+};
+
+/**
+ * ResolvePermissionRequest
+ */
+export type ResolvePermissionRequest = {
+    /**
+     * Decision
+     */
+    decision: 'approve' | 'edit' | 'reject';
+    /**
+     * Edited Source Code
+     */
+    edited_source_code?: string | null;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
@@ -3001,6 +3482,40 @@ export type RubricJudgeRequest = {
 };
 
 /**
+ * RunAgentTurnRequest
+ */
+export type RunAgentTurnRequest = {
+    /**
+     * Claimed Metrics
+     */
+    claimed_metrics?: {
+        [key: string]: number;
+    } | null;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Job Type
+     */
+    job_type?: string;
+    /**
+     * Prompt
+     */
+    prompt?: string | null;
+    /**
+     * Raw Receipts
+     */
+    raw_receipts?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Role
+     */
+    role: 'researcher' | 'coder' | 'auditor';
+};
+
+/**
  * RunApiError
  */
 export type RunApiError = {
@@ -3246,6 +3761,68 @@ export type SavedBlindVote = {
      * Voted At
      */
     voted_at: string;
+};
+
+/**
+ * ScriptArtifact
+ */
+export type ScriptArtifact = {
+    /**
+     * Approved By User
+     */
+    approved_by_user?: boolean;
+    /**
+     * Diff Summary
+     */
+    diff_summary: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    /**
+     * Job Type
+     */
+    job_type: string;
+    /**
+     * Sandbox Permissions
+     */
+    sandbox_permissions?: Array<string>;
+    /**
+     * Script Id
+     */
+    script_id: string;
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Source Code
+     */
+    source_code: string;
+};
+
+/**
+ * SecretListResponse
+ */
+export type SecretListResponse = {
+    /**
+     * Secrets
+     */
+    secrets: Array<ProviderSecretStatus>;
+};
+
+/**
+ * SetSecretRequest
+ */
+export type SetSecretRequest = {
+    /**
+     * Api Key
+     */
+    api_key: string;
+    /**
+     * Provider
+     */
+    provider: 'openrouter' | 'anthropic' | 'openai' | 'openai_compatible';
 };
 
 /**
@@ -3995,6 +4572,256 @@ export type WorkerIssue = {
      */
     message: string;
 };
+
+export type DiscoverAgentBackendsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/agents/backends';
+};
+
+export type DiscoverAgentBackendsResponses = {
+    /**
+     * Successful Response
+     */
+    200: AgentDiscoveryResponse;
+};
+
+export type DiscoverAgentBackendsResponse = DiscoverAgentBackendsResponses[keyof DiscoverAgentBackendsResponses];
+
+export type ListAgentSecretsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/agents/secrets';
+};
+
+export type ListAgentSecretsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SecretListResponse;
+};
+
+export type ListAgentSecretsResponse = ListAgentSecretsResponses[keyof ListAgentSecretsResponses];
+
+export type SetAgentSecretData = {
+    body: SetSecretRequest;
+    path?: never;
+    query?: never;
+    url: '/api/agents/secrets';
+};
+
+export type SetAgentSecretErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetAgentSecretError = SetAgentSecretErrors[keyof SetAgentSecretErrors];
+
+export type SetAgentSecretResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProviderSecretStatus;
+};
+
+export type SetAgentSecretResponse = SetAgentSecretResponses[keyof SetAgentSecretResponses];
+
+export type DeleteAgentSecretData = {
+    body?: never;
+    path: {
+        /**
+         * Provider
+         */
+        provider: 'openrouter' | 'anthropic' | 'openai' | 'openai_compatible';
+    };
+    query?: never;
+    url: '/api/agents/secrets/{provider}';
+};
+
+export type DeleteAgentSecretErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteAgentSecretError = DeleteAgentSecretErrors[keyof DeleteAgentSecretErrors];
+
+export type DeleteAgentSecretResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProviderSecretStatus;
+};
+
+export type DeleteAgentSecretResponse = DeleteAgentSecretResponses[keyof DeleteAgentSecretResponses];
+
+export type ListAgentSessionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/agents/sessions';
+};
+
+export type ListAgentSessionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: AgentSessionListResponse;
+};
+
+export type ListAgentSessionsResponse = ListAgentSessionsResponses[keyof ListAgentSessionsResponses];
+
+export type CreateAgentSessionData = {
+    body: CreateAgentSessionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/agents/sessions';
+};
+
+export type CreateAgentSessionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateAgentSessionError = CreateAgentSessionErrors[keyof CreateAgentSessionErrors];
+
+export type CreateAgentSessionResponses = {
+    /**
+     * Successful Response
+     */
+    201: AgentSession;
+};
+
+export type CreateAgentSessionResponse = CreateAgentSessionResponses[keyof CreateAgentSessionResponses];
+
+export type GetAgentSessionData = {
+    body?: never;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/agents/sessions/{session_id}';
+};
+
+export type GetAgentSessionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetAgentSessionError = GetAgentSessionErrors[keyof GetAgentSessionErrors];
+
+export type GetAgentSessionResponses = {
+    /**
+     * Successful Response
+     */
+    200: AgentSession;
+};
+
+export type GetAgentSessionResponse = GetAgentSessionResponses[keyof GetAgentSessionResponses];
+
+export type StreamAgentSessionEventsData = {
+    body?: never;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/agents/sessions/{session_id}/events';
+};
+
+export type StreamAgentSessionEventsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StreamAgentSessionEventsError = StreamAgentSessionEventsErrors[keyof StreamAgentSessionEventsErrors];
+
+export type StreamAgentSessionEventsResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ResolveAgentPermissionData = {
+    body: ResolvePermissionRequest;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+        /**
+         * Permission Id
+         */
+        permission_id: string;
+    };
+    query?: never;
+    url: '/api/agents/sessions/{session_id}/permissions/{permission_id}';
+};
+
+export type ResolveAgentPermissionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveAgentPermissionError = ResolveAgentPermissionErrors[keyof ResolveAgentPermissionErrors];
+
+export type ResolveAgentPermissionResponses = {
+    /**
+     * Successful Response
+     */
+    200: AgentPermissionRequest;
+};
+
+export type ResolveAgentPermissionResponse = ResolveAgentPermissionResponses[keyof ResolveAgentPermissionResponses];
+
+export type RunAgentTurnData = {
+    body: RunAgentTurnRequest;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/agents/sessions/{session_id}/turns';
+};
+
+export type RunAgentTurnErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RunAgentTurnError = RunAgentTurnErrors[keyof RunAgentTurnErrors];
+
+export type RunAgentTurnResponses = {
+    /**
+     * Successful Response
+     */
+    201: AgentTurn;
+};
+
+export type RunAgentTurnResponse = RunAgentTurnResponses[keyof RunAgentTurnResponses];
 
 export type ListApoRunsData = {
     body?: never;
