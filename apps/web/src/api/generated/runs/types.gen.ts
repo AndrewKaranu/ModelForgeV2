@@ -37,6 +37,166 @@ export type AddedLocalRecipe = {
 };
 
 /**
+ * ApoListResponse
+ */
+export type ApoListResponse = {
+    /**
+     * Runs
+     */
+    runs: Array<ApoRunReport>;
+};
+
+/**
+ * ApoRoundResult
+ */
+export type ApoRoundResult = {
+    /**
+     * Prompt Sha256
+     */
+    prompt_sha256: string;
+    /**
+     * Rationale
+     */
+    rationale: string;
+    /**
+     * Round Number
+     */
+    round_number: number;
+    /**
+     * System Prompt
+     */
+    system_prompt: string;
+    /**
+     * Val Accuracy
+     */
+    val_accuracy: number;
+    /**
+     * Val Correct
+     */
+    val_correct: number;
+    /**
+     * Val Total
+     */
+    val_total: number;
+};
+
+/**
+ * ApoRunReport
+ */
+export type ApoRunReport = {
+    /**
+     * Apo Id
+     */
+    apo_id: string;
+    /**
+     * Backend
+     */
+    backend: 'local_simulator' | 'openrouter' | 'openai_compatible';
+    /**
+     * Best Prompt Sha256
+     */
+    best_prompt_sha256: string;
+    /**
+     * Best Round
+     */
+    best_round: number;
+    /**
+     * Best System Prompt
+     */
+    best_system_prompt: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Recommendation
+     */
+    recommendation: 'use_apo_prompt' | 'use_fine_tuned_adapter' | 'retain_untuned_base';
+    /**
+     * Recommendation Summary
+     */
+    recommendation_summary: string;
+    /**
+     * Rounds
+     */
+    rounds: Array<ApoRoundResult>;
+    /**
+     * Target Model
+     */
+    target_model: string;
+    /**
+     * Test Apo Correct
+     */
+    test_apo_correct: number;
+    /**
+     * Test Base Correct
+     */
+    test_base_correct: number;
+    /**
+     * Test Delta Correct
+     */
+    test_delta_correct: number;
+    /**
+     * Test Delta Rate
+     */
+    test_delta_rate: number | null;
+    test_suite: DatasetVersionRef;
+    /**
+     * Test Total
+     */
+    test_total: number;
+    /**
+     * Tuned Adapter Correct
+     */
+    tuned_adapter_correct?: number | null;
+    validation_dataset: DatasetVersionRef;
+};
+
+/**
+ * ApoRunRequest
+ */
+export type ApoRunRequest = {
+    /**
+     * Api Base Url
+     */
+    api_base_url?: string | null;
+    /**
+     * Backend
+     */
+    backend?: 'local_simulator' | 'openrouter' | 'openai_compatible';
+    /**
+     * Confirm External Send
+     */
+    confirm_external_send?: boolean;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Initial System Prompt
+     */
+    initial_system_prompt?: string;
+    /**
+     * Max Rounds
+     */
+    max_rounds?: number;
+    /**
+     * Max Val Examples
+     */
+    max_val_examples?: number;
+    /**
+     * Target Model
+     */
+    target_model?: string;
+    test_suite: DatasetVersionRef;
+    validation_dataset: DatasetVersionRef;
+};
+
+/**
  * ApproveExperimentStage
  */
 export type ApproveExperimentStage = {
@@ -173,6 +333,261 @@ export type BaseModelRef = {
 };
 
 /**
+ * BlindVoteRequest
+ */
+export type BlindVoteRequest = {
+    /**
+     * A Is Base
+     */
+    a_is_base: boolean;
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    /**
+     * Choice
+     */
+    choice: 'a' | 'b' | 'tie' | 'neither';
+    /**
+     * Protocol Sha256
+     */
+    protocol_sha256: string;
+    /**
+     * Row Id
+     */
+    row_id: string;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+};
+
+/**
+ * BlindVoteTally
+ */
+export type BlindVoteTally = {
+    /**
+     * Base
+     */
+    base: number;
+    /**
+     * Neither
+     */
+    neither: number;
+    /**
+     * Tie
+     */
+    tie: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Tuned
+     */
+    tuned: number;
+};
+
+/**
+ * BlindVotesResponse
+ */
+export type BlindVotesResponse = {
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    tally: BlindVoteTally;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+    /**
+     * Votes
+     */
+    votes: Array<SavedBlindVote>;
+};
+
+/**
+ * CanaryDiagnosticRecord
+ */
+export type CanaryDiagnosticRecord = {
+    /**
+     * Adapter Run Id
+     */
+    adapter_run_id?: string | null;
+    /**
+     * Any Regression
+     */
+    any_regression: boolean;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Diagnostic Notice
+     */
+    diagnostic_notice: string;
+    /**
+     * Protocol
+     */
+    protocol: string;
+    /**
+     * Record Id
+     */
+    record_id: string;
+    /**
+     * Revision Id
+     */
+    revision_id?: string | null;
+    /**
+     * Tasks
+     */
+    tasks: Array<CanaryTaskRegression>;
+};
+
+/**
+ * CanaryImportRequest
+ */
+export type CanaryImportRequest = {
+    /**
+     * Adapter Run Id
+     */
+    adapter_run_id?: string | null;
+    /**
+     * Report
+     */
+    report: {
+        [key: string]: unknown;
+    };
+    /**
+     * Revision Id
+     */
+    revision_id?: string | null;
+};
+
+/**
+ * CanaryListResponse
+ */
+export type CanaryListResponse = {
+    /**
+     * Preference Enabled
+     */
+    preference_enabled?: boolean | null;
+    /**
+     * Records
+     */
+    records: Array<CanaryDiagnosticRecord>;
+};
+
+/**
+ * CanaryPreferenceRequest
+ */
+export type CanaryPreferenceRequest = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+};
+
+/**
+ * CanaryPreferenceResponse
+ */
+export type CanaryPreferenceResponse = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Revision Id
+     */
+    revision_id: string;
+};
+
+/**
+ * CanaryStatus
+ */
+export type CanaryStatus = {
+    /**
+     * Arc Configured
+     */
+    arc_configured: boolean;
+    /**
+     * Cli Command
+     */
+    cli_command: string;
+    /**
+     * Configured
+     */
+    configured: boolean;
+    /**
+     * Harness Commit
+     */
+    harness_commit: string;
+    /**
+     * Harness Version
+     */
+    harness_version: string;
+    /**
+     * Ifeval Configured
+     */
+    ifeval_configured: boolean;
+    /**
+     * Notice
+     */
+    notice: string;
+    /**
+     * Protocol
+     */
+    protocol: string;
+    /**
+     * Python Configured
+     */
+    python_configured: boolean;
+    /**
+     * Sample Size
+     */
+    sample_size: number;
+};
+
+/**
+ * CanaryTaskRegression
+ */
+export type CanaryTaskRegression = {
+    /**
+     * Base Score
+     */
+    base_score: number;
+    /**
+     * Delta
+     */
+    delta: number;
+    /**
+     * Metric Name
+     */
+    metric_name: string;
+    /**
+     * Regressed
+     */
+    regressed: boolean;
+    /**
+     * Sample Size
+     */
+    sample_size: number;
+    /**
+     * Task
+     */
+    task: 'arc_challenge' | 'ifeval';
+    /**
+     * Tuned Score
+     */
+    tuned_score: number;
+};
+
+/**
  * CancelRunRequest
  *
  * Cancel the current attempt.
@@ -232,6 +647,67 @@ export type CheckpointSaved = {
 };
 
 /**
+ * ClassMetric
+ */
+export type ClassMetric = {
+    /**
+     * F1
+     */
+    f1: number;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Precision
+     */
+    precision: number;
+    /**
+     * Recall
+     */
+    recall: number;
+    /**
+     * Support
+     */
+    support: number;
+};
+
+/**
+ * ClassificationMetrics
+ */
+export type ClassificationMetrics = {
+    /**
+     * Accuracy
+     */
+    accuracy: number;
+    confusion_matrix: ConfusionMatrix;
+    /**
+     * Evaluated Cases
+     */
+    evaluated_cases: number;
+    /**
+     * Macro F1
+     */
+    macro_f1: number;
+    /**
+     * Micro F1
+     */
+    micro_f1: number;
+    /**
+     * Per Class
+     */
+    per_class: Array<ClassMetric>;
+    /**
+     * Unmatched Predictions
+     */
+    unmatched_predictions: number;
+    /**
+     * Weighted F1
+     */
+    weighted_f1: number;
+};
+
+/**
  * ComparableEval
  */
 export type ComparableEval = {
@@ -253,6 +729,40 @@ export type ComparableEval = {
      * Exact suite turns matching training or validation, as recorded in the adapter report. Null means unknown. Not a guarantee against other contamination, and does not change the scores.
      */
     tuned_overlap?: number | null;
+};
+
+/**
+ * ComparisonAdvancedMetrics
+ */
+export type ComparisonAdvancedMetrics = {
+    base_classification?: ClassificationMetrics | null;
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    base_structured?: StructuredFieldMetrics | null;
+    /**
+     * Classification Applicable
+     */
+    classification_applicable: boolean;
+    /**
+     * Macro F1 Delta
+     */
+    macro_f1_delta?: number | null;
+    /**
+     * Overall Field Accuracy Delta
+     */
+    overall_field_accuracy_delta?: number | null;
+    /**
+     * Structured Applicable
+     */
+    structured_applicable: boolean;
+    tuned_classification?: ClassificationMetrics | null;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+    tuned_structured?: StructuredFieldMetrics | null;
 };
 
 /**
@@ -344,6 +854,24 @@ export type ConfigIssue = {
      */
     message: string;
     row?: IssueRow | null;
+};
+
+/**
+ * ConfusionMatrix
+ */
+export type ConfusionMatrix = {
+    /**
+     * Counts
+     */
+    counts: Array<Array<number>>;
+    /**
+     * Labels
+     */
+    labels: Array<string>;
+    /**
+     * Predicted Labels
+     */
+    predicted_labels: Array<string>;
 };
 
 /**
@@ -1325,6 +1853,28 @@ export type ExportStatus = {
 };
 
 /**
+ * FieldAccuracy
+ */
+export type FieldAccuracy = {
+    /**
+     * Accuracy
+     */
+    accuracy: number;
+    /**
+     * Correct
+     */
+    correct: number;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * GpuDetection
  */
 export type GpuDetection = {
@@ -1645,6 +2195,36 @@ export type JobRun = {
 export type JsonValue = {
     [key: string]: JsonValue;
 } | Array<JsonValue> | string | boolean | number | number | null;
+
+/**
+ * JudgeCalibration
+ */
+export type JudgeCalibration = {
+    /**
+     * Agreed Cases
+     */
+    agreed_cases: number;
+    /**
+     * Agreement Rate
+     */
+    agreement_rate: number | null;
+    /**
+     * Cohen Kappa
+     */
+    cohen_kappa: number | null;
+    /**
+     * Note
+     */
+    note: string;
+    /**
+     * Overlap Cases
+     */
+    overlap_cases: number;
+    /**
+     * Tier
+     */
+    tier: 'strong' | 'moderate' | 'weak' | 'uncalibrated';
+};
 
 /**
  * LaunchTarget
@@ -2236,6 +2816,191 @@ export type RowTokenMaskPreview = {
 };
 
 /**
+ * RubricCaseVerdict
+ */
+export type RubricCaseVerdict = {
+    /**
+     * Agrees With Human
+     */
+    agrees_with_human?: boolean | null;
+    /**
+     * Consistent
+     */
+    consistent: boolean;
+    /**
+     * Forward Winner
+     */
+    forward_winner: 'base' | 'tuned' | 'tie' | 'neither' | 'unparsed' | 'error';
+    /**
+     * Human Preference
+     */
+    human_preference?: 'base' | 'tuned' | 'tie' | 'neither' | null;
+    /**
+     * Rationale
+     */
+    rationale?: string | null;
+    /**
+     * Row Id
+     */
+    row_id: string;
+    /**
+     * Swapped Winner
+     */
+    swapped_winner: 'base' | 'tuned' | 'tie' | 'neither' | 'unparsed' | 'error';
+    /**
+     * Verdict
+     */
+    verdict: 'base' | 'tuned' | 'tie' | 'neither' | 'inconclusive' | 'error';
+};
+
+/**
+ * RubricJudgeListResponse
+ */
+export type RubricJudgeListResponse = {
+    /**
+     * Reports
+     */
+    reports: Array<RubricJudgeReport>;
+};
+
+/**
+ * RubricJudgeReport
+ */
+export type RubricJudgeReport = {
+    /**
+     * Backend
+     */
+    backend: 'local_heuristic' | 'openrouter' | 'openai_compatible';
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    /**
+     * Base Wins
+     */
+    base_wins: number;
+    calibration: JudgeCalibration;
+    /**
+     * Cases
+     */
+    cases: Array<RubricCaseVerdict>;
+    /**
+     * Consistent Cases
+     */
+    consistent_cases: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Errors
+     */
+    errors: number;
+    /**
+     * Inconclusive
+     */
+    inconclusive: number;
+    /**
+     * Judge Model
+     */
+    judge_model: string;
+    /**
+     * Judge Run Id
+     */
+    judge_run_id: string;
+    /**
+     * Neither
+     */
+    neither: number;
+    /**
+     * Position Consistency Rate
+     */
+    position_consistency_rate: number;
+    /**
+     * Protocol Sha256
+     */
+    protocol_sha256: string;
+    /**
+     * Rubric Id
+     */
+    rubric_id: string;
+    /**
+     * Rubric Sha256
+     */
+    rubric_sha256: string;
+    /**
+     * Rubric Version
+     */
+    rubric_version: number;
+    /**
+     * Ties
+     */
+    ties: number;
+    /**
+     * Total Cases
+     */
+    total_cases: number;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+    /**
+     * Tuned Win Rate
+     */
+    tuned_win_rate: number | null;
+    /**
+     * Tuned Wins
+     */
+    tuned_wins: number;
+};
+
+/**
+ * RubricJudgeRequest
+ */
+export type RubricJudgeRequest = {
+    /**
+     * Api Base Url
+     */
+    api_base_url?: string | null;
+    /**
+     * Backend
+     */
+    backend?: 'local_heuristic' | 'openrouter' | 'openai_compatible';
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    /**
+     * Confirm External Send
+     */
+    confirm_external_send?: boolean;
+    /**
+     * Judge Model
+     */
+    judge_model?: string;
+    /**
+     * Max Cases
+     */
+    max_cases?: number;
+    /**
+     * Rubric Id
+     */
+    rubric_id?: string;
+    /**
+     * Rubric Text
+     */
+    rubric_text?: string;
+    /**
+     * Rubric Version
+     */
+    rubric_version?: number;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+};
+
+/**
  * RunApiError
  */
 export type RunApiError = {
@@ -2443,6 +3208,44 @@ export type RuntimeFingerprint = {
      * Runtime Id
      */
     runtime_id: string;
+};
+
+/**
+ * SavedBlindVote
+ */
+export type SavedBlindVote = {
+    /**
+     * A Is Base
+     */
+    a_is_base: boolean;
+    /**
+     * Base Run Id
+     */
+    base_run_id: string;
+    /**
+     * Choice
+     */
+    choice: 'a' | 'b' | 'tie' | 'neither';
+    /**
+     * Preference
+     */
+    preference: 'base' | 'tuned' | 'tie' | 'neither';
+    /**
+     * Protocol Sha256
+     */
+    protocol_sha256: string;
+    /**
+     * Row Id
+     */
+    row_id: string;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id: string;
+    /**
+     * Voted At
+     */
+    voted_at: string;
 };
 
 /**
@@ -2880,6 +3683,36 @@ export type StorageStatus = {
 };
 
 /**
+ * StructuredFieldMetrics
+ */
+export type StructuredFieldMetrics = {
+    /**
+     * Fields
+     */
+    fields: Array<FieldAccuracy>;
+    /**
+     * Macro Field Accuracy
+     */
+    macro_field_accuracy: number;
+    /**
+     * Overall Field Accuracy
+     */
+    overall_field_accuracy: number;
+    /**
+     * Parsed Json Cases
+     */
+    parsed_json_cases: number;
+    /**
+     * Schema Valid Rate
+     */
+    schema_valid_rate: number;
+    /**
+     * Total Json Cases
+     */
+    total_json_cases: number;
+};
+
+/**
  * SuiteComparison
  *
  * Base model against the trained adapter on one suite, from their published reports.
@@ -3163,6 +3996,191 @@ export type WorkerIssue = {
     message: string;
 };
 
+export type ListApoRunsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Experiment Revision Id
+         */
+        experiment_revision_id?: string | null;
+    };
+    url: '/api/apo';
+};
+
+export type ListApoRunsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListApoRunsError = ListApoRunsErrors[keyof ListApoRunsErrors];
+
+export type ListApoRunsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ApoListResponse;
+};
+
+export type ListApoRunsResponse = ListApoRunsResponses[keyof ListApoRunsResponses];
+
+export type RunApoOptimizationData = {
+    body: ApoRunRequest;
+    path?: never;
+    query?: never;
+    url: '/api/apo';
+};
+
+export type RunApoOptimizationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RunApoOptimizationError = RunApoOptimizationErrors[keyof RunApoOptimizationErrors];
+
+export type RunApoOptimizationResponses = {
+    /**
+     * Successful Response
+     */
+    201: ApoRunReport;
+};
+
+export type RunApoOptimizationResponse = RunApoOptimizationResponses[keyof RunApoOptimizationResponses];
+
+export type GetApoRunData = {
+    body?: never;
+    path: {
+        /**
+         * Apo Id
+         */
+        apo_id: string;
+    };
+    query?: never;
+    url: '/api/apo/{apo_id}';
+};
+
+export type GetApoRunErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetApoRunError = GetApoRunErrors[keyof GetApoRunErrors];
+
+export type GetApoRunResponses = {
+    /**
+     * Successful Response
+     */
+    200: ApoRunReport;
+};
+
+export type GetApoRunResponse = GetApoRunResponses[keyof GetApoRunResponses];
+
+export type ImportCanaryReportData = {
+    body: CanaryImportRequest;
+    path?: never;
+    query?: never;
+    url: '/api/canaries/import';
+};
+
+export type ImportCanaryReportErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImportCanaryReportError = ImportCanaryReportErrors[keyof ImportCanaryReportErrors];
+
+export type ImportCanaryReportResponses = {
+    /**
+     * Successful Response
+     */
+    201: CanaryDiagnosticRecord;
+};
+
+export type ImportCanaryReportResponse = ImportCanaryReportResponses[keyof ImportCanaryReportResponses];
+
+export type SetExperimentCanaryPreferenceData = {
+    body: CanaryPreferenceRequest;
+    path?: never;
+    query?: never;
+    url: '/api/canaries/preferences';
+};
+
+export type SetExperimentCanaryPreferenceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetExperimentCanaryPreferenceError = SetExperimentCanaryPreferenceErrors[keyof SetExperimentCanaryPreferenceErrors];
+
+export type SetExperimentCanaryPreferenceResponses = {
+    /**
+     * Successful Response
+     */
+    200: CanaryPreferenceResponse;
+};
+
+export type SetExperimentCanaryPreferenceResponse = SetExperimentCanaryPreferenceResponses[keyof SetExperimentCanaryPreferenceResponses];
+
+export type ListCanaryRecordsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Revision Id
+         */
+        revision_id?: string | null;
+        /**
+         * Adapter Run Id
+         */
+        adapter_run_id?: string | null;
+    };
+    url: '/api/canaries/records';
+};
+
+export type ListCanaryRecordsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListCanaryRecordsError = ListCanaryRecordsErrors[keyof ListCanaryRecordsErrors];
+
+export type ListCanaryRecordsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CanaryListResponse;
+};
+
+export type ListCanaryRecordsResponse = ListCanaryRecordsResponses[keyof ListCanaryRecordsResponses];
+
+export type GetCanaryStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/canaries/status';
+};
+
+export type GetCanaryStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: CanaryStatus;
+};
+
+export type GetCanaryStatusResponse = GetCanaryStatusResponses[keyof GetCanaryStatusResponses];
+
 export type TestComputeGpuData = {
     body?: never;
     path?: never;
@@ -3411,6 +4429,65 @@ export type RecheckSshWorkerResponses = {
 
 export type RecheckSshWorkerResponse = RecheckSshWorkerResponses[keyof RecheckSshWorkerResponses];
 
+export type ListBlindVotesData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Base Run Id
+         */
+        base_run_id: string;
+        /**
+         * Tuned Run Id
+         */
+        tuned_run_id: string;
+    };
+    url: '/api/evaluations/blind-votes';
+};
+
+export type ListBlindVotesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListBlindVotesError = ListBlindVotesErrors[keyof ListBlindVotesErrors];
+
+export type ListBlindVotesResponses = {
+    /**
+     * Successful Response
+     */
+    200: BlindVotesResponse;
+};
+
+export type ListBlindVotesResponse = ListBlindVotesResponses[keyof ListBlindVotesResponses];
+
+export type SaveBlindVoteData = {
+    body: BlindVoteRequest;
+    path?: never;
+    query?: never;
+    url: '/api/evaluations/blind-votes';
+};
+
+export type SaveBlindVoteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SaveBlindVoteError = SaveBlindVoteErrors[keyof SaveBlindVoteErrors];
+
+export type SaveBlindVoteResponses = {
+    /**
+     * Successful Response
+     */
+    201: SavedBlindVote;
+};
+
+export type SaveBlindVoteResponse = SaveBlindVoteResponses[keyof SaveBlindVoteResponses];
+
 export type CompareEvaluationsData = {
     body?: never;
     path?: never;
@@ -3458,6 +4535,99 @@ export type CompareEvaluationsResponses = {
 };
 
 export type CompareEvaluationsResponse = CompareEvaluationsResponses[keyof CompareEvaluationsResponses];
+
+export type GetComparisonMetricsData = {
+    body?: never;
+    path: {
+        /**
+         * Base Run Id
+         */
+        base_run_id: string;
+        /**
+         * Tuned Run Id
+         */
+        tuned_run_id: string;
+    };
+    query?: never;
+    url: '/api/evaluations/compare/{base_run_id}/{tuned_run_id}/metrics';
+};
+
+export type GetComparisonMetricsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetComparisonMetricsError = GetComparisonMetricsErrors[keyof GetComparisonMetricsErrors];
+
+export type GetComparisonMetricsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ComparisonAdvancedMetrics;
+};
+
+export type GetComparisonMetricsResponse = GetComparisonMetricsResponses[keyof GetComparisonMetricsResponses];
+
+export type RunRubricJudgeData = {
+    body: RubricJudgeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/evaluations/judge';
+};
+
+export type RunRubricJudgeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RunRubricJudgeError = RunRubricJudgeErrors[keyof RunRubricJudgeErrors];
+
+export type RunRubricJudgeResponses = {
+    /**
+     * Successful Response
+     */
+    201: RubricJudgeReport;
+};
+
+export type RunRubricJudgeResponse = RunRubricJudgeResponses[keyof RunRubricJudgeResponses];
+
+export type ListRubricJudgmentsData = {
+    body?: never;
+    path: {
+        /**
+         * Base Run Id
+         */
+        base_run_id: string;
+        /**
+         * Tuned Run Id
+         */
+        tuned_run_id: string;
+    };
+    query?: never;
+    url: '/api/evaluations/judge/{base_run_id}/{tuned_run_id}';
+};
+
+export type ListRubricJudgmentsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListRubricJudgmentsError = ListRubricJudgmentsErrors[keyof ListRubricJudgmentsErrors];
+
+export type ListRubricJudgmentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RubricJudgeListResponse;
+};
+
+export type ListRubricJudgmentsResponse = ListRubricJudgmentsResponses[keyof ListRubricJudgmentsResponses];
 
 export type ListExperimentsData = {
     body?: never;

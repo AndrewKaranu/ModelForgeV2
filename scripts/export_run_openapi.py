@@ -9,6 +9,7 @@ from modelforge.compute_install_plan import install_plan_router
 from modelforge.compute_inventory import compute_router
 from modelforge.compute_workers import ssh_worker_router
 from modelforge.deployment_export_api import deployment_export_router
+from modelforge.eval_intelligence_api import eval_intelligence_router
 from modelforge.experiment_api import experiment_router
 from modelforge.job_api import evaluation_router, job_router, training_router
 from modelforge.local_recipe_api import local_recipe_router
@@ -28,6 +29,7 @@ def build_schema() -> str:
     app.include_router(local_recipe_router)
     app.include_router(playground_router)
     app.include_router(evaluation_router)
+    app.include_router(eval_intelligence_router)
     app.include_router(experiment_router)
     app.include_router(compute_router)
     app.include_router(install_plan_router)
