@@ -93,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="modelforge", description="Check and start the local ModelForge workbench or enroll an SSH worker.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker,recipe}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{check,start,worker,recipe,mcp,agent}")
     summaries = {
         "check": "Report what is missing and how to fix it. Changes nothing.",
         "start": "Check, then serve the app in the foreground. Press Ctrl+C to stop.",
@@ -141,6 +141,15 @@ def _parser() -> argparse.ArgumentParser:
                                  help="Seconds allowed for the GPU smoke attempt (default: 1200).")
         command.add_argument("--data-dir", help="Private catalog root. Defaults to MODELFORGE_DATA_DIR or ~/.modelforge.")
         command.add_argument("--runtime", help="Installed runtime directory. Defaults to MODELFORGE_SFT_RUNTIME.")
+    mcp_cmd = commands.add_parser("mcp", help="Run the ModelForge MCP server over stdio for local coding agents.")
+    mcp_cmd.add_argument("--data-dir", metavar="DIR", help="Data folder root. Default: MODELFORGE_DATA_DIR, then ~/.modelforge.")
+    mcp_cmd.add_argument("--runtime", metavar="DIR", help="Optional installed training runtime directory.")
+    agent_cmd = commands.add_parser("agent", help="Connect external coding agents (Claude Code, Codex, Gemini, Cursor) via MCP.")
+    agent_sub = agent_cmd.add_subparsers(dest="agent_action", required=True)
+    connect_cmd = agent_sub.add_parser("connect", help="Print compliant MCP setup commands and config snippets.")
+    connect_cmd.add_argument("client", choices=("claude", "codex", "gemini", "cursor"))
+    connect_cmd.add_argument("--data-dir", metavar="DIR", help="Optional custom data folder to pin in the MCP command.")
+    connect_cmd.add_argument("--json", action="store_true", help="Print machine-readable JSON guide.")
     return parser
 
 
@@ -512,6 +521,25 @@ def main(
         return run_worker_grant_command(options, _data_directory(getattr(options, "data_dir", None), environ), out, err)
     if options.command == "recipe":
         return _recipe_command(options, environ, out, sys.stderr if stderr is None else stderr)
+    if options.command == "mcp":
+        from .mcp_server import ModelForgeMcpServer
+        data_dir = _data_directory(options.data_dir, environ)
+        configured_rt = options.runtime or environ.get("MODELFORGE_SFT_RUNTIME")
+        runtime_dir = Path(configured_rt).expanduser().absolute() if configured_rt else None
+        server = ModelForgeMcpServer(data_dir, runtime_dir=runtime_dir)
+        return server.serve_stdio()
+    if options.command == "agent":
+        from .agent_connect import build_mcp_client_guide
+        custom_dir = Path(options.data_dir).expanduser().absolute() if options.data_dir else None
+        guide = build_mcp_client_guide(options.client, data_dir=custom_dir)
+        if options.json:
+            print(guide.model_dump_json(indent=2), file=out)
+        else:
+            print(f"{guide.display_name}", file=out)
+            print(f"CLI command:\n  {guide.cli_command}\n", file=out)
+            print(f"Config ({guide.config_path_hint}):\n{guide.config_snippet}\n", file=out)
+            print(f"Note: {guide.notes}", file=out)
+        return 0
     settings = _settings(options, environ)
     is_start = options.command == "start"
     use_managed = settings.runtime is None
@@ -576,3 +604,7 @@ def main(
             file=out, flush=True,
         )
     return code or 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

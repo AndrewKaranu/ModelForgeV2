@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from modelforge.agent_api import agent_router
 from modelforge.compute_install_plan import install_plan_router
 from modelforge.compute_inventory import compute_router
 from modelforge.compute_workers import ssh_worker_router
@@ -30,6 +31,7 @@ def build_schema() -> str:
     app.include_router(playground_router)
     app.include_router(evaluation_router)
     app.include_router(eval_intelligence_router)
+    app.include_router(agent_router)
     app.include_router(experiment_router)
     app.include_router(compute_router)
     app.include_router(install_plan_router)

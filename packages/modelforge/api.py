@@ -14,6 +14,10 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Lifespan
 
+from .agent_api import agent_router
+from .agent_bus import AgentSecretStore
+from .agent_orchestrator import AgentOrchestrator
+from .agent_store import AgentStudioStore
 from .blind_review_store import EvalIntelligenceStore
 from .compute_install_plan import install_plan_router
 from .compute_inventory import ComputeInventoryService, compute_router
@@ -65,6 +69,7 @@ def create_app(
     ssh_enrollment_config: str | None = None, deployment_exports: DeploymentExports | None = None,
     local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
     runtime_apply: RuntimeApplyService | None = None, eval_intelligence: EvalIntelligenceStore | None = None,
+    agent_orchestrator: AgentOrchestrator | None = None, agent_secrets: AgentSecretStore | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -115,6 +120,10 @@ def create_app(
         if eval_intelligence is not None:
             app.state.eval_intelligence = eval_intelligence
             app.include_router(eval_intelligence_router)
+    if agent_orchestrator is not None and agent_secrets is not None:
+        app.state.agent_orchestrator = agent_orchestrator
+        app.state.agent_secrets = agent_secrets
+        app.include_router(agent_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -233,10 +242,19 @@ def build_local_app(
                             if runtime_apply is not None:
                                 await run_in_threadpool(runtime_apply.shutdown)
 
+    agent_secrets = AgentSecretStore(data_dir)
+    agent_orchestrator = AgentOrchestrator(
+        AgentStudioStore(data_dir),
+        agent_secrets,
+        datasets=dataset_store,
+        experiments=experiments,
+        data_dir=data_dir,
+    )
     return create_app(web_dist, dataset_imports=service, jobs=jobs, training=training, experiments=experiments,
                       experiment_runner=experiment_runner, lifespan=lifespan, deployment_exports=deployment_exports,
                       ssh_enrollment_config=os.environ.get("MODELFORGE_SSH_ENROLLMENT"), local_recipes=recipe_setup,
                       prompt_playground=prompt_playground, runtime_apply=runtime_apply,
                       eval_intelligence=EvalIntelligenceStore(data_dir),
+                      agent_orchestrator=agent_orchestrator, agent_secrets=agent_secrets,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

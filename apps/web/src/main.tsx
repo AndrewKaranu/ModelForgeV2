@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from './api/generated/dataset-import/client';
 import { createClient as createRunClient } from './api/generated/runs/client';
+import { AgentStudioDrawer } from './agents/agent-studio-drawer';
 import { Datasets, SavedVersion } from './data/datasets';
 import { dataPath, importPath, parseVersionPath } from './data/dataset-ui';
 import { ImportDataset } from './data/import-dataset';
@@ -42,6 +43,7 @@ const runClient = createRunClient({ baseUrl: window.location.origin, cache: 'no-
 function App() {
   const [status, setStatus] = useState<keyof typeof statusMessages>('checking');
   const [route, setRoute] = useState(window.location.hash || studioPath);
+  const [agentOpen, setAgentOpen] = useState(false);
 
   useEffect(() => {
     const navigate = () => setRoute(window.location.hash || studioPath);
@@ -102,6 +104,15 @@ function App() {
         <a className="brand" href={studioPath}><span className="brand-mark" aria-hidden="true">M</span>ModelForge</a>
         <span className="topbar-separator" aria-hidden="true" />
         <span className="topbar-section">Studio</span>
+        <button
+          type="button"
+          className="agent-drawer-toggle"
+          aria-expanded={agentOpen}
+          data-testid="agent-studio-toggle"
+          onClick={() => setAgentOpen(open => !open)}
+        >
+          Agent Studio
+        </button>
         <span role="status" className={`controller controller-${status}`}><i aria-hidden="true" />{statusMessages[status]}</span>
       </header>
       <div className="workspace">
@@ -138,6 +149,14 @@ function App() {
             : <Datasets client={client} />}
         </main>
       </div>
+      <AgentStudioDrawer
+        runClient={runClient}
+        open={agentOpen}
+        onClose={() => setAgentOpen(false)}
+        datasetId={version?.dataset_id}
+        versionId={version?.version_id}
+        experimentRevisionId={experimentRoute?.page === 'experiment' ? experimentRoute.revisionId : undefined}
+      />
     </div>
   );
 }
