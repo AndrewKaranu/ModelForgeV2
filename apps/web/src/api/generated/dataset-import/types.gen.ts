@@ -50,6 +50,28 @@ export type AssistantMessage = {
 };
 
 /**
+ * AssistantTokenStats
+ */
+export type AssistantTokenStats = {
+    /**
+     * Empty Assistant Rows
+     */
+    empty_assistant_rows: number;
+    /**
+     * Max Tokens
+     */
+    max_tokens: number;
+    /**
+     * P50 Tokens
+     */
+    p50_tokens: number;
+    /**
+     * P90 Tokens
+     */
+    p90_tokens: number;
+};
+
+/**
  * Body_inspectDatasetFile
  */
 export type BodyInspectDatasetFile = {
@@ -210,6 +232,39 @@ export type DatasetManifest = {
 };
 
 /**
+ * DatasetProfile
+ */
+export type DatasetProfile = {
+    assistant_token_stats: AssistantTokenStats;
+    duplicates: ProfileDuplicateSummary;
+    /**
+     * Kinds
+     */
+    kinds: Array<ProfileKindCount>;
+    label_distribution?: LabelDistribution | null;
+    /**
+     * Not Scoreable Rows
+     */
+    not_scoreable_rows: number;
+    parent: DatasetVersionRef;
+    /**
+     * Scoreable Rows
+     */
+    scoreable_rows: number;
+    shared_turns: ProfileSharedTurnSummary;
+    token_stats: TokenLengthStats;
+    /**
+     * Total Rows
+     */
+    total_rows: number;
+    turn_stats: TurnStats;
+    /**
+     * Warnings
+     */
+    warnings: Array<ProfileWarning>;
+};
+
+/**
  * DatasetShard
  */
 export type DatasetShard = {
@@ -282,6 +337,28 @@ export type DuplicateSummary = {
      * Groups
      */
     groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * HistogramBucket
+ */
+export type HistogramBucket = {
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Max Tokens
+     */
+    max_tokens: number | null;
+    /**
+     * Min Tokens
+     */
+    min_tokens: number;
     /**
      * Rows
      */
@@ -508,6 +585,50 @@ export type KaggleSourceRequest = {
 };
 
 /**
+ * LabelCount
+ */
+export type LabelCount = {
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Rows
+     */
+    rows: number;
+    /**
+     * Share
+     */
+    share: number;
+};
+
+/**
+ * LabelDistribution
+ */
+export type LabelDistribution = {
+    /**
+     * Distinct Labels
+     */
+    distinct_labels: number;
+    /**
+     * Evaluated Rows
+     */
+    evaluated_rows: number;
+    /**
+     * Imbalanced
+     */
+    imbalanced: boolean;
+    /**
+     * Labels
+     */
+    labels: Array<LabelCount>;
+    /**
+     * Majority Share
+     */
+    majority_share: number;
+};
+
+/**
  * PreparedRemoteSource
  */
 export type PreparedRemoteSource = {
@@ -525,6 +646,70 @@ export type PreparedRemoteSource = {
      * Source Id
      */
     source_id: string;
+};
+
+/**
+ * ProfileDuplicateSummary
+ */
+export type ProfileDuplicateSummary = {
+    /**
+     * Groups
+     */
+    groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * ProfileKindCount
+ */
+export type ProfileKindCount = {
+    /**
+     * Kind
+     */
+    kind: 'json' | 'tool_call' | 'text' | 'not_scoreable';
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * ProfileSharedTurnSummary
+ */
+export type ProfileSharedTurnSummary = {
+    /**
+     * Groups
+     */
+    groups: number;
+    /**
+     * Rows
+     */
+    rows: number;
+};
+
+/**
+ * ProfileWarning
+ */
+export type ProfileWarning = {
+    /**
+     * Code
+     */
+    code: 'truncation_risk' | 'class_imbalance' | 'duplicate_rows' | 'shared_turns' | 'small_dataset' | 'non_scoreable_rows' | 'empty_assistant_replies';
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Severity
+     */
+    severity: 'info' | 'warn' | 'error';
+    /**
+     * Title
+     */
+    title: string;
 };
 
 /**
@@ -920,6 +1105,64 @@ export type TextMessage = {
 };
 
 /**
+ * TokenLengthStats
+ */
+export type TokenLengthStats = {
+    /**
+     * Context Limit
+     */
+    context_limit: number | null;
+    /**
+     * Estimated Truncated Tokens
+     */
+    estimated_truncated_tokens: number;
+    /**
+     * Estimation Method
+     */
+    estimation_method: 'tokenizer' | 'char_estimate';
+    /**
+     * Histogram
+     */
+    histogram: Array<HistogramBucket>;
+    /**
+     * Max Tokens
+     */
+    max_tokens: number;
+    /**
+     * Mean Tokens
+     */
+    mean_tokens: number;
+    /**
+     * Min Tokens
+     */
+    min_tokens: number;
+    /**
+     * P50 Tokens
+     */
+    p50_tokens: number;
+    /**
+     * P90 Tokens
+     */
+    p90_tokens: number;
+    /**
+     * P95 Tokens
+     */
+    p95_tokens: number;
+    /**
+     * P99 Tokens
+     */
+    p99_tokens: number;
+    /**
+     * Rows Over Limit
+     */
+    rows_over_limit: number;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
  * ToolCall
  */
 export type ToolCall = {
@@ -975,6 +1218,36 @@ export type ToolResult = {
      * Tool Call Id
      */
     tool_call_id: string;
+};
+
+/**
+ * TurnStats
+ */
+export type TurnStats = {
+    /**
+     * Max Turns
+     */
+    max_turns: number;
+    /**
+     * Median Turns
+     */
+    median_turns: number;
+    /**
+     * Min Turns
+     */
+    min_turns: number;
+    /**
+     * Multi Turn Rows
+     */
+    multi_turn_rows: number;
+    /**
+     * System Prompt Rows
+     */
+    system_prompt_rows: number;
+    /**
+     * Tool Rows
+     */
+    tool_rows: number;
 };
 
 /**
@@ -1566,6 +1839,53 @@ export type GetDatasetVersionResponses = {
 };
 
 export type GetDatasetVersionResponse = GetDatasetVersionResponses[keyof GetDatasetVersionResponses];
+
+export type GetDatasetVersionProfileData = {
+    body?: never;
+    path: {
+        /**
+         * Dataset Id
+         */
+        dataset_id: string;
+        /**
+         * Version Id
+         */
+        version_id: string;
+    };
+    query?: {
+        /**
+         * Context Limit
+         */
+        context_limit?: number | null;
+    };
+    url: '/api/datasets/{dataset_id}/versions/{version_id}/profile';
+};
+
+export type GetDatasetVersionProfileErrors = {
+    /**
+     * Not Found
+     */
+    404: ImportApiError;
+    /**
+     * Unprocessable Entity
+     */
+    422: ImportApiError;
+    /**
+     * Service Unavailable
+     */
+    503: ImportApiError;
+};
+
+export type GetDatasetVersionProfileError = GetDatasetVersionProfileErrors[keyof GetDatasetVersionProfileErrors];
+
+export type GetDatasetVersionProfileResponses = {
+    /**
+     * Successful Response
+     */
+    200: DatasetProfile;
+};
+
+export type GetDatasetVersionProfileResponse = GetDatasetVersionProfileResponses[keyof GetDatasetVersionProfileResponses];
 
 export type GetDatasetVersionRefData = {
     body?: never;

@@ -64,6 +64,7 @@ from .dataset_import_api import (
 )
 from .dataset_intake import inspect_source
 from .dataset_jsonl import ParsedDataset, validate_jsonl
+from .dataset_profiler import DatasetProfile, profile_dataset
 from .dataset_splits import SPLITTER_VERSION, SplitPlan, plan_split
 from .dataset_store import DatasetStore, DatasetVersionConflict, InvalidDatasetArtifact
 from .training_contracts import DatasetVersionRef, _canonical_sha256
@@ -464,6 +465,22 @@ class LocalDatasetImportService:
     async def dataset_version_rejections(self, dataset_id: str, version_id: str):
         manifest = await run_in_threadpool(self._version, dataset_id, version_id)
         return await self._report(manifest.rejection_report)
+
+    async def profile_version(
+        self, dataset_id: str, version_id: str, context_limit: int | None = 2048,
+    ) -> DatasetProfile:
+        def build() -> DatasetProfile:
+            ref = self._version_ref(dataset_id, version_id)
+            manifest = self.store.read_manifest(ref.manifest)
+            with closing(self._shard_lines(manifest)) as lines:
+                rows = (ConversationRow.model_validate_json(line) for line in lines)
+                return profile_dataset(ref, rows, context_limit=context_limit)
+
+        try:
+            return await run_in_threadpool(build)
+        except _STORAGE_ERRORS as error:
+            _LOGGER.warning("Could not profile dataset version (%s)", type(error).__name__)
+            raise DatasetImportError("save_failed", "The version could not be read. Check local storage and try again.") from None
 
     async def preview_split(self, dataset_id: str, version_id: str, settings: SplitSettings) -> SplitPreview:
         def preview() -> SplitPreview:

@@ -11,6 +11,7 @@ import { requestError } from '../requests';
 import { computePath } from '../settings/compute-data';
 import { runPath, runsPath, startPath } from './run-ui';
 import { AddLocalRecipe } from './local-recipe';
+import { TokenMaskVisualizer } from './token-mask-visualizer';
 import {
   advancedSettings, buildRequest, chooseRecipe, defaultLength, defaultText, emptyForm, fieldFor, forgetRun, newKey, offered,
   outcome, pendingRun, rememberRun, withDatasets,
@@ -288,6 +289,13 @@ export function StartRun({ client, runClient }: { client: DatasetClient; runClie
               {review.changed.map(item => <li key={item.name}>{item.label}: <strong>{item.value}</strong> <span className="muted">(recipe default {item.recipeDefault})</span></li>)}
             </ul>
           ) : <p className="detail-note">None. Every setting uses the recipe’s default.</p>}
+          <TokenMaskVisualizer
+            runClient={runClient}
+            datasetId={review.train.dataset_id}
+            versionId={review.train.version_id}
+            recipeId={review.built.sft.recipe.recipe_id}
+            maxSeqLength={review.built.sft.settings?.max_seq_length ?? recipe?.defaults.max_seq_length ?? 2048}
+          />
           <div className="form-actions">
             <button className="button button-primary" disabled={busy || pending !== null} onClick={() => void start()}>{busy ? 'Starting…' : 'Start run'}</button>
             <button className="button button-secondary" disabled={busy} onClick={() => setReview(null)}>Change settings</button>

@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
+import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CompareExperimentRevisionsData, CompareExperimentRevisionsErrors, CompareExperimentRevisionsResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, PreviewTokenMasksData, PreviewTokenMasksErrors, PreviewTokenMasksResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -147,7 +147,7 @@ export const cancelExperiment = <ThrowOnError extends boolean = false>(options: 
 /**
  * Compare Experiment
  *
- * Each suite's base and tuned reports, compared only when their evaluation settings match.
+ * Each suite's base and tuned reports, compared only when their evaluation settings match, plus audit verdict.
  */
 export const compareExperiment = <ThrowOnError extends boolean = false>(options: Options<CompareExperimentData, ThrowOnError>): RequestResult<CompareExperimentResponses, CompareExperimentErrors, ThrowOnError> => (options.client ?? client).get<CompareExperimentResponses, CompareExperimentErrors, ThrowOnError>({ url: '/api/experiments/{revision_id}/comparisons', ...options });
 
@@ -176,6 +176,13 @@ export const reviseExperiment = <ThrowOnError extends boolean = false>(options: 
         ...options.headers
     }
 });
+
+/**
+ * Compare Experiment Revisions
+ *
+ * Compare all revisions of this experiment side by side.
+ */
+export const compareExperimentRevisions = <ThrowOnError extends boolean = false>(options: Options<CompareExperimentRevisionsData, ThrowOnError>): RequestResult<CompareExperimentRevisionsResponses, CompareExperimentRevisionsErrors, ThrowOnError> => (options.client ?? client).get<CompareExperimentRevisionsResponses, CompareExperimentRevisionsErrors, ThrowOnError>({ url: '/api/experiments/{revision_id}/revisions', ...options });
 
 /**
  * Add Local Recipe
@@ -317,3 +324,17 @@ export const retryRun = <ThrowOnError extends boolean = false>(options: Options<
  * The recipes that a new training run can use. This doesn't check the GPU.
  */
 export const getTrainingOptions = <ThrowOnError extends boolean = false>(options?: Options<GetTrainingOptionsData, ThrowOnError>): RequestResult<GetTrainingOptionsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTrainingOptionsResponses, unknown, ThrowOnError>({ url: '/api/training/options', ...options });
+
+/**
+ * Preview Training Tokens
+ *
+ * Preview role-tagged supervised vs. masked tokens and truncation for sample dataset rows.
+ */
+export const previewTokenMasks = <ThrowOnError extends boolean = false>(options: Options<PreviewTokenMasksData, ThrowOnError>): RequestResult<PreviewTokenMasksResponses, PreviewTokenMasksErrors, ThrowOnError> => (options.client ?? client).post<PreviewTokenMasksResponses, PreviewTokenMasksErrors, ThrowOnError>({
+    url: '/api/training/preview-tokens',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});

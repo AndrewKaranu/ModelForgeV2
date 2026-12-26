@@ -5,6 +5,7 @@ import type { ComparableEval, CompareEvaluationsResponse, EvalReport } from '../
 import type { Client as RunClient } from '../api/generated/runs/client';
 import { runPath, runsPath } from '../runs/run-ui';
 import { blindReviewPath, comparison, kindNames, loadReport } from './evaluation-data';
+import { CaseDiff } from './case-diff';
 import { CaseInput, CaseInputStatus, CaseOutput, useSuiteRows } from './results';
 
 type ComparisonProps = { client: DatasetClient; runClient: RunClient; base: string; tuned: string };
@@ -131,6 +132,7 @@ function CaseChanges({ client, runClient, base, tuned, changes }: ComparisonProp
                         : (
                           <>
                             {row ? <CaseInput row={row} /> : <CaseInputStatus failed={input.failed} retry={input.retry} />}
+                            <CaseDiff row={row} baseResult={baseResult} tunedResult={tunedResult} />
                             <div className="evaluation-output-pair">
                               <CaseOutput result={baseResult} heading="Base output" />
                               <CaseOutput result={tunedResult} heading="Tuned output" />

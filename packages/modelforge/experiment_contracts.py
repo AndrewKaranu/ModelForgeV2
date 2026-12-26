@@ -141,6 +141,78 @@ class SuiteComparison(_Contract):
 class ExperimentComparisons(_Contract):
     revision_id: NonBlank
     suites: tuple[SuiteComparison, ...]
+    audit: "ExperimentAudit | None" = None
+
+
+AuditStatus = Literal["pass", "warn", "veto", "pending"]
+PromotionVerdict = Literal["promote_adapter", "retain_baseline", "inconclusive", "blocked", "pending"]
+
+
+class AuditCheck(_Contract):
+    id: Literal[
+        "zero_leakage",
+        "protocol_integrity",
+        "preflight_and_truncation",
+        "artifact_reload",
+        "held_out_gain",
+    ]
+    title: NonBlank
+    status: AuditStatus
+    summary: NonBlank
+    detail: NonBlank | None = None
+
+
+class ExperimentAudit(_Contract):
+    verdict: PromotionVerdict
+    headline: NonBlank
+    summary: NonBlank
+    total_paired_cases: NonNegativeInt
+    total_base_correct: NonNegativeInt
+    total_tuned_correct: NonNegativeInt
+    net_delta_correct: int
+    net_delta_rate: float | None
+    improved_cases: NonNegativeInt
+    regressed_cases: NonNegativeInt
+    overlap_cases: NonNegativeInt
+    checks: tuple[AuditCheck, ...]
+
+
+class RevisionSettingChange(_Contract):
+    field: NonBlank
+    previous: str
+    current: str
+
+
+class ExperimentRevisionComparisonItem(_Contract):
+    revision_id: NonBlank
+    number: PositiveInt
+    created_at: AwareDatetime
+    mode: ExperimentMode
+    phase: ExperimentPhase
+    superseded: bool
+    recipe_id: NonBlank
+    train_dataset_version_id: NonBlank
+    validation_dataset_version_id: NonBlank | None = None
+    suite_count: PositiveInt
+    changed_from_previous: tuple[RevisionSettingChange, ...] = ()
+    verdict: PromotionVerdict
+    total_paired_cases: NonNegativeInt = 0
+    total_base_correct: NonNegativeInt = 0
+    total_tuned_correct: NonNegativeInt = 0
+    net_delta_correct: int | None = None
+    net_delta_rate: float | None = None
+    final_train_loss: float | None = None
+    peak_vram_mib: PositiveInt | None = None
+    supervised_tokens: PositiveInt | None = None
+
+
+class ExperimentRevisionsComparison(_Contract):
+    experiment_id: NonBlank
+    current_revision_id: NonBlank
+    revisions: tuple[ExperimentRevisionComparisonItem, ...]
+
+
+ExperimentComparisons.model_rebuild()
 
 
 class ExperimentApiError(_Contract):

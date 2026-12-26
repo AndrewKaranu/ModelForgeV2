@@ -24,7 +24,7 @@ async function start(t) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(8000);
   await page.goto(origin);
-  await page.getByRole('navigation').getByRole('link', { name: 'Import dataset' }).click();
+  await page.getByRole('link', { name: '+ Import dataset' }).click();
   await page.getByLabel('Source type').selectOption('kaggle');
   return { page, restart: async () => {
     await stop(worker);

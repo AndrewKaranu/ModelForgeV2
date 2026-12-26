@@ -25,6 +25,7 @@ from .experiment_contracts import (
     ExperimentComparisons,
     ExperimentInputs,
     ExperimentPage,
+    ExperimentRevisionsComparison,
     ExperimentStepError,
     ExperimentStepView,
     ExperimentSummary,
@@ -227,5 +228,13 @@ async def revise_experiment(
 
 @experiment_router.get("/{revision_id}/comparisons", responses=_errors(404), operation_id="compareExperiment")
 def compare_experiment(revision_id: str, service: Service) -> ExperimentComparisons:
-    """Each suite's base and tuned reports, compared only when their evaluation settings match."""
-    return ExperimentComparisons(revision_id=revision_id, suites=service.compare(revision_id))
+    """Each suite's base and tuned reports, compared only when their evaluation settings match, plus audit verdict."""
+    suites = service.compare(revision_id)
+    audit = service.audit(revision_id, suites=suites)
+    return ExperimentComparisons(revision_id=revision_id, suites=suites, audit=audit)
+
+
+@experiment_router.get("/{revision_id}/revisions", responses=_errors(404), operation_id="compareExperimentRevisions")
+def compare_experiment_revisions(revision_id: str, service: Service) -> ExperimentRevisionsComparison:
+    """Compare all revisions of this experiment side by side."""
+    return service.compare_revisions(revision_id)

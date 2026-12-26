@@ -6,6 +6,7 @@ import { wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { emptyRunList, watchRuns } from './run-data';
 import { evaluatePath } from '../evaluation/evaluation-data';
+import { experimentsPath, newExperimentPath } from '../experiments/experiment-data';
 import { runKindName, runName, runPath, runsPath, startPath, stateStatus, workerStatus } from './run-ui';
 import { Badge, LoadProblem, OutdatedNotice, Time } from './status';
 
@@ -37,6 +38,11 @@ export function Runs({ client }: { client: Client }) {
           <a className="button button-primary" href={startPath}>+ Start a run</a>
         </div>
       </div>
+      <nav className="section-subnav" aria-label="Experiment and run shortcuts">
+        <a href={experimentsPath}>Experiments</a>
+        <a href={runsPath} aria-current="page">All runs</a>
+        <a href={newExperimentPath}>+ Start an experiment</a>
+      </nav>
       {runs === null || loadedAt === null ? (
         problem ? <LoadProblem problem={problem} onRetry={() => polling.current?.wake()} />
           : <p className="list-status" role="status">Loading runs…</p>

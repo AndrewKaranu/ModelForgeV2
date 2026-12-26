@@ -16,11 +16,12 @@ from starlette.exceptions import HTTPException
 from .adapter_export import ExportArtifactError, build_export, check_export_readiness, read_published_model
 from .artifact_store import ArtifactIntegrityError, ArtifactStore
 from .cpu_jobs import CpuJobCoordinator
-from .dataset_contracts import ArtifactRef
+from .dataset_contracts import ArtifactRef, ConversationRow
 from .eval_jobs import EvalConfigError
 from .eval_scoring import compare_reports
 from .evaluation_contracts import EvalComparison, EvalReport, EvalRequest, IncomparableEval
 from .job_ledger import JobError
+from .token_mask_preview import TokenMaskPreview, TokenMaskRequest, preview_token_masks
 from .run_contracts import (
     AttemptPage,
     CancelRunRequest,
@@ -154,6 +155,35 @@ evaluation_router = APIRouter(prefix="/api/evaluations", route_class=_JobRoute, 
 async def training_options(training: Training) -> TrainingOptions:
     """The recipes that a new training run can use. This doesn't check the GPU."""
     return training.options()
+
+
+@training_router.post("/preview-tokens", responses=_errors(404), operation_id="previewTokenMasks")
+async def preview_training_tokens(body: TokenMaskRequest, training: Training) -> TokenMaskPreview:
+    """Preview role-tagged supervised vs. masked tokens and truncation for sample dataset rows."""
+    def _build() -> TokenMaskPreview:
+        ref = training.datasets.get_version_ref(body.dataset_id, body.version_id)
+        if ref is None:
+            raise JobError("artifact_not_found", "This dataset version isn't saved on this controller.")
+        manifest = training.datasets.read_manifest(ref)
+        rows: list[ConversationRow] = []
+        for shard in manifest.shards:
+            if len(rows) >= body.limit:
+                break
+            with training.datasets.artifacts.open(shard.artifact) as stream:
+                for line in stream:
+                    rows.append(ConversationRow.model_validate_json(line))
+                    if len(rows) >= body.limit:
+                        break
+        recipes = training.recipes
+        if training.recipe_catalog is not None:
+            try:
+                recipes, _ = training.recipe_catalog()
+            except Exception:
+                pass
+        recipe = recipes.get(body.recipe_id) if body.recipe_id else None
+        return preview_token_masks(rows, recipe, max_seq_length=body.max_seq_length, max_rows=body.limit)
+
+    return await run_in_threadpool(_build)
 
 
 @job_router.post("", status_code=201, responses=_errors(400, 409), operation_id="submitRun")
