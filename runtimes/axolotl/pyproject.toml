@@ -1,0 +1,14 @@
+[project]
+name = "modelforge-axolotl-runtime"
+version = "0.1.0"
+description = "Isolated Axolotl multi-GPU DeepSpeed/FSDP training runtime for ModelForge"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "axolotl>=0.7,<1",
+    "deepspeed>=0.16,<1",
+    "modelforge",
+    "torch>=2.5,<3",
+]
+
+[tool.uv.sources]
+modelforge = { path = "../..", editable = false }

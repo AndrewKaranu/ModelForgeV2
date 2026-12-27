@@ -1,0 +1,10 @@
+[project]
+name = "modelforge-data-designer-runtime"
+version = "0.1.0"
+description = "Isolated NVIDIA NeMo Data Designer runtime for ModelForge Synthetic Data Factory V2"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "data-designer>=0.2,<1",
+    "pandas>=2.2,<3",
+    "pydantic>=2,<3",
+]

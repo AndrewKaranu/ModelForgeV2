@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "engine_id": "axolotl",
+  "display_name": "Axolotl (Multi-GPU DeepSpeed / FSDP / Packing)",
+  "description": "Compiled YAML multi-GPU training engine supporting DeepSpeed ZeRO-2/3, FSDP, sample packing, and VLM/multimodal fine-tuning.",
+  "platforms": ["linux-x86_64"],
+  "requires_gpu": true,
+  "supported_methods": ["sft", "dpo", "orpo"],
+  "supported_export_targets": ["adapter_zip", "merged", "gguf"],
+  "stage_entrypoint": "stage.py",
+  "eval_entrypoint": null,
+  "recipe_dirs": [],
+  "install_hint": "cd runtimes/axolotl && uv sync"
+}

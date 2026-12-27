@@ -8,6 +8,7 @@ import { AdvancedMetricsPanel } from './advanced-metrics-panel';
 import { blindReviewPath, comparison, kindNames, loadReport } from './evaluation-data';
 import { CaseDiff } from './case-diff';
 import { CaseInput, CaseInputStatus, CaseOutput, useSuiteRows } from './results';
+import { FailureSynthesisPanel } from './failure-synthesis-panel';
 import { RubricJudgePanel } from './rubric-judge-panel';
 
 type ComparisonProps = { client: DatasetClient; runClient: RunClient; base: string; tuned: string };
@@ -59,6 +60,9 @@ export function ComparisonPage({ client, runClient, base, tuned }: ComparisonPro
       </section>
       {answer?.comparable && <AdvancedMetricsPanel runClient={runClient} baseRunId={base} tunedRunId={tuned} />}
       {answer?.comparable && <RubricJudgePanel runClient={runClient} baseRunId={base} tunedRunId={tuned} />}
+      {answer?.comparable && (
+        <FailureSynthesisPanel runClient={runClient} baseRunId={base} tunedRunId={tuned} changes={answer.rows} />
+      )}
       {answer?.comparable && <CaseChanges client={client} runClient={runClient} base={base} tuned={tuned} changes={answer.rows} />}
     </>
   );

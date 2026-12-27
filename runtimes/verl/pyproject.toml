@@ -1,0 +1,14 @@
+[project]
+name = "modelforge-verl-runtime"
+version = "0.1.0"
+description = "Isolated verl HybridFlow RLVR / GRPO runtime for ModelForge"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "modelforge",
+    "torch>=2.5,<3",
+    "transformers>=4.48,<5",
+    "verl>=0.3,<1",
+]
+
+[tool.uv.sources]
+modelforge = { path = "../..", editable = false }
