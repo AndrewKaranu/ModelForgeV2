@@ -42,6 +42,8 @@ from .playground_api import PromptPlayground, playground_router
 from .runtime_api import runtime_router
 from .runtime_launch import read_runtime_config
 from .runtime_registry import RuntimeRegistry
+from .scripted_api import scripted_router
+from .scripted_jobs import ScriptedRunService
 from .tabular_baseline import TabularBaselineStore
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment import EnrollmentError
@@ -74,6 +76,7 @@ def create_app(
     runtime_apply: RuntimeApplyService | None = None, eval_intelligence: EvalIntelligenceStore | None = None,
     agent_orchestrator: AgentOrchestrator | None = None, agent_secrets: AgentSecretStore | None = None,
     runtime_registry: RuntimeRegistry | None = None, tabular_baselines: TabularBaselineStore | None = None,
+    scripted_runs: ScriptedRunService | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -132,6 +135,9 @@ def create_app(
         app.state.runtime_registry = runtime_registry
         app.state.tabular_baselines = tabular_baselines
         app.include_router(runtime_router)
+    if scripted_runs is not None:
+        app.state.scripted_runs = scripted_runs
+        app.include_router(scripted_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -252,6 +258,7 @@ def build_local_app(
 
     runtime_registry = RuntimeRegistry(legacy_sft_runtime=setup.runtime_dir if setup is not None else None)
     tabular_baselines = TabularBaselineStore(data_dir)
+    scripted_runs = ScriptedRunService(data_dir, datasets=dataset_store, registry=runtime_registry)
     agent_secrets = AgentSecretStore(data_dir)
     agent_orchestrator = AgentOrchestrator(
         AgentStudioStore(data_dir),
@@ -267,5 +274,6 @@ def build_local_app(
                       eval_intelligence=EvalIntelligenceStore(data_dir),
                       agent_orchestrator=agent_orchestrator, agent_secrets=agent_secrets,
                       runtime_registry=runtime_registry, tabular_baselines=tabular_baselines,
+                      scripted_runs=scripted_runs,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))

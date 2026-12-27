@@ -1,0 +1,20 @@
+[project]
+name = "modelforge-pytorch-sandbox-runtime"
+version = "0.1.0"
+description = "Isolated PyTorch + Transformers + PEFT + TRL + Polars + Pandas sandbox runtime for ModelForge custom scripts"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "datasets>=3.2,<4",
+    "modelforge-sdk",
+    "numpy>=2.0,<3",
+    "pandas>=2.2,<3",
+    "peft>=0.14,<1",
+    "polars>=1.18,<2",
+    "scipy>=1.14,<2",
+    "torch>=2.5,<3",
+    "transformers>=4.48,<5",
+    "trl>=0.14,<1",
+]
+
+[tool.uv.sources]
+modelforge-sdk = { path = "../../packages/modelforge_sdk", editable = false }

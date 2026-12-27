@@ -440,6 +440,16 @@ export type ApproveExperimentStage = {
 };
 
 /**
+ * ApproveScriptRequest
+ */
+export type ApproveScriptRequest = {
+    /**
+     * Approved
+     */
+    approved?: boolean;
+};
+
+/**
  * ArtifactCitation
  */
 export type ArtifactCitation = {
@@ -1292,6 +1302,32 @@ export type CreateAgentSessionRequest = {
 };
 
 /**
+ * CreateScriptRequest
+ */
+export type CreateScriptRequest = {
+    /**
+     * Author
+     */
+    author?: 'user' | 'agent';
+    /**
+     * Engine Id
+     */
+    engine_id?: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl';
+    /**
+     * Job Type
+     */
+    job_type: 'dataset_transform' | 'custom_eval' | 'ml_baseline' | 'scripted_train';
+    /**
+     * Source Code
+     */
+    source_code?: string | null;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * DatasetVersionRef
  *
  * An exact committed dataset version, pinned by its manifest bytes.
@@ -1798,6 +1834,23 @@ export type EventPage = {
      * Next After
      */
     next_after: number;
+};
+
+/**
+ * ExecuteScriptRequest
+ */
+export type ExecuteScriptRequest = {
+    /**
+     * Allow Gpu
+     */
+    allow_gpu?: boolean;
+    /**
+     * Eval Cases
+     */
+    eval_cases?: Array<{
+        [key: string]: unknown;
+    }> | null;
+    parent_dataset?: DatasetVersionRef | null;
 };
 
 /**
@@ -3038,6 +3091,16 @@ export type PreflightReport = {
 };
 
 /**
+ * PromoteScriptRequest
+ */
+export type PromoteScriptRequest = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+};
+
+/**
  * ProtocolDifference
  */
 export type ProtocolDifference = {
@@ -3862,6 +3925,66 @@ export type RuntimeManifest = {
 };
 
 /**
+ * SandboxCapabilities
+ */
+export type SandboxCapabilities = {
+    /**
+     * Available
+     */
+    available: boolean;
+    /**
+     * Bwrap Installed
+     */
+    bwrap_installed: boolean;
+    /**
+     * Bwrap Version
+     */
+    bwrap_version?: string | null;
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Install Hint
+     */
+    install_hint: string;
+    /**
+     * Platform
+     */
+    platform: string;
+};
+
+/**
+ * SandboxRunResult
+ */
+export type SandboxRunResult = {
+    /**
+     * Command Preview
+     */
+    command_preview: Array<string>;
+    /**
+     * Duration Ms
+     */
+    duration_ms: number;
+    /**
+     * Exit Code
+     */
+    exit_code: number;
+    /**
+     * Stderr
+     */
+    stderr: string;
+    /**
+     * Stdout
+     */
+    stdout: string;
+    /**
+     * Timed Out
+     */
+    timed_out: boolean;
+};
+
+/**
  * SavedBlindVote
  */
 export type SavedBlindVote = {
@@ -3935,6 +4058,123 @@ export type ScriptArtifact = {
      * Source Code
      */
     source_code: string;
+};
+
+/**
+ * ScriptExecutionResponse
+ */
+export type ScriptExecutionResponse = {
+    result: SandboxRunResult;
+    script: ScriptJobRecord;
+};
+
+/**
+ * ScriptJobRecord
+ */
+export type ScriptJobRecord = {
+    /**
+     * Approved By User
+     */
+    approved_by_user?: boolean;
+    /**
+     * Author
+     */
+    author: 'user' | 'agent';
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Engine Id
+     */
+    engine_id: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl';
+    /**
+     * Job Type
+     */
+    job_type: 'dataset_transform' | 'custom_eval' | 'ml_baseline' | 'scripted_train';
+    /**
+     * Last Metrics
+     */
+    last_metrics?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Last Run Status
+     */
+    last_run_status?: 'idle' | 'succeeded' | 'failed';
+    /**
+     * Last Run Summary
+     */
+    last_run_summary?: string | null;
+    /**
+     * Last Stderr
+     */
+    last_stderr?: string;
+    /**
+     * Last Stdout
+     */
+    last_stdout?: string;
+    /**
+     * Promoted Recipe Id
+     */
+    promoted_recipe_id?: string | null;
+    /**
+     * Published Dataset Id
+     */
+    published_dataset_id?: string | null;
+    /**
+     * Published Version Id
+     */
+    published_version_id?: string | null;
+    /**
+     * Sandbox Permissions
+     */
+    sandbox_permissions?: Array<string>;
+    /**
+     * Script Id
+     */
+    script_id: string;
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Smoke Test Status
+     */
+    smoke_test_status?: 'not_run' | 'passed' | 'failed';
+    /**
+     * Smoke Test Summary
+     */
+    smoke_test_summary?: string | null;
+    /**
+     * Source Code
+     */
+    source_code: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ScriptListResponse
+ */
+export type ScriptListResponse = {
+    capabilities: SandboxCapabilities;
+    /**
+     * Scripts
+     */
+    scripts: Array<ScriptJobRecord>;
+    /**
+     * Templates
+     */
+    templates: {
+        [key: string]: string;
+    };
 };
 
 /**
@@ -4730,6 +4970,20 @@ export type TrainingStatus = {
      * The first thing in the way of training, in this order: platform, driver, build tools or another host check, runtime. `configured` means the runtime is set up and the host checks passed. It doesn't mean a GPU run works.
      */
     state: 'unsupported_platform' | 'hardware_unavailable' | 'host_incomplete' | 'runtime_missing' | 'configured';
+};
+
+/**
+ * UpdateScriptRequest
+ */
+export type UpdateScriptRequest = {
+    /**
+     * Approve
+     */
+    approve?: boolean | null;
+    /**
+     * Source Code
+     */
+    source_code: string;
 };
 
 /**
@@ -6951,6 +7205,197 @@ export type RunTabularBaselineResponses = {
 };
 
 export type RunTabularBaselineResponse = RunTabularBaselineResponses[keyof RunTabularBaselineResponses];
+
+export type ListSandboxedScriptsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/scripts';
+};
+
+export type ListSandboxedScriptsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptListResponse;
+};
+
+export type ListSandboxedScriptsResponse = ListSandboxedScriptsResponses[keyof ListSandboxedScriptsResponses];
+
+export type CreateSandboxedScriptData = {
+    body: CreateScriptRequest;
+    path?: never;
+    query?: never;
+    url: '/api/scripts';
+};
+
+export type CreateSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateSandboxedScriptError = CreateSandboxedScriptErrors[keyof CreateSandboxedScriptErrors];
+
+export type CreateSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    201: ScriptJobRecord;
+};
+
+export type CreateSandboxedScriptResponse = CreateSandboxedScriptResponses[keyof CreateSandboxedScriptResponses];
+
+export type UpdateSandboxedScriptData = {
+    body: UpdateScriptRequest;
+    path: {
+        /**
+         * Script Id
+         */
+        script_id: string;
+    };
+    query?: never;
+    url: '/api/scripts/{script_id}';
+};
+
+export type UpdateSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateSandboxedScriptError = UpdateSandboxedScriptErrors[keyof UpdateSandboxedScriptErrors];
+
+export type UpdateSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptJobRecord;
+};
+
+export type UpdateSandboxedScriptResponse = UpdateSandboxedScriptResponses[keyof UpdateSandboxedScriptResponses];
+
+export type ApproveSandboxedScriptData = {
+    body: ApproveScriptRequest;
+    path: {
+        /**
+         * Script Id
+         */
+        script_id: string;
+    };
+    query?: never;
+    url: '/api/scripts/{script_id}/approve';
+};
+
+export type ApproveSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ApproveSandboxedScriptError = ApproveSandboxedScriptErrors[keyof ApproveSandboxedScriptErrors];
+
+export type ApproveSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptJobRecord;
+};
+
+export type ApproveSandboxedScriptResponse = ApproveSandboxedScriptResponses[keyof ApproveSandboxedScriptResponses];
+
+export type ExecuteSandboxedScriptData = {
+    body: ExecuteScriptRequest;
+    path: {
+        /**
+         * Script Id
+         */
+        script_id: string;
+    };
+    query?: never;
+    url: '/api/scripts/{script_id}/execute';
+};
+
+export type ExecuteSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ExecuteSandboxedScriptError = ExecuteSandboxedScriptErrors[keyof ExecuteSandboxedScriptErrors];
+
+export type ExecuteSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptExecutionResponse;
+};
+
+export type ExecuteSandboxedScriptResponse = ExecuteSandboxedScriptResponses[keyof ExecuteSandboxedScriptResponses];
+
+export type PromoteSandboxedScriptData = {
+    body: PromoteScriptRequest;
+    path: {
+        /**
+         * Script Id
+         */
+        script_id: string;
+    };
+    query?: never;
+    url: '/api/scripts/{script_id}/promote';
+};
+
+export type PromoteSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PromoteSandboxedScriptError = PromoteSandboxedScriptErrors[keyof PromoteSandboxedScriptErrors];
+
+export type PromoteSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptJobRecord;
+};
+
+export type PromoteSandboxedScriptResponse = PromoteSandboxedScriptResponses[keyof PromoteSandboxedScriptResponses];
+
+export type SmokeTestSandboxedScriptData = {
+    body?: never;
+    path: {
+        /**
+         * Script Id
+         */
+        script_id: string;
+    };
+    query?: never;
+    url: '/api/scripts/{script_id}/smoke-test';
+};
+
+export type SmokeTestSandboxedScriptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SmokeTestSandboxedScriptError = SmokeTestSandboxedScriptErrors[keyof SmokeTestSandboxedScriptErrors];
+
+export type SmokeTestSandboxedScriptResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScriptExecutionResponse;
+};
+
+export type SmokeTestSandboxedScriptResponse = SmokeTestSandboxedScriptResponses[keyof SmokeTestSandboxedScriptResponses];
 
 export type GetTrainingOptionsData = {
     body?: never;

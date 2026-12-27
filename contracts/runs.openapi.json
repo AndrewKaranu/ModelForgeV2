@@ -814,6 +814,18 @@
         "title": "ApproveExperimentStage",
         "type": "object"
       },
+      "ApproveScriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "default": true,
+            "title": "Approved",
+            "type": "boolean"
+          }
+        },
+        "title": "ApproveScriptRequest",
+        "type": "object"
+      },
       "ArtifactCitation": {
         "additionalProperties": false,
         "properties": {
@@ -2260,6 +2272,64 @@
         "title": "CreateAgentSessionRequest",
         "type": "object"
       },
+      "CreateScriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "default": "user",
+            "enum": [
+              "user",
+              "agent"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "engine_id": {
+            "default": "pytorch_sandbox",
+            "enum": [
+              "unsloth",
+              "hf_trl",
+              "tabular_ml",
+              "pytorch_sandbox",
+              "axolotl",
+              "verl"
+            ],
+            "title": "Engine Id",
+            "type": "string"
+          },
+          "job_type": {
+            "enum": [
+              "dataset_transform",
+              "custom_eval",
+              "ml_baseline",
+              "scripted_train"
+            ],
+            "title": "Job Type",
+            "type": "string"
+          },
+          "source_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Code"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "job_type"
+        ],
+        "title": "CreateScriptRequest",
+        "type": "object"
+      },
       "DatasetVersionRef": {
         "additionalProperties": false,
         "description": "An exact committed dataset version, pinned by its manifest bytes.",
@@ -3263,6 +3333,43 @@
           "has_more"
         ],
         "title": "EventPage",
+        "type": "object"
+      },
+      "ExecuteScriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_gpu": {
+            "default": false,
+            "title": "Allow Gpu",
+            "type": "boolean"
+          },
+          "eval_cases": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eval Cases"
+          },
+          "parent_dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ExecuteScriptRequest",
         "type": "object"
       },
       "ExperimentActionView": {
@@ -5660,6 +5767,24 @@
         "title": "PreflightReport",
         "type": "object"
       },
+      "PromoteScriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          }
+        },
+        "title": "PromoteScriptRequest",
+        "type": "object"
+      },
       "ProtocolDifference": {
         "additionalProperties": false,
         "properties": {
@@ -7137,6 +7262,94 @@
         "title": "RuntimeManifest",
         "type": "object"
       },
+      "SandboxCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "bwrap_installed": {
+            "title": "Bwrap Installed",
+            "type": "boolean"
+          },
+          "bwrap_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bwrap Version"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "install_hint": {
+            "title": "Install Hint",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform",
+          "available",
+          "bwrap_installed",
+          "install_hint",
+          "detail"
+        ],
+        "title": "SandboxCapabilities",
+        "type": "object"
+      },
+      "SandboxRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "command_preview": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Command Preview",
+            "type": "array"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "stderr": {
+            "title": "Stderr",
+            "type": "string"
+          },
+          "stdout": {
+            "title": "Stdout",
+            "type": "string"
+          },
+          "timed_out": {
+            "title": "Timed Out",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "exit_code",
+          "timed_out",
+          "duration_ms",
+          "stdout",
+          "stderr",
+          "command_preview"
+        ],
+        "title": "SandboxRunResult",
+        "type": "object"
+      },
       "SavedBlindVote": {
         "additionalProperties": false,
         "properties": {
@@ -7255,6 +7468,239 @@
           "diff_summary"
         ],
         "title": "ScriptArtifact",
+        "type": "object"
+      },
+      "ScriptExecutionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SandboxRunResult"
+          },
+          "script": {
+            "$ref": "#/components/schemas/ScriptJobRecord"
+          }
+        },
+        "required": [
+          "script",
+          "result"
+        ],
+        "title": "ScriptExecutionResponse",
+        "type": "object"
+      },
+      "ScriptJobRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_by_user": {
+            "default": false,
+            "title": "Approved By User",
+            "type": "boolean"
+          },
+          "author": {
+            "enum": [
+              "user",
+              "agent"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "engine_id": {
+            "enum": [
+              "unsloth",
+              "hf_trl",
+              "tabular_ml",
+              "pytorch_sandbox",
+              "axolotl",
+              "verl"
+            ],
+            "title": "Engine Id",
+            "type": "string"
+          },
+          "job_type": {
+            "enum": [
+              "dataset_transform",
+              "custom_eval",
+              "ml_baseline",
+              "scripted_train"
+            ],
+            "title": "Job Type",
+            "type": "string"
+          },
+          "last_metrics": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Last Metrics",
+            "type": "array"
+          },
+          "last_run_status": {
+            "default": "idle",
+            "enum": [
+              "idle",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Last Run Status",
+            "type": "string"
+          },
+          "last_run_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Summary"
+          },
+          "last_stderr": {
+            "default": "",
+            "title": "Last Stderr",
+            "type": "string"
+          },
+          "last_stdout": {
+            "default": "",
+            "title": "Last Stdout",
+            "type": "string"
+          },
+          "promoted_recipe_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted Recipe Id"
+          },
+          "published_dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Dataset Id"
+          },
+          "published_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Version Id"
+          },
+          "sandbox_permissions": {
+            "default": [
+              "No network (--unshare-net)",
+              "Read-only dataset & runtime mounts (--ro-bind)",
+              "Writable /work and /work/outbox only",
+              "Host secrets & ~/.ssh completely hidden (--clearenv)"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Sandbox Permissions",
+            "type": "array"
+          },
+          "script_id": {
+            "title": "Script Id",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "smoke_test_status": {
+            "default": "not_run",
+            "enum": [
+              "not_run",
+              "passed",
+              "failed"
+            ],
+            "title": "Smoke Test Status",
+            "type": "string"
+          },
+          "smoke_test_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smoke Test Summary"
+          },
+          "source_code": {
+            "title": "Source Code",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "script_id",
+          "title",
+          "job_type",
+          "engine_id",
+          "author",
+          "source_code",
+          "sha256",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ScriptJobRecord",
+        "type": "object"
+      },
+      "ScriptListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/SandboxCapabilities"
+          },
+          "scripts": {
+            "items": {
+              "$ref": "#/components/schemas/ScriptJobRecord"
+            },
+            "title": "Scripts",
+            "type": "array"
+          },
+          "templates": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Templates",
+            "type": "object"
+          }
+        },
+        "required": [
+          "capabilities",
+          "scripts",
+          "templates"
+        ],
+        "title": "ScriptListResponse",
         "type": "object"
       },
       "SecretListResponse": {
@@ -8774,6 +9220,31 @@
           "headline"
         ],
         "title": "TrainingStatus",
+        "type": "object"
+      },
+      "UpdateScriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approve"
+          },
+          "source_code": {
+            "title": "Source Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_code"
+        ],
+        "title": "UpdateScriptRequest",
         "type": "object"
       },
       "ValidationError": {
@@ -12574,6 +13045,316 @@
         "summary": "Run Tabular Baseline Route",
         "tags": [
           "runtimes"
+        ]
+      }
+    },
+    "/api/scripts": {
+      "get": {
+        "operationId": "listSandboxedScripts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sandboxed Scripts",
+        "tags": [
+          "scripts"
+        ]
+      },
+      "post": {
+        "operationId": "createSandboxedScript",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptJobRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Sandboxed Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}": {
+      "put": {
+        "operationId": "updateSandboxedScript",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptJobRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Sandboxed Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/approve": {
+      "post": {
+        "operationId": "approveSandboxedScript",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptJobRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Sandboxed Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/execute": {
+      "post": {
+        "operationId": "executeSandboxedScript",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptExecutionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Execute Sandboxed Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/promote": {
+      "post": {
+        "operationId": "promoteSandboxedScript",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptJobRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Promote Sandboxed Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/smoke-test": {
+      "post": {
+        "operationId": "smokeTestSandboxedScript",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptExecutionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Smoke Test Sandboxed Script",
+        "tags": [
+          "scripts"
         ]
       }
     },
