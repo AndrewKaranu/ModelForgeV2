@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "engine_id": "pytorch_sandbox",
+  "display_name": "Custom PyTorch Sandbox (Linux Bubblewrap + modelforge_sdk)",
+  "description": "Isolated Linux Bubblewrap sandbox runtime for agent-authored or user-authored PyTorch, data transform, custom eval, and ML scripts with mandatory 2-step smoke tests.",
+  "platforms": ["linux-x86_64"],
+  "requires_gpu": false,
+  "supported_methods": ["custom_script", "sft"],
+  "supported_export_targets": ["adapter_zip", "merged", "joblib"],
+  "stage_entrypoint": "stage.py",
+  "eval_entrypoint": null,
+  "recipe_dirs": [],
+  "install_hint": "cd runtimes/pytorch-sandbox && uv sync"
+}

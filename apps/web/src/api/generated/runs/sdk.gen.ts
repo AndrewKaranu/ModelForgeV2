@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CompareExperimentRevisionsData, CompareExperimentRevisionsErrors, CompareExperimentRevisionsResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, DeleteAgentSecretData, DeleteAgentSecretErrors, DeleteAgentSecretResponses, DiscoverAgentBackendsData, DiscoverAgentBackendsResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, GetAgentSessionData, GetAgentSessionErrors, GetAgentSessionResponses, GetApoRunData, GetApoRunErrors, GetApoRunResponses, GetCanaryStatusData, GetCanaryStatusResponses, GetComparisonMetricsData, GetComparisonMetricsErrors, GetComparisonMetricsResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ImportCanaryReportData, ImportCanaryReportErrors, ImportCanaryReportResponses, ListAgentSecretsData, ListAgentSecretsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListApoRunsData, ListApoRunsErrors, ListApoRunsResponses, ListBlindVotesData, ListBlindVotesErrors, ListBlindVotesResponses, ListCanaryRecordsData, ListCanaryRecordsErrors, ListCanaryRecordsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRubricJudgmentsData, ListRubricJudgmentsErrors, ListRubricJudgmentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListRuntimesData, ListRuntimesResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, ListTabularBaselinesData, ListTabularBaselinesErrors, ListTabularBaselinesResponses, PreviewTokenMasksData, PreviewTokenMasksErrors, PreviewTokenMasksResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RecommendRuntimeData, RecommendRuntimeErrors, RecommendRuntimeResponses, ResolveAgentPermissionData, ResolveAgentPermissionErrors, ResolveAgentPermissionResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, RunAgentTurnData, RunAgentTurnErrors, RunAgentTurnResponses, RunApoOptimizationData, RunApoOptimizationErrors, RunApoOptimizationResponses, RunRubricJudgeData, RunRubricJudgeErrors, RunRubricJudgeResponses, RunTabularBaselineData, RunTabularBaselineErrors, RunTabularBaselineResponses, SaveBlindVoteData, SaveBlindVoteErrors, SaveBlindVoteResponses, SetAgentSecretData, SetAgentSecretErrors, SetAgentSecretResponses, SetExperimentCanaryPreferenceData, SetExperimentCanaryPreferenceErrors, SetExperimentCanaryPreferenceResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, StreamAgentSessionEventsData, StreamAgentSessionEventsErrors, StreamAgentSessionEventsResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses } from './types.gen';
+import type { AddLocalRecipeData, AddLocalRecipeErrors, AddLocalRecipeResponses, ApproveExperimentStageData, ApproveExperimentStageErrors, ApproveExperimentStageResponses, ApproveSandboxedScriptData, ApproveSandboxedScriptErrors, ApproveSandboxedScriptResponses, AvailabilityApiPlaygroundAvailabilityGetData, AvailabilityApiPlaygroundAvailabilityGetResponses, CancelExperimentData, CancelExperimentErrors, CancelExperimentResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CheckRunExportReadinessData, CheckRunExportReadinessErrors, CheckRunExportReadinessResponses, CompareEvaluationsData, CompareEvaluationsErrors, CompareEvaluationsResponses, CompareExperimentData, CompareExperimentErrors, CompareExperimentResponses, CompareExperimentRevisionsData, CompareExperimentRevisionsErrors, CompareExperimentRevisionsResponses, ComparePromptApiPlaygroundRunIdPostData, ComparePromptApiPlaygroundRunIdPostErrors, ComparePromptApiPlaygroundRunIdPostResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateExperimentData, CreateExperimentErrors, CreateExperimentResponses, CreateSandboxedScriptData, CreateSandboxedScriptErrors, CreateSandboxedScriptResponses, DeleteAgentSecretData, DeleteAgentSecretErrors, DeleteAgentSecretResponses, DiscoverAgentBackendsData, DiscoverAgentBackendsResponses, DownloadDeploymentExportData, DownloadDeploymentExportErrors, DownloadDeploymentExportResponses, DownloadRunExportData, DownloadRunExportErrors, DownloadRunExportResponses, EnrollSshWorkerData, EnrollSshWorkerErrors, EnrollSshWorkerResponses, ExecuteSandboxedScriptData, ExecuteSandboxedScriptErrors, ExecuteSandboxedScriptResponses, GetAgentSessionData, GetAgentSessionErrors, GetAgentSessionResponses, GetApoRunData, GetApoRunErrors, GetApoRunResponses, GetCanaryStatusData, GetCanaryStatusResponses, GetComparisonMetricsData, GetComparisonMetricsErrors, GetComparisonMetricsResponses, GetComputeInstallPlanData, GetComputeInstallPlanErrors, GetComputeInstallPlanResponses, GetComputeInventoryData, GetComputeInventoryErrors, GetComputeInventoryResponses, GetDeploymentExportsData, GetDeploymentExportsErrors, GetDeploymentExportsResponses, GetExperimentData, GetExperimentErrors, GetExperimentResponses, GetRunArtifactData, GetRunArtifactErrors, GetRunArtifactResponses, GetRunAttemptOutputData, GetRunAttemptOutputErrors, GetRunAttemptOutputResponses, GetRunAttemptPreflightData, GetRunAttemptPreflightErrors, GetRunAttemptPreflightResponses, GetRunData, GetRunErrors, GetRunResponses, GetSshEnrollmentOptionsData, GetSshEnrollmentOptionsResponses, GetTrainingOptionsData, GetTrainingOptionsResponses, ImportCanaryReportData, ImportCanaryReportErrors, ImportCanaryReportResponses, ListAgentSecretsData, ListAgentSecretsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListApoRunsData, ListApoRunsErrors, ListApoRunsResponses, ListBlindVotesData, ListBlindVotesErrors, ListBlindVotesResponses, ListCanaryRecordsData, ListCanaryRecordsErrors, ListCanaryRecordsResponses, ListExperimentsData, ListExperimentsErrors, ListExperimentsResponses, ListRubricJudgmentsData, ListRubricJudgmentsErrors, ListRubricJudgmentsResponses, ListRunAttemptsData, ListRunAttemptsErrors, ListRunAttemptsResponses, ListRunCheckpointsData, ListRunCheckpointsErrors, ListRunCheckpointsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ListRunsData, ListRunsErrors, ListRunsResponses, ListRuntimesData, ListRuntimesResponses, ListSandboxedScriptsData, ListSandboxedScriptsResponses, ListSshWorkersData, ListSshWorkersErrors, ListSshWorkersResponses, ListTabularBaselinesData, ListTabularBaselinesErrors, ListTabularBaselinesResponses, PreviewTokenMasksData, PreviewTokenMasksErrors, PreviewTokenMasksResponses, PromoteSandboxedScriptData, PromoteSandboxedScriptErrors, PromoteSandboxedScriptResponses, RecheckComputeInventoryData, RecheckComputeInventoryErrors, RecheckComputeInventoryResponses, RecheckSshWorkerData, RecheckSshWorkerErrors, RecheckSshWorkerResponses, RecommendRuntimeData, RecommendRuntimeErrors, RecommendRuntimeResponses, ResolveAgentPermissionData, ResolveAgentPermissionErrors, ResolveAgentPermissionResponses, RetryExperimentRunData, RetryExperimentRunErrors, RetryExperimentRunResponses, RetryRunData, RetryRunErrors, RetryRunResponses, ReviseExperimentData, ReviseExperimentErrors, ReviseExperimentResponses, RunAgentTurnData, RunAgentTurnErrors, RunAgentTurnResponses, RunApoOptimizationData, RunApoOptimizationErrors, RunApoOptimizationResponses, RunRubricJudgeData, RunRubricJudgeErrors, RunRubricJudgeResponses, RunTabularBaselineData, RunTabularBaselineErrors, RunTabularBaselineResponses, SaveBlindVoteData, SaveBlindVoteErrors, SaveBlindVoteResponses, SetAgentSecretData, SetAgentSecretErrors, SetAgentSecretResponses, SetExperimentCanaryPreferenceData, SetExperimentCanaryPreferenceErrors, SetExperimentCanaryPreferenceResponses, SmokeTestSandboxedScriptData, SmokeTestSandboxedScriptErrors, SmokeTestSandboxedScriptResponses, StartDeploymentExportData, StartDeploymentExportErrors, StartDeploymentExportResponses, StreamAgentSessionEventsData, StreamAgentSessionEventsErrors, StreamAgentSessionEventsResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, TestComputeGpuData, TestComputeGpuErrors, TestComputeGpuResponses, UpdateSandboxedScriptData, UpdateSandboxedScriptErrors, UpdateSandboxedScriptResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -517,6 +517,76 @@ export const runTabularBaseline = <ThrowOnError extends boolean = false>(options
         ...options.headers
     }
 });
+
+/**
+ * List Sandboxed Scripts
+ */
+export const listSandboxedScripts = <ThrowOnError extends boolean = false>(options?: Options<ListSandboxedScriptsData, ThrowOnError>): RequestResult<ListSandboxedScriptsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListSandboxedScriptsResponses, unknown, ThrowOnError>({ url: '/api/scripts', ...options });
+
+/**
+ * Create Sandboxed Script
+ */
+export const createSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<CreateSandboxedScriptData, ThrowOnError>): RequestResult<CreateSandboxedScriptResponses, CreateSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).post<CreateSandboxedScriptResponses, CreateSandboxedScriptErrors, ThrowOnError>({
+    url: '/api/scripts',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Update Sandboxed Script
+ */
+export const updateSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<UpdateSandboxedScriptData, ThrowOnError>): RequestResult<UpdateSandboxedScriptResponses, UpdateSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).put<UpdateSandboxedScriptResponses, UpdateSandboxedScriptErrors, ThrowOnError>({
+    url: '/api/scripts/{script_id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Approve Sandboxed Script
+ */
+export const approveSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<ApproveSandboxedScriptData, ThrowOnError>): RequestResult<ApproveSandboxedScriptResponses, ApproveSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).post<ApproveSandboxedScriptResponses, ApproveSandboxedScriptErrors, ThrowOnError>({
+    url: '/api/scripts/{script_id}/approve',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Execute Sandboxed Script
+ */
+export const executeSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<ExecuteSandboxedScriptData, ThrowOnError>): RequestResult<ExecuteSandboxedScriptResponses, ExecuteSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).post<ExecuteSandboxedScriptResponses, ExecuteSandboxedScriptErrors, ThrowOnError>({
+    url: '/api/scripts/{script_id}/execute',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Promote Sandboxed Script
+ */
+export const promoteSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<PromoteSandboxedScriptData, ThrowOnError>): RequestResult<PromoteSandboxedScriptResponses, PromoteSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).post<PromoteSandboxedScriptResponses, PromoteSandboxedScriptErrors, ThrowOnError>({
+    url: '/api/scripts/{script_id}/promote',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Smoke Test Sandboxed Script
+ */
+export const smokeTestSandboxedScript = <ThrowOnError extends boolean = false>(options: Options<SmokeTestSandboxedScriptData, ThrowOnError>): RequestResult<SmokeTestSandboxedScriptResponses, SmokeTestSandboxedScriptErrors, ThrowOnError> => (options.client ?? client).post<SmokeTestSandboxedScriptResponses, SmokeTestSandboxedScriptErrors, ThrowOnError>({ url: '/api/scripts/{script_id}/smoke-test', ...options });
 
 /**
  * Training Options

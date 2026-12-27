@@ -9,6 +9,7 @@ import { dataPath, importPath, versionPath } from '../data/dataset-ui';
 import { experimentPath, experimentsPath, modeName, newExperimentPath, phaseStatus } from '../experiments/experiment-data';
 import { firstRunPath } from '../onboarding/first-run';
 import { Badge, Time } from '../runs/status';
+import { CodeDiffDrawer } from '../scripts/code-diff-drawer';
 import { computePath } from '../settings/compute-data';
 import { modelsPath } from '../models/models-page';
 
@@ -134,6 +135,7 @@ export function StudioHome({
           )}
         </section>
       </div>
+      <CodeDiffDrawer runClient={runClient} />
     </>
   );
 }
