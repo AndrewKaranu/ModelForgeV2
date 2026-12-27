@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "recipe_id": "qwen2.5-coder-1.5b-instruct-dense-lora",
+  "recipe_version": 1,
+  "status": "verified",
+  "display_name": "Qwen2.5-Coder 1.5B Instruct, Dense LoRA (bf16 · Direct GGUF/Ollama Export)",
+  "base_model": {
+    "repo_id": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+    "revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a"
+  },
+  "tokenizer_revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+  "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+  "chat_template_kwargs": {},
+  "supports_system_role": true,
+  "supports_tools": true,
+  "supports_packing": false,
+  "lora_target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ],
+  "allowed_quantization": [
+    "none",
+    "4bit"
+  ],
+  "max_seq_length_limit": 2048,
+  "runtime_id": "mf-hf-trl-v1",
+  "tool_format": "qwen_json",
+  "engine_id": "hf_trl",
+  "supported_methods": ["sft", "dpo", "orpo"],
+  "defaults": {
+    "epochs": null,
+    "max_steps": 30,
+    "learning_rate": 0.0002,
+    "per_device_batch_size": 2,
+    "gradient_accumulation_steps": 4,
+    "warmup_steps": 3,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "lora_dropout": 0.0,
+    "quantization": "none",
+    "max_seq_length": 2048,
+    "seed": 3407,
+    "loss_target": "assistant_only",
+    "packing": false,
+    "eval_every_steps": 10,
+    "save_every_steps": 10,
+    "keep_checkpoints": 3
+  }
+}

@@ -3,6 +3,7 @@ import type { ComputeInventory, GpuTestResult, InstallPlan } from '../api/genera
 import type { Client } from '../api/generated/runs/client';
 import { Badge, Time } from '../runs/status';
 import { AgentsPanel } from './agents-panel';
+import { EnginesPanel } from './engines-panel';
 import { SshEnrollmentForm } from './ssh-enrollment-form';
 import { RuntimeApplyPanel } from './runtime-apply-panel';
 import type { SavedWorkers, WorkerCheck } from './compute-data';
@@ -371,6 +372,7 @@ export function ComputePage({ client }: { client: Client }) {
           </section>
         </div>
       )}
+      <EnginesPanel client={client} />
       <AgentsPanel client={client} />
     </>
   );

@@ -34,6 +34,7 @@ _SUFFIX = {"merged": "merged-safetensors.zip", "gguf": "q4_k_m.gguf", "ollama": 
 _SAFE_FILES = {
     "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
     "chat_template.jinja", "model.safetensors.index.json", "vocab.json", "merges.txt", "tokenizer.model",
+    "modelforge-merge-provenance.json",
 }
 _LOGGER = logging.getLogger(__name__)
 # Prior exports could contain quantized/wrapped weights. Never consume them as validated output.
@@ -86,12 +87,16 @@ class ExportConfig:
 
     def unavailable(self, target: Target, *, reusable_gguf: bool = False,
                     manifest: ModelArtifactManifest | None = None) -> str | None:
-        if manifest is not None and manifest.base_model.repo_id in _PREQUANTIZED_BASES:
+        if (
+            manifest is not None
+            and manifest.base_model.repo_id in _PREQUANTIZED_BASES
+            and manifest.resolved_config.recipe.dense_merge_base is None
+        ):
             return _UNSUPPORTED_BASE
         if target == "ollama" and reusable_gguf:
             return None
         if sys.platform != "linux" or not self.runtime_python or not self.runtime_python.is_file():
-            return "Configure the local Unsloth training runtime on Linux or WSL2 before building a deployment export."
+            return "Configure a local Linux/WSL2 training runtime (Unsloth or HF TRL) before building a deployment export."
         if target != "merged":
             if not self.converter or not self.converter.is_file() or self.converter.name != "convert_hf_to_gguf.py":
                 return "Set MODELFORGE_GGUF_CONVERTER to the absolute path of llama.cpp’s convert_hf_to_gguf.py."

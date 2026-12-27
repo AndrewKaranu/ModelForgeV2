@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "engine_id": "tabular_ml",
+  "display_name": "Classical ML / Tabular Baseline (CPU)",
+  "description": "Fast CPU-only TF-IDF + LogisticRegression / LinearSVC / Gradient Boosted Trees baseline for text classification & structured tabular datasets.",
+  "platforms": ["linux-x86_64", "darwin-arm64", "darwin-x86_64"],
+  "requires_gpu": false,
+  "supported_methods": ["classical_ml"],
+  "supported_export_targets": ["joblib"],
+  "stage_entrypoint": "runner.py",
+  "eval_entrypoint": null,
+  "recipe_dirs": [],
+  "install_hint": "cd runtimes/tabular-ml && uv sync"
+}

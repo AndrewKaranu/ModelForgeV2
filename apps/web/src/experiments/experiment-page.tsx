@@ -15,6 +15,7 @@ import { ApoPanel } from './apo-panel';
 import { AuditScorecard } from './audit-scorecard';
 import { CanaryPanel } from './canary-panel';
 import { RevisionMatrix } from './revision-matrix';
+import { TabularBaselinePanel } from './tabular-baseline-panel';
 import { startPolling, wakeOnReturn } from '../polling';
 import type { Polling } from '../polling';
 import { AdapterDownload } from '../runs/adapter-download';
@@ -409,6 +410,7 @@ export function ExperimentPage({ client, runClient, revisionId }: { client: Data
       </section>
 
       {revisions && <RevisionMatrix comparison={revisions} />}
+      <TabularBaselinePanel runClient={runClient} view={view} />
       <ApoPanel runClient={runClient} view={view} />
       <CanaryPanel runClient={runClient} revisionId={view.revision_id} adapterRunId={trainingRun} />
 

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "engine_id": "hf_trl",
+  "display_name": "Hugging Face TRL + PEFT + Accelerate",
+  "description": "General-purpose dense LoRA & QLoRA engine supporting SFT, DPO, ORPO, KTO, SimPO, GRPO, multi-GPU Accelerate, and direct Merged/GGUF/Ollama export.",
+  "platforms": ["linux-x86_64"],
+  "requires_gpu": true,
+  "supported_methods": ["sft", "dpo", "orpo", "kto", "simpo", "grpo"],
+  "supported_export_targets": ["adapter_zip", "merged", "gguf", "ollama"],
+  "stage_entrypoint": "stage.py",
+  "eval_entrypoint": "eval_stage.py",
+  "recipe_dirs": ["recipes"],
+  "install_hint": "cd runtimes/hf-trl && uv sync"
+}

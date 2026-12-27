@@ -2342,6 +2342,67 @@
         "title": "DownloadEstimate",
         "type": "object"
       },
+      "EngineRecommendation": {
+        "additionalProperties": false,
+        "properties": {
+          "engine_id": {
+            "enum": [
+              "unsloth",
+              "hf_trl",
+              "tabular_ml",
+              "pytorch_sandbox",
+              "axolotl",
+              "verl"
+            ],
+            "title": "Engine Id",
+            "type": "string"
+          },
+          "fallback_engine_id": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unsloth",
+                  "hf_trl",
+                  "tabular_ml",
+                  "pytorch_sandbox",
+                  "axolotl",
+                  "verl"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Engine Id"
+          },
+          "method": {
+            "enum": [
+              "sft",
+              "dpo",
+              "orpo",
+              "kto",
+              "simpo",
+              "grpo",
+              "classical_ml",
+              "custom_script"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine_id",
+          "method",
+          "rationale"
+        ],
+        "title": "EngineRecommendation",
+        "type": "object"
+      },
       "EvalAdapterModel": {
         "additionalProperties": false,
         "description": "The identity and lineage read from the exact adapter manifest at submission.",
@@ -5201,9 +5262,38 @@
           "defaults": {
             "$ref": "#/components/schemas/SftSettings"
           },
+          "dense_merge_base": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BaseModelRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
+          },
+          "engine_id": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unsloth",
+                  "hf_trl",
+                  "tabular_ml",
+                  "pytorch_sandbox",
+                  "axolotl",
+                  "verl"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Id"
           },
           "local_worker_sha256": {
             "anyOf": [
@@ -5256,6 +5346,30 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "supported_methods": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "sft",
+                    "dpo",
+                    "orpo",
+                    "kto",
+                    "simpo",
+                    "grpo",
+                    "classical_ml",
+                    "custom_script"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Methods"
           },
           "supports_packing": {
             "title": "Supports Packing",
@@ -6745,6 +6859,83 @@
         "title": "RunEvent",
         "type": "object"
       },
+      "RuntimeCatalogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeEngineStatus"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/ModelRecipe"
+            },
+            "title": "Recipes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "platform",
+          "engines",
+          "recipes"
+        ],
+        "title": "RuntimeCatalogResponse",
+        "type": "object"
+      },
+      "RuntimeEngineStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "installed": {
+            "title": "Installed",
+            "type": "boolean"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/RuntimeManifest"
+          },
+          "platform_supported": {
+            "title": "Platform Supported",
+            "type": "boolean"
+          },
+          "recipe_count": {
+            "minimum": 0.0,
+            "title": "Recipe Count",
+            "type": "integer"
+          },
+          "recipe_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipe Ids",
+            "type": "array"
+          },
+          "usable": {
+            "title": "Usable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "manifest",
+          "installed",
+          "platform_supported",
+          "usable",
+          "recipe_count",
+          "detail"
+        ],
+        "title": "RuntimeEngineStatus",
+        "type": "object"
+      },
       "RuntimeFingerprint": {
         "additionalProperties": false,
         "description": "The software and hardware that actually executed a step.",
@@ -6824,6 +7015,126 @@
           "packages"
         ],
         "title": "RuntimeFingerprint",
+        "type": "object"
+      },
+      "RuntimeManifest": {
+        "additionalProperties": false,
+        "description": "Declarative `runtime.json` shipped inside each `runtimes/<engine_id>/` directory.",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "engine_id": {
+            "enum": [
+              "unsloth",
+              "hf_trl",
+              "tabular_ml",
+              "pytorch_sandbox",
+              "axolotl",
+              "verl"
+            ],
+            "title": "Engine Id",
+            "type": "string"
+          },
+          "eval_entrypoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eval Entrypoint"
+          },
+          "install_hint": {
+            "title": "Install Hint",
+            "type": "string"
+          },
+          "platforms": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Platforms",
+            "type": "array"
+          },
+          "recipe_dirs": {
+            "default": [
+              "recipes"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipe Dirs",
+            "type": "array"
+          },
+          "requires_gpu": {
+            "title": "Requires Gpu",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "stage_entrypoint": {
+            "title": "Stage Entrypoint",
+            "type": "string"
+          },
+          "supported_export_targets": {
+            "items": {
+              "enum": [
+                "adapter_zip",
+                "merged",
+                "gguf",
+                "ollama",
+                "joblib"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Supported Export Targets",
+            "type": "array"
+          },
+          "supported_methods": {
+            "items": {
+              "enum": [
+                "sft",
+                "dpo",
+                "orpo",
+                "kto",
+                "simpo",
+                "grpo",
+                "classical_ml",
+                "custom_script"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Supported Methods",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "engine_id",
+          "display_name",
+          "description",
+          "platforms",
+          "requires_gpu",
+          "supported_methods",
+          "supported_export_targets",
+          "stage_entrypoint",
+          "install_hint"
+        ],
+        "title": "RuntimeManifest",
         "type": "object"
       },
       "SavedBlindVote": {
@@ -7982,6 +8293,171 @@
           "status"
         ],
         "title": "SuiteComparison",
+        "type": "object"
+      },
+      "TabularBaselineListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "baselines": {
+            "items": {
+              "$ref": "#/components/schemas/TabularBaselineReport"
+            },
+            "title": "Baselines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baselines"
+        ],
+        "title": "TabularBaselineListResponse",
+        "type": "object"
+      },
+      "TabularBaselineReport": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy": {
+            "minimum": 0.0,
+            "title": "Accuracy",
+            "type": "number"
+          },
+          "artifact_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Artifact Sha256",
+            "type": "string"
+          },
+          "backend_used": {
+            "enum": [
+              "sklearn",
+              "builtin_tfidf_nb"
+            ],
+            "title": "Backend Used",
+            "type": "string"
+          },
+          "baseline_id": {
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/ClassificationMetrics"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "macro_f1": {
+            "minimum": 0.0,
+            "title": "Macro F1",
+            "type": "number"
+          },
+          "preset": {
+            "enum": [
+              "tfidf_logreg",
+              "tfidf_linearsvc",
+              "tfidf_gbm"
+            ],
+            "title": "Preset",
+            "type": "string"
+          },
+          "test_correct": {
+            "minimum": 0.0,
+            "title": "Test Correct",
+            "type": "integer"
+          },
+          "test_suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "test_total": {
+            "minimum": 0.0,
+            "title": "Test Total",
+            "type": "integer"
+          },
+          "train_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "train_rows": {
+            "minimum": 0.0,
+            "title": "Train Rows",
+            "type": "integer"
+          },
+          "weighted_f1": {
+            "minimum": 0.0,
+            "title": "Weighted F1",
+            "type": "number"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "created_at",
+          "preset",
+          "backend_used",
+          "train_dataset",
+          "test_suite",
+          "train_rows",
+          "test_total",
+          "test_correct",
+          "accuracy",
+          "macro_f1",
+          "weighted_f1",
+          "duration_ms",
+          "artifact_sha256",
+          "classification"
+        ],
+        "title": "TabularBaselineReport",
+        "type": "object"
+      },
+      "TabularBaselineRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "experiment_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Revision Id"
+          },
+          "preset": {
+            "default": "tfidf_logreg",
+            "enum": [
+              "tfidf_logreg",
+              "tfidf_linearsvc",
+              "tfidf_gbm"
+            ],
+            "title": "Preset",
+            "type": "string"
+          },
+          "test_suite": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          },
+          "train_dataset": {
+            "$ref": "#/components/schemas/DatasetVersionRef"
+          }
+        },
+        "required": [
+          "train_dataset",
+          "test_suite"
+        ],
+        "title": "TabularBaselineRequest",
         "type": "object"
       },
       "TokenMaskPreview": {
@@ -11892,6 +12368,212 @@
         "summary": "Retry Run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/runtimes": {
+      "get": {
+        "operationId": "listRuntimes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeCatalogResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Runtimes",
+        "tags": [
+          "runtimes"
+        ]
+      }
+    },
+    "/api/runtimes/recommend": {
+      "get": {
+        "operationId": "recommendRuntime",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "method",
+            "required": false,
+            "schema": {
+              "default": "sft",
+              "enum": [
+                "sft",
+                "dpo",
+                "orpo",
+                "kto",
+                "simpo",
+                "grpo",
+                "classical_ml",
+                "custom_script"
+              ],
+              "title": "Method",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dataset_rows",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Dataset Rows",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "has_gpu",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Has Gpu",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "require_dense_export",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Require Dense Export",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "num_gpus",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Num Gpus",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineRecommendation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recommend Runtime Route",
+        "tags": [
+          "runtimes"
+        ]
+      }
+    },
+    "/api/runtimes/tabular-ml/baselines": {
+      "get": {
+        "operationId": "listTabularBaselines",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "experiment_revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Experiment Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabularBaselineListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Tabular Baselines",
+        "tags": [
+          "runtimes"
+        ]
+      }
+    },
+    "/api/runtimes/tabular-ml/run": {
+      "post": {
+        "operationId": "runTabularBaseline",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TabularBaselineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabularBaselineReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Tabular Baseline Route",
+        "tags": [
+          "runtimes"
         ]
       }
     },

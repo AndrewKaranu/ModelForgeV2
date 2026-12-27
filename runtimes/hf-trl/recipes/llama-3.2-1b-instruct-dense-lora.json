@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "recipe_id": "llama-3.2-1b-instruct-dense-lora",
+  "recipe_version": 1,
+  "status": "unverified",
+  "display_name": "Llama 3.2 1B Instruct, Dense LoRA (bf16 · Direct GGUF/Ollama Export)",
+  "base_model": {
+    "repo_id": "meta-llama/Llama-3.2-1B-Instruct",
+    "revision": "9213176726f574b556790deb65791e0c5aa438b6"
+  },
+  "tokenizer_revision": "9213176726f574b556790deb65791e0c5aa438b6",
+  "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+  "chat_template_kwargs": {
+    "date_string": "26 Jul 2024"
+  },
+  "supports_system_role": true,
+  "supports_tools": true,
+  "supports_packing": false,
+  "lora_target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ],
+  "allowed_quantization": [
+    "none",
+    "4bit"
+  ],
+  "max_seq_length_limit": 2048,
+  "runtime_id": "mf-hf-trl-v1",
+  "engine_id": "hf_trl",
+  "supported_methods": ["sft", "dpo", "orpo"],
+  "defaults": {
+    "epochs": null,
+    "max_steps": 30,
+    "learning_rate": 0.0002,
+    "per_device_batch_size": 2,
+    "gradient_accumulation_steps": 4,
+    "warmup_steps": 3,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "lora_dropout": 0.0,
+    "quantization": "none",
+    "max_seq_length": 2048,
+    "seed": 3407,
+    "loss_target": "assistant_only",
+    "packing": false,
+    "eval_every_steps": 10,
+    "save_every_steps": 10,
+    "keep_checkpoints": 3
+  }
+}
