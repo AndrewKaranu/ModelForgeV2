@@ -1159,6 +1159,121 @@
         "title": "AuditVerdict",
         "type": "object"
       },
+      "AxolotlCompileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "base_model_repo_id": {
+            "title": "Base Model Repo Id",
+            "type": "string"
+          },
+          "base_model_revision": {
+            "title": "Base Model Revision",
+            "type": "string"
+          },
+          "bf16": {
+            "default": true,
+            "title": "Bf16",
+            "type": "boolean"
+          },
+          "dataset_path": {
+            "default": "/work/inputs/train.jsonl",
+            "title": "Dataset Path",
+            "type": "string"
+          },
+          "distributed": {
+            "default": "single_gpu",
+            "enum": [
+              "single_gpu",
+              "deepspeed_zero2",
+              "deepspeed_zero3",
+              "fsdp"
+            ],
+            "title": "Distributed",
+            "type": "string"
+          },
+          "gradient_accumulation_steps": {
+            "default": 4,
+            "exclusiveMinimum": 0.0,
+            "title": "Gradient Accumulation Steps",
+            "type": "integer"
+          },
+          "learning_rate": {
+            "default": 0.0002,
+            "exclusiveMinimum": 0.0,
+            "title": "Learning Rate",
+            "type": "number"
+          },
+          "load_in_4bit": {
+            "default": true,
+            "title": "Load In 4Bit",
+            "type": "boolean"
+          },
+          "lora_alpha": {
+            "default": 32,
+            "exclusiveMinimum": 0.0,
+            "title": "Lora Alpha",
+            "type": "integer"
+          },
+          "lora_dropout": {
+            "default": 0.05,
+            "minimum": 0.0,
+            "title": "Lora Dropout",
+            "type": "number"
+          },
+          "lora_r": {
+            "default": 16,
+            "exclusiveMinimum": 0.0,
+            "title": "Lora R",
+            "type": "integer"
+          },
+          "micro_batch_size": {
+            "default": 2,
+            "exclusiveMinimum": 0.0,
+            "title": "Micro Batch Size",
+            "type": "integer"
+          },
+          "multimodal": {
+            "default": false,
+            "title": "Multimodal",
+            "type": "boolean"
+          },
+          "num_epochs": {
+            "default": 1,
+            "exclusiveMinimum": 0.0,
+            "title": "Num Epochs",
+            "type": "integer"
+          },
+          "output_dir": {
+            "default": "/work/outbox/model",
+            "title": "Output Dir",
+            "type": "string"
+          },
+          "sample_packing": {
+            "default": false,
+            "title": "Sample Packing",
+            "type": "boolean"
+          },
+          "seed": {
+            "default": 3407,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "sequence_len": {
+            "default": 2048,
+            "exclusiveMinimum": 0.0,
+            "maximum": 32768.0,
+            "minimum": 128.0,
+            "title": "Sequence Len",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_model_repo_id",
+          "base_model_revision"
+        ],
+        "title": "AxolotlCompileRequest",
+        "type": "object"
+      },
       "BaseModelRef": {
         "additionalProperties": false,
         "description": "A model repository pinned to an immutable commit, never a branch or tag.",
@@ -1886,6 +2001,87 @@
           "structured_applicable"
         ],
         "title": "ComparisonAdvancedMetrics",
+        "type": "object"
+      },
+      "CompiledAxolotlConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "config_dict": {
+            "additionalProperties": true,
+            "title": "Config Dict",
+            "type": "object"
+          },
+          "config_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "distributed": {
+            "enum": [
+              "single_gpu",
+              "deepspeed_zero2",
+              "deepspeed_zero3",
+              "fsdp"
+            ],
+            "title": "Distributed",
+            "type": "string"
+          },
+          "yaml_text": {
+            "title": "Yaml Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_sha256",
+          "distributed",
+          "config_dict",
+          "yaml_text"
+        ],
+        "title": "CompiledAxolotlConfig",
+        "type": "object"
+      },
+      "CompiledVerlSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "algorithm": {
+            "enum": [
+              "grpo",
+              "ppo"
+            ],
+            "title": "Algorithm",
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": true,
+            "title": "Config",
+            "type": "object"
+          },
+          "hydra_overrides": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hydra Overrides",
+            "type": "array"
+          },
+          "reward_script_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Reward Script Sha256",
+            "type": "string"
+          },
+          "spec_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Spec Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec_sha256",
+          "algorithm",
+          "reward_script_sha256",
+          "hydra_overrides",
+          "config"
+        ],
+        "title": "CompiledVerlSpec",
         "type": "object"
       },
       "ComputeApiError": {
@@ -4300,6 +4496,163 @@
           "state"
         ],
         "title": "ExportStatus",
+        "type": "object"
+      },
+      "FailureDiagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "title": "Change",
+            "type": "string"
+          },
+          "expected_pattern": {
+            "default": "",
+            "title": "Expected Pattern",
+            "type": "string"
+          },
+          "failure_note": {
+            "default": "",
+            "title": "Failure Note",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "kind",
+          "change"
+        ],
+        "title": "FailureDiagnostic",
+        "type": "object"
+      },
+      "FailureSynthesisRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "default": "local_simulator",
+            "enum": [
+              "local_simulator",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "base_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Run Id"
+          },
+          "confirm_external_send": {
+            "default": false,
+            "title": "Confirm External Send",
+            "type": "boolean"
+          },
+          "dataset_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Name"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FailureDiagnostic"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
+          "max_spend_usd": {
+            "default": 1.0,
+            "minimum": 0.0,
+            "title": "Max Spend Usd",
+            "type": "number"
+          },
+          "model_id": {
+            "default": "local/simulator",
+            "title": "Model Id",
+            "type": "string"
+          },
+          "parent_train_dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protected_test_suite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protected_validation_dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipe_mode": {
+            "default": "general_chat",
+            "enum": [
+              "general_chat",
+              "document_rag",
+              "code_specialist",
+              "structured_tool_use",
+              "reasoning_cot"
+            ],
+            "title": "Recipe Mode",
+            "type": "string"
+          },
+          "target_count": {
+            "default": 6,
+            "exclusiveMinimum": 0.0,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Target Count",
+            "type": "integer"
+          },
+          "tuned_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuned Run Id"
+          }
+        },
+        "title": "FailureSynthesisRequest",
         "type": "object"
       },
       "FieldAccuracy": {
@@ -8741,6 +9094,149 @@
         "title": "SuiteComparison",
         "type": "object"
       },
+      "SyntheticJobReport": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_synthetic_rows": {
+            "minimum": 0.0,
+            "title": "Accepted Synthetic Rows",
+            "type": "integer"
+          },
+          "backend": {
+            "enum": [
+              "local_simulator",
+              "openrouter",
+              "openai_compatible"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "estimated_spend_usd": {
+            "minimum": 0.0,
+            "title": "Estimated Spend Usd",
+            "type": "number"
+          },
+          "generated_candidates": {
+            "minimum": 0.0,
+            "title": "Generated Candidates",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "published_dataset_id": {
+            "title": "Published Dataset Id",
+            "type": "string"
+          },
+          "published_version_id": {
+            "title": "Published Version Id",
+            "type": "string"
+          },
+          "quarantined_duplicate_rows": {
+            "minimum": 0.0,
+            "title": "Quarantined Duplicate Rows",
+            "type": "integer"
+          },
+          "quarantined_invalid_rows": {
+            "minimum": 0.0,
+            "title": "Quarantined Invalid Rows",
+            "type": "integer"
+          },
+          "quarantined_leakage_rows": {
+            "minimum": 0.0,
+            "title": "Quarantined Leakage Rows",
+            "type": "integer"
+          },
+          "recipe_mode": {
+            "enum": [
+              "general_chat",
+              "document_rag",
+              "code_specialist",
+              "structured_tool_use",
+              "reasoning_cot"
+            ],
+            "title": "Recipe Mode",
+            "type": "string"
+          },
+          "source_base_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Base Run Id"
+          },
+          "source_tuned_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tuned Run Id"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "total_published_rows": {
+            "minimum": 0.0,
+            "title": "Total Published Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "created_at",
+          "recipe_mode",
+          "backend",
+          "model_id",
+          "generated_candidates",
+          "accepted_synthetic_rows",
+          "quarantined_leakage_rows",
+          "quarantined_duplicate_rows",
+          "quarantined_invalid_rows",
+          "estimated_spend_usd",
+          "published_dataset_id",
+          "published_version_id",
+          "total_published_rows",
+          "summary"
+        ],
+        "title": "SyntheticJobReport",
+        "type": "object"
+      },
+      "SyntheticJobsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/SyntheticJobReport"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "title": "SyntheticJobsResponse",
+        "type": "object"
+      },
       "TabularBaselineListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -9285,6 +9781,99 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerlGrpoRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "algorithm": {
+            "default": "grpo",
+            "enum": [
+              "grpo",
+              "ppo"
+            ],
+            "title": "Algorithm",
+            "type": "string"
+          },
+          "base_model_repo_id": {
+            "title": "Base Model Repo Id",
+            "type": "string"
+          },
+          "base_model_revision": {
+            "title": "Base Model Revision",
+            "type": "string"
+          },
+          "group_size": {
+            "default": 4,
+            "exclusiveMinimum": 0.0,
+            "maximum": 32.0,
+            "minimum": 2.0,
+            "title": "Group Size",
+            "type": "integer"
+          },
+          "kl_coef": {
+            "default": 0.01,
+            "minimum": 0.0,
+            "title": "Kl Coef",
+            "type": "number"
+          },
+          "learning_rate": {
+            "default": 1e-06,
+            "exclusiveMinimum": 0.0,
+            "title": "Learning Rate",
+            "type": "number"
+          },
+          "max_prompt_length": {
+            "default": 1024,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Prompt Length",
+            "type": "integer"
+          },
+          "max_response_length": {
+            "default": 512,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Response Length",
+            "type": "integer"
+          },
+          "num_gpus": {
+            "default": 1,
+            "exclusiveMinimum": 0.0,
+            "title": "Num Gpus",
+            "type": "integer"
+          },
+          "reward_script_id": {
+            "title": "Reward Script Id",
+            "type": "string"
+          },
+          "reward_script_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Reward Script Sha256",
+            "type": "string"
+          },
+          "rollout_engine": {
+            "default": "vllm",
+            "enum": [
+              "vllm",
+              "sglang",
+              "hf"
+            ],
+            "title": "Rollout Engine",
+            "type": "string"
+          },
+          "total_steps": {
+            "default": 20,
+            "exclusiveMinimum": 0.0,
+            "title": "Total Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_model_repo_id",
+          "base_model_revision",
+          "reward_script_id",
+          "reward_script_sha256"
+        ],
+        "title": "VerlGrpoRequest",
         "type": "object"
       },
       "WorkerContact": {
@@ -12863,6 +13452,47 @@
         ]
       }
     },
+    "/api/runtimes/axolotl/compile": {
+      "post": {
+        "operationId": "compileAxolotlConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AxolotlCompileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompiledAxolotlConfig"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compile Axolotl Route",
+        "tags": [
+          "synthetic-and-scale"
+        ]
+      }
+    },
     "/api/runtimes/recommend": {
       "get": {
         "operationId": "recommendRuntime",
@@ -13045,6 +13675,47 @@
         "summary": "Run Tabular Baseline Route",
         "tags": [
           "runtimes"
+        ]
+      }
+    },
+    "/api/runtimes/verl/compile": {
+      "post": {
+        "operationId": "compileVerlGrpoSpec",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerlGrpoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompiledVerlSpec"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compile Verl Route",
+        "tags": [
+          "synthetic-and-scale"
         ]
       }
     },
@@ -13355,6 +14026,68 @@
         "summary": "Smoke Test Sandboxed Script",
         "tags": [
           "scripts"
+        ]
+      }
+    },
+    "/api/synthetic/failure-batch": {
+      "post": {
+        "operationId": "synthesizeFailureBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailureSynthesisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyntheticJobReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Synthesize Failure Batch",
+        "tags": [
+          "synthetic-and-scale"
+        ]
+      }
+    },
+    "/api/synthetic/jobs": {
+      "get": {
+        "operationId": "listSyntheticJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyntheticJobsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Synthetic Jobs",
+        "tags": [
+          "synthetic-and-scale"
         ]
       }
     },

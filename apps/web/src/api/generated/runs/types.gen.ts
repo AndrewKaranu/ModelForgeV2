@@ -658,6 +658,84 @@ export type AuditVerdict = {
 };
 
 /**
+ * AxolotlCompileRequest
+ */
+export type AxolotlCompileRequest = {
+    /**
+     * Base Model Repo Id
+     */
+    base_model_repo_id: string;
+    /**
+     * Base Model Revision
+     */
+    base_model_revision: string;
+    /**
+     * Bf16
+     */
+    bf16?: boolean;
+    /**
+     * Dataset Path
+     */
+    dataset_path?: string;
+    /**
+     * Distributed
+     */
+    distributed?: 'single_gpu' | 'deepspeed_zero2' | 'deepspeed_zero3' | 'fsdp';
+    /**
+     * Gradient Accumulation Steps
+     */
+    gradient_accumulation_steps?: number;
+    /**
+     * Learning Rate
+     */
+    learning_rate?: number;
+    /**
+     * Load In 4Bit
+     */
+    load_in_4bit?: boolean;
+    /**
+     * Lora Alpha
+     */
+    lora_alpha?: number;
+    /**
+     * Lora Dropout
+     */
+    lora_dropout?: number;
+    /**
+     * Lora R
+     */
+    lora_r?: number;
+    /**
+     * Micro Batch Size
+     */
+    micro_batch_size?: number;
+    /**
+     * Multimodal
+     */
+    multimodal?: boolean;
+    /**
+     * Num Epochs
+     */
+    num_epochs?: number;
+    /**
+     * Output Dir
+     */
+    output_dir?: string;
+    /**
+     * Sample Packing
+     */
+    sample_packing?: boolean;
+    /**
+     * Seed
+     */
+    seed?: number;
+    /**
+     * Sequence Len
+     */
+    sequence_len?: number;
+};
+
+/**
  * BaseModelRef
  *
  * A model repository pinned to an immutable commit, never a branch or tag.
@@ -1104,6 +1182,58 @@ export type ComparisonAdvancedMetrics = {
      */
     tuned_run_id: string;
     tuned_structured?: StructuredFieldMetrics | null;
+};
+
+/**
+ * CompiledAxolotlConfig
+ */
+export type CompiledAxolotlConfig = {
+    /**
+     * Config Dict
+     */
+    config_dict: {
+        [key: string]: unknown;
+    };
+    /**
+     * Config Sha256
+     */
+    config_sha256: string;
+    /**
+     * Distributed
+     */
+    distributed: 'single_gpu' | 'deepspeed_zero2' | 'deepspeed_zero3' | 'fsdp';
+    /**
+     * Yaml Text
+     */
+    yaml_text: string;
+};
+
+/**
+ * CompiledVerlSpec
+ */
+export type CompiledVerlSpec = {
+    /**
+     * Algorithm
+     */
+    algorithm: 'grpo' | 'ppo';
+    /**
+     * Config
+     */
+    config: {
+        [key: string]: unknown;
+    };
+    /**
+     * Hydra Overrides
+     */
+    hydra_overrides: Array<string>;
+    /**
+     * Reward Script Sha256
+     */
+    reward_script_sha256: string;
+    /**
+     * Spec Sha256
+     */
+    spec_sha256: string;
 };
 
 /**
@@ -2324,6 +2454,81 @@ export type ExportStatus = {
      * State
      */
     state: 'idle' | 'running' | 'ready' | 'failed';
+};
+
+/**
+ * FailureDiagnostic
+ */
+export type FailureDiagnostic = {
+    /**
+     * Change
+     */
+    change: string;
+    /**
+     * Expected Pattern
+     */
+    expected_pattern?: string;
+    /**
+     * Failure Note
+     */
+    failure_note?: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Row Id
+     */
+    row_id: string;
+};
+
+/**
+ * FailureSynthesisRequest
+ */
+export type FailureSynthesisRequest = {
+    /**
+     * Backend
+     */
+    backend?: 'local_simulator' | 'openrouter' | 'openai_compatible';
+    /**
+     * Base Run Id
+     */
+    base_run_id?: string | null;
+    /**
+     * Confirm External Send
+     */
+    confirm_external_send?: boolean;
+    /**
+     * Dataset Name
+     */
+    dataset_name?: string | null;
+    /**
+     * Failures
+     */
+    failures?: Array<FailureDiagnostic>;
+    /**
+     * Max Spend Usd
+     */
+    max_spend_usd?: number;
+    /**
+     * Model Id
+     */
+    model_id?: string;
+    parent_train_dataset?: DatasetVersionRef | null;
+    protected_test_suite?: DatasetVersionRef | null;
+    protected_validation_dataset?: DatasetVersionRef | null;
+    /**
+     * Recipe Mode
+     */
+    recipe_mode?: 'general_chat' | 'document_rag' | 'code_specialist' | 'structured_tool_use' | 'reasoning_cot';
+    /**
+     * Target Count
+     */
+    target_count?: number;
+    /**
+     * Tuned Run Id
+     */
+    tuned_run_id?: string | null;
 };
 
 /**
@@ -4698,6 +4903,90 @@ export type SuiteComparison = {
 };
 
 /**
+ * SyntheticJobReport
+ */
+export type SyntheticJobReport = {
+    /**
+     * Accepted Synthetic Rows
+     */
+    accepted_synthetic_rows: number;
+    /**
+     * Backend
+     */
+    backend: 'local_simulator' | 'openrouter' | 'openai_compatible';
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Estimated Spend Usd
+     */
+    estimated_spend_usd: number;
+    /**
+     * Generated Candidates
+     */
+    generated_candidates: number;
+    /**
+     * Job Id
+     */
+    job_id: string;
+    /**
+     * Model Id
+     */
+    model_id: string;
+    /**
+     * Published Dataset Id
+     */
+    published_dataset_id: string;
+    /**
+     * Published Version Id
+     */
+    published_version_id: string;
+    /**
+     * Quarantined Duplicate Rows
+     */
+    quarantined_duplicate_rows: number;
+    /**
+     * Quarantined Invalid Rows
+     */
+    quarantined_invalid_rows: number;
+    /**
+     * Quarantined Leakage Rows
+     */
+    quarantined_leakage_rows: number;
+    /**
+     * Recipe Mode
+     */
+    recipe_mode: 'general_chat' | 'document_rag' | 'code_specialist' | 'structured_tool_use' | 'reasoning_cot';
+    /**
+     * Source Base Run Id
+     */
+    source_base_run_id?: string | null;
+    /**
+     * Source Tuned Run Id
+     */
+    source_tuned_run_id?: string | null;
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Total Published Rows
+     */
+    total_published_rows: number;
+};
+
+/**
+ * SyntheticJobsResponse
+ */
+export type SyntheticJobsResponse = {
+    /**
+     * Jobs
+     */
+    jobs: Array<SyntheticJobReport>;
+};
+
+/**
  * TabularBaselineListResponse
  */
 export type TabularBaselineListResponse = {
@@ -5012,6 +5301,64 @@ export type ValidationError = {
      * Error Type
      */
     type: string;
+};
+
+/**
+ * VerlGrpoRequest
+ */
+export type VerlGrpoRequest = {
+    /**
+     * Algorithm
+     */
+    algorithm?: 'grpo' | 'ppo';
+    /**
+     * Base Model Repo Id
+     */
+    base_model_repo_id: string;
+    /**
+     * Base Model Revision
+     */
+    base_model_revision: string;
+    /**
+     * Group Size
+     */
+    group_size?: number;
+    /**
+     * Kl Coef
+     */
+    kl_coef?: number;
+    /**
+     * Learning Rate
+     */
+    learning_rate?: number;
+    /**
+     * Max Prompt Length
+     */
+    max_prompt_length?: number;
+    /**
+     * Max Response Length
+     */
+    max_response_length?: number;
+    /**
+     * Num Gpus
+     */
+    num_gpus?: number;
+    /**
+     * Reward Script Id
+     */
+    reward_script_id: string;
+    /**
+     * Reward Script Sha256
+     */
+    reward_script_sha256: string;
+    /**
+     * Rollout Engine
+     */
+    rollout_engine?: 'vllm' | 'sglang' | 'hf';
+    /**
+     * Total Steps
+     */
+    total_steps?: number;
 };
 
 /**
@@ -7105,6 +7452,31 @@ export type ListRuntimesResponses = {
 
 export type ListRuntimesResponse = ListRuntimesResponses[keyof ListRuntimesResponses];
 
+export type CompileAxolotlConfigData = {
+    body: AxolotlCompileRequest;
+    path?: never;
+    query?: never;
+    url: '/api/runtimes/axolotl/compile';
+};
+
+export type CompileAxolotlConfigErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CompileAxolotlConfigError = CompileAxolotlConfigErrors[keyof CompileAxolotlConfigErrors];
+
+export type CompileAxolotlConfigResponses = {
+    /**
+     * Successful Response
+     */
+    200: CompiledAxolotlConfig;
+};
+
+export type CompileAxolotlConfigResponse = CompileAxolotlConfigResponses[keyof CompileAxolotlConfigResponses];
+
 export type RecommendRuntimeData = {
     body?: never;
     path?: never;
@@ -7205,6 +7577,31 @@ export type RunTabularBaselineResponses = {
 };
 
 export type RunTabularBaselineResponse = RunTabularBaselineResponses[keyof RunTabularBaselineResponses];
+
+export type CompileVerlGrpoSpecData = {
+    body: VerlGrpoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/runtimes/verl/compile';
+};
+
+export type CompileVerlGrpoSpecErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CompileVerlGrpoSpecError = CompileVerlGrpoSpecErrors[keyof CompileVerlGrpoSpecErrors];
+
+export type CompileVerlGrpoSpecResponses = {
+    /**
+     * Successful Response
+     */
+    200: CompiledVerlSpec;
+};
+
+export type CompileVerlGrpoSpecResponse = CompileVerlGrpoSpecResponses[keyof CompileVerlGrpoSpecResponses];
 
 export type ListSandboxedScriptsData = {
     body?: never;
@@ -7396,6 +7793,47 @@ export type SmokeTestSandboxedScriptResponses = {
 };
 
 export type SmokeTestSandboxedScriptResponse = SmokeTestSandboxedScriptResponses[keyof SmokeTestSandboxedScriptResponses];
+
+export type SynthesizeFailureBatchData = {
+    body: FailureSynthesisRequest;
+    path?: never;
+    query?: never;
+    url: '/api/synthetic/failure-batch';
+};
+
+export type SynthesizeFailureBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SynthesizeFailureBatchError = SynthesizeFailureBatchErrors[keyof SynthesizeFailureBatchErrors];
+
+export type SynthesizeFailureBatchResponses = {
+    /**
+     * Successful Response
+     */
+    201: SyntheticJobReport;
+};
+
+export type SynthesizeFailureBatchResponse = SynthesizeFailureBatchResponses[keyof SynthesizeFailureBatchResponses];
+
+export type ListSyntheticJobsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/synthetic/jobs';
+};
+
+export type ListSyntheticJobsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SyntheticJobsResponse;
+};
+
+export type ListSyntheticJobsResponse = ListSyntheticJobsResponses[keyof ListSyntheticJobsResponses];
 
 export type GetTrainingOptionsData = {
     body?: never;
