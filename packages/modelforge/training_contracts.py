@@ -282,6 +282,13 @@ class ModelRecipe(_Contract):
     defaults: SftSettings
     local_worker_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     tool_format: Literal["qwen_json"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    engine_id: Literal["unsloth", "hf_trl", "tabular_ml", "pytorch_sandbox", "axolotl", "verl"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    supported_methods: tuple[
+        Literal["sft", "dpo", "orpo", "kto", "simpo", "grpo", "classical_ml", "custom_script"], ...
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+    dense_merge_base: BaseModelRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def ref(self) -> RecipeRef:

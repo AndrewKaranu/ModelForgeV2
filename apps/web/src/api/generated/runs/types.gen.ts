@@ -1336,6 +1336,28 @@ export type DownloadEstimate = {
 };
 
 /**
+ * EngineRecommendation
+ */
+export type EngineRecommendation = {
+    /**
+     * Engine Id
+     */
+    engine_id: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl';
+    /**
+     * Fallback Engine Id
+     */
+    fallback_engine_id?: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl' | null;
+    /**
+     * Method
+     */
+    method: 'sft' | 'dpo' | 'orpo' | 'kto' | 'simpo' | 'grpo' | 'classical_ml' | 'custom_script';
+    /**
+     * Rationale
+     */
+    rationale: string;
+};
+
+/**
  * EvalAdapterModel
  *
  * The identity and lineage read from the exact adapter manifest at submission.
@@ -2799,10 +2821,15 @@ export type ModelRecipe = {
      */
     chat_template_sha256: string;
     defaults: SftSettings;
+    dense_merge_base?: BaseModelRef | null;
     /**
      * Display Name
      */
     display_name: string;
+    /**
+     * Engine Id
+     */
+    engine_id?: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl' | null;
     /**
      * Local Worker Sha256
      */
@@ -2835,6 +2862,10 @@ export type ModelRecipe = {
      * Status
      */
     status: 'verified' | 'unverified';
+    /**
+     * Supported Methods
+     */
+    supported_methods?: Array<'sft' | 'dpo' | 'orpo' | 'kto' | 'simpo' | 'grpo' | 'classical_ml' | 'custom_script'> | null;
     /**
      * Supports Packing
      */
@@ -3688,6 +3719,55 @@ export type RunEvent = {
 };
 
 /**
+ * RuntimeCatalogResponse
+ */
+export type RuntimeCatalogResponse = {
+    /**
+     * Engines
+     */
+    engines: Array<RuntimeEngineStatus>;
+    /**
+     * Platform
+     */
+    platform: string;
+    /**
+     * Recipes
+     */
+    recipes: Array<ModelRecipe>;
+};
+
+/**
+ * RuntimeEngineStatus
+ */
+export type RuntimeEngineStatus = {
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Installed
+     */
+    installed: boolean;
+    manifest: RuntimeManifest;
+    /**
+     * Platform Supported
+     */
+    platform_supported: boolean;
+    /**
+     * Recipe Count
+     */
+    recipe_count: number;
+    /**
+     * Recipe Ids
+     */
+    recipe_ids?: Array<string>;
+    /**
+     * Usable
+     */
+    usable: boolean;
+};
+
+/**
  * RuntimeFingerprint
  *
  * The software and hardware that actually executed a step.
@@ -3723,6 +3803,62 @@ export type RuntimeFingerprint = {
      * Runtime Id
      */
     runtime_id: string;
+};
+
+/**
+ * RuntimeManifest
+ *
+ * Declarative `runtime.json` shipped inside each `runtimes/<engine_id>/` directory.
+ */
+export type RuntimeManifest = {
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Engine Id
+     */
+    engine_id: 'unsloth' | 'hf_trl' | 'tabular_ml' | 'pytorch_sandbox' | 'axolotl' | 'verl';
+    /**
+     * Eval Entrypoint
+     */
+    eval_entrypoint?: string | null;
+    /**
+     * Install Hint
+     */
+    install_hint: string;
+    /**
+     * Platforms
+     */
+    platforms: Array<string>;
+    /**
+     * Recipe Dirs
+     */
+    recipe_dirs?: Array<string>;
+    /**
+     * Requires Gpu
+     */
+    requires_gpu: boolean;
+    /**
+     * Schema Version
+     */
+    schema_version: number;
+    /**
+     * Stage Entrypoint
+     */
+    stage_entrypoint: string;
+    /**
+     * Supported Export Targets
+     */
+    supported_export_targets: Array<'adapter_zip' | 'merged' | 'gguf' | 'ollama' | 'joblib'>;
+    /**
+     * Supported Methods
+     */
+    supported_methods: Array<'sft' | 'dpo' | 'orpo' | 'kto' | 'simpo' | 'grpo' | 'classical_ml' | 'custom_script'>;
 };
 
 /**
@@ -4319,6 +4455,93 @@ export type SuiteComparison = {
      * Tuned Run Id
      */
     tuned_run_id: string | null;
+};
+
+/**
+ * TabularBaselineListResponse
+ */
+export type TabularBaselineListResponse = {
+    /**
+     * Baselines
+     */
+    baselines: Array<TabularBaselineReport>;
+};
+
+/**
+ * TabularBaselineReport
+ */
+export type TabularBaselineReport = {
+    /**
+     * Accuracy
+     */
+    accuracy: number;
+    /**
+     * Artifact Sha256
+     */
+    artifact_sha256: string;
+    /**
+     * Backend Used
+     */
+    backend_used: 'sklearn' | 'builtin_tfidf_nb';
+    /**
+     * Baseline Id
+     */
+    baseline_id: string;
+    classification: ClassificationMetrics;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Duration Ms
+     */
+    duration_ms: number;
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Macro F1
+     */
+    macro_f1: number;
+    /**
+     * Preset
+     */
+    preset: 'tfidf_logreg' | 'tfidf_linearsvc' | 'tfidf_gbm';
+    /**
+     * Test Correct
+     */
+    test_correct: number;
+    test_suite: DatasetVersionRef;
+    /**
+     * Test Total
+     */
+    test_total: number;
+    train_dataset: DatasetVersionRef;
+    /**
+     * Train Rows
+     */
+    train_rows: number;
+    /**
+     * Weighted F1
+     */
+    weighted_f1: number;
+};
+
+/**
+ * TabularBaselineRequest
+ */
+export type TabularBaselineRequest = {
+    /**
+     * Experiment Revision Id
+     */
+    experiment_revision_id?: string | null;
+    /**
+     * Preset
+     */
+    preset?: 'tfidf_logreg' | 'tfidf_linearsvc' | 'tfidf_gbm';
+    test_suite: DatasetVersionRef;
+    train_dataset: DatasetVersionRef;
 };
 
 /**
@@ -6611,6 +6834,123 @@ export type RetryRunResponses = {
 };
 
 export type RetryRunResponse = RetryRunResponses[keyof RetryRunResponses];
+
+export type ListRuntimesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/runtimes';
+};
+
+export type ListRuntimesResponses = {
+    /**
+     * Successful Response
+     */
+    200: RuntimeCatalogResponse;
+};
+
+export type ListRuntimesResponse = ListRuntimesResponses[keyof ListRuntimesResponses];
+
+export type RecommendRuntimeData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Method
+         */
+        method?: 'sft' | 'dpo' | 'orpo' | 'kto' | 'simpo' | 'grpo' | 'classical_ml' | 'custom_script';
+        /**
+         * Dataset Rows
+         */
+        dataset_rows?: number;
+        /**
+         * Has Gpu
+         */
+        has_gpu?: boolean;
+        /**
+         * Require Dense Export
+         */
+        require_dense_export?: boolean;
+        /**
+         * Num Gpus
+         */
+        num_gpus?: number;
+    };
+    url: '/api/runtimes/recommend';
+};
+
+export type RecommendRuntimeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecommendRuntimeError = RecommendRuntimeErrors[keyof RecommendRuntimeErrors];
+
+export type RecommendRuntimeResponses = {
+    /**
+     * Successful Response
+     */
+    200: EngineRecommendation;
+};
+
+export type RecommendRuntimeResponse = RecommendRuntimeResponses[keyof RecommendRuntimeResponses];
+
+export type ListTabularBaselinesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Experiment Revision Id
+         */
+        experiment_revision_id?: string | null;
+    };
+    url: '/api/runtimes/tabular-ml/baselines';
+};
+
+export type ListTabularBaselinesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTabularBaselinesError = ListTabularBaselinesErrors[keyof ListTabularBaselinesErrors];
+
+export type ListTabularBaselinesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TabularBaselineListResponse;
+};
+
+export type ListTabularBaselinesResponse = ListTabularBaselinesResponses[keyof ListTabularBaselinesResponses];
+
+export type RunTabularBaselineData = {
+    body: TabularBaselineRequest;
+    path?: never;
+    query?: never;
+    url: '/api/runtimes/tabular-ml/run';
+};
+
+export type RunTabularBaselineErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RunTabularBaselineError = RunTabularBaselineErrors[keyof RunTabularBaselineErrors];
+
+export type RunTabularBaselineResponses = {
+    /**
+     * Successful Response
+     */
+    201: TabularBaselineReport;
+};
+
+export type RunTabularBaselineResponse = RunTabularBaselineResponses[keyof RunTabularBaselineResponses];
 
 export type GetTrainingOptionsData = {
     body?: never;

@@ -39,7 +39,10 @@ from .local_requests import LocalRequestMiddleware
 from .local_recipe_api import BrowserLocalRecipes, local_recipe_router
 from .local_recipes import load_recipe_catalog
 from .playground_api import PromptPlayground, playground_router
+from .runtime_api import runtime_router
 from .runtime_launch import read_runtime_config
+from .runtime_registry import RuntimeRegistry
+from .tabular_baseline import TabularBaselineStore
 from .sft_jobs import SftCoordinator, TrainingSetup, load_training_setup
 from .ssh_enrollment import EnrollmentError
 from .ssh_enrollment_api import BrowserSshEnrollment, ssh_enrollment_router
@@ -70,6 +73,7 @@ def create_app(
     local_recipes: BrowserLocalRecipes | None = None, prompt_playground: PromptPlayground | None = None,
     runtime_apply: RuntimeApplyService | None = None, eval_intelligence: EvalIntelligenceStore | None = None,
     agent_orchestrator: AgentOrchestrator | None = None, agent_secrets: AgentSecretStore | None = None,
+    runtime_registry: RuntimeRegistry | None = None, tabular_baselines: TabularBaselineStore | None = None,
 ) -> FastAPI:
     # FastAPI's docs pages load CDN scripts, which would have the same access as the app.
     app = FastAPI(title="ModelForge", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -124,6 +128,10 @@ def create_app(
         app.state.agent_orchestrator = agent_orchestrator
         app.state.agent_secrets = agent_secrets
         app.include_router(agent_router)
+    if runtime_registry is not None and tabular_baselines is not None:
+        app.state.runtime_registry = runtime_registry
+        app.state.tabular_baselines = tabular_baselines
+        app.include_router(runtime_router)
 
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
@@ -242,6 +250,8 @@ def build_local_app(
                             if runtime_apply is not None:
                                 await run_in_threadpool(runtime_apply.shutdown)
 
+    runtime_registry = RuntimeRegistry(legacy_sft_runtime=setup.runtime_dir if setup is not None else None)
+    tabular_baselines = TabularBaselineStore(data_dir)
     agent_secrets = AgentSecretStore(data_dir)
     agent_orchestrator = AgentOrchestrator(
         AgentStudioStore(data_dir),
@@ -256,5 +266,6 @@ def build_local_app(
                       prompt_playground=prompt_playground, runtime_apply=runtime_apply,
                       eval_intelligence=EvalIntelligenceStore(data_dir),
                       agent_orchestrator=agent_orchestrator, agent_secrets=agent_secrets,
+                      runtime_registry=runtime_registry, tabular_baselines=tabular_baselines,
                       compute=ComputeInventoryService(
                           data_dir, training, gpu_test_python=Path(setup.command[0]) if setup is not None and setup.command else None))
